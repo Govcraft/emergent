@@ -47,11 +47,8 @@ func slowUnixPair(t *testing.T) (client *net.UnixConn, server net.Conn) {
 	return client, server
 }
 
-// A frame larger than the socket buffer goes out in several write system
-// calls. net.Conn.Write loops until every byte is out or returns an error, and
-// holds the descriptor's write lock while it does, so whole frames arrive even
-// with writeMu taken away. writeMu states the same rule where the SDK can see
-// it. This test pins the outcome, not which of the two locks provides it.
+// The writer slot keeps the frame and its deadline together while the socket
+// drains. Verify concurrent publishers still produce whole frames.
 func TestConcurrentPublishesStayWholeOnASlowSocket(t *testing.T) {
 	const publishers = 6
 	const perPublisher = 4

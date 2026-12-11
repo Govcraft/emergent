@@ -8,6 +8,7 @@ connections to the Emergent engine.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import logging
 import os
@@ -637,7 +638,28 @@ class BaseClient:
 
         logger.debug("unsubscribed from message types primitive=%s", self.name)
 
-    async def _publish(self, message: EmergentMessage) -> None:
+    async def _write_frame(self, frame: bytes, deadline: float) -> None:
+        """A stalled drain can leave a partial frame in the transport."""
+        writer = self._writer
+        if writer is None:
+            raise ConnectionError("Not connected")
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Request timed out", self.timeout)
+        writer.write(frame)
+        try:
+            async with asyncio.timeout_at(deadline):
+                await writer.drain()
+        except builtins.TimeoutError as exc:
+            # close() would keep flushing the expired frame in the background.
+            self._writer = None
+            writer.transport.abort()
+            raise TimeoutError("Socket write timed out", self.timeout) from exc
+        except asyncio.CancelledError:
+            self._writer = None
+            writer.transport.abort()
+            raise
+
+    async def _publish(self, message: EmergentMessage, *, deadline: float | None = None) -> None:
         """
         Publish a message.
 
@@ -673,8 +695,9 @@ class BaseClient:
         )
 
         try:
-            self._writer.write(frame)  # type: ignore[union-attr]
-            await self._writer.drain()  # type: ignore[union-attr]
+            if deadline is None:
+                deadline = asyncio.get_running_loop().time() + self.timeout
+            await self._write_frame(frame, deadline)
         except OSError as e:
             logger.error("failed to publish message primitive=%s error=%s", self.name, e)
             raise write_failure(e, wire_dict.get("message_type", "")) from e
@@ -841,9 +864,11 @@ class BaseClient:
             payload={"name": self.name},
         )
         try:
-            await self._publish(request)
+            await self._publish(request, deadline=timer.when())
             result = await future
         finally:
+            if future.done() and not future.cancelled():
+                future.exception()  # A timeout or disconnect may have raced drain().
             # Settled, timed out, refused or cancelled: nothing stays behind.
             discard_pending(self._pending_subscriptions_requests, correlation_id)
         logger.info(
@@ -914,9 +939,11 @@ class BaseClient:
             payload={},
         )
         try:
-            await self._publish(request)
+            await self._publish(request, deadline=timer.when())
             result = await future
         finally:
+            if future.done() and not future.cancelled():
+                future.exception()  # A timeout or disconnect may have raced drain().
             # Settled, timed out, refused or cancelled: nothing stays behind.
             discard_pending(self._pending_topology_requests, correlation_id)
         logger.debug(
@@ -1064,16 +1091,15 @@ class BaseClient:
         try:
             frame = encode_frame(msg_type, payload, self.format)
             try:
-                self._writer.write(frame)  # type: ignore[union-attr]
-                await self._writer.drain()  # type: ignore[union-attr]
+                await self._write_frame(frame, timer.when())
             except OSError as e:
                 logger.error("failed to send request primitive=%s error=%s", self.name, e)
                 raise write_failure(e, publishing) from e
             return await future
-        except Exception:
-            self._pending_requests.pop(correlation_id, None)
-            timer.cancel()
-            raise
+        finally:
+            discard_pending(self._pending_requests, correlation_id)
+            if future.done() and not future.cancelled():
+                future.exception()  # Observe a failure that raced drain().
 
     async def _read_loop(self) -> None:
         """Background task to receive and dispatch frames."""

@@ -307,6 +307,15 @@ try {
 }
 ```
 
+### Write deadlines
+
+The request timeout covers waiting for the writer, writing the frame and waiting
+for the reply. A queued write that expires is skipped. A timeout during a write
+closes the connection because a partial frame may have reached the engine.
+
+A reply timeout after a complete write leaves delivery uncertain. Retrying can
+duplicate the event. Use a stable key when duplicate effects matter.
+
 ### Error Types
 
 | Error                 | Code                  | Extra Fields   | Thrown when                                                                     |

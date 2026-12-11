@@ -68,6 +68,8 @@
 //! }
 //! ```
 
+use acton_reactive::ipc::IpcError;
+
 mod connection;
 mod error;
 pub mod helpers;
@@ -108,6 +110,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Result type for client operations.
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// Acton 10.0 starts its reply timer after admission to the writer queue.
+/// Bound the entire wait on shared connections. Acton's writer still owns any
+/// admitted frame, so a timeout leaves delivery uncertain without truncating it.
+async fn within_ipc_budget<T>(
+    budget: std::time::Duration,
+    operation: impl Future<Output = std::result::Result<T, IpcError>>,
+) -> std::result::Result<T, IpcError> {
+    tokio::time::timeout(budget, operation)
+        .await
+        .unwrap_or(Err(IpcError::Timeout))
+}
 
 /// What the engine's IPC layer reports about itself.
 ///

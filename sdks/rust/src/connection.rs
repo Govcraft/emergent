@@ -205,6 +205,34 @@ fn build_publish_request_envelope(message: EmergentMessage) -> Result<IpcEnvelop
     ))
 }
 
+/// Wait for earlier queued publishes before sending the acknowledged frame.
+async fn publish_acknowledged(
+    watcher: &PublishWatcher,
+    name: &str,
+    mut message: EmergentMessage,
+) -> Result<()> {
+    if message.source.is_default() {
+        message.source = PrimitiveName::new(name).map_err(|e| {
+            ClientError::ConnectionFailed(format!("invalid primitive name '{name}': {e}"))
+        })?;
+    }
+
+    let envelope = build_publish_request_envelope(message)?;
+    let response = watcher
+        .request_after_flush(envelope, IpcClientConfig::default().default_timeout)
+        .await
+        .map_err(|e| {
+            error!(primitive.name = %name, error = %e, "publish_ack failed");
+            ClientError::ConnectionFailed(format!("publish_ack failed: {e}"))
+        })?;
+    if !response.success {
+        return Err(ClientError::PublishFailed(
+            response.error.unwrap_or_else(|| "broker error".to_string()),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a push notification names an Emergent message type.
 ///
 /// A `*` subscription matches every IPC broadcast the engine makes, which
@@ -347,8 +375,8 @@ async fn subscribe_and_stream(
     }
 
     // Subscribe via IpcClient (single connection, no new socket)
-    let sub_response = client
-        .subscribe(all_types)
+    let budget = IpcClientConfig::default().default_timeout;
+    let sub_response = crate::within_ipc_budget(budget, client.subscribe(all_types))
         .await
         .map_err(|e| ClientError::SubscriptionFailed(format!("subscribe failed: {e}")))?;
 
@@ -362,12 +390,12 @@ async fn subscribe_and_stream(
 
     let mut pattern_subs = Vec::new();
     if !partition.patterns.is_empty() {
-        let pattern_response = client
-            .subscribe_patterns(partition.patterns)
-            .await
-            .map_err(|e| {
-                ClientError::SubscriptionFailed(format!("pattern subscribe failed: {e}"))
-            })?;
+        let pattern_response =
+            crate::within_ipc_budget(budget, client.subscribe_patterns(partition.patterns))
+                .await
+                .map_err(|e| {
+                    ClientError::SubscriptionFailed(format!("pattern subscribe failed: {e}"))
+                })?;
 
         if !pattern_response.success {
             return Err(ClientError::SubscriptionFailed(
@@ -695,10 +723,12 @@ impl EmergentSource {
     ///
     /// # What `Ok(())` guarantees
     ///
-    /// That the engine's message broker took this message: it stored the event
-    /// and handed it to every subscriber's queue before replying. That is the
-    /// strongest guarantee the SDK offers. It is not a delivery receipt from
-    /// the subscribing primitives, which consume their queues on their own.
+    /// The broker processed this message. It can acknowledge a publish even
+    /// when storage fails or a subscriber queue drops a notification.
+    ///
+    /// The 30-second budget includes waiting for earlier queued publishes,
+    /// entering the IPC writer queue and receiving the broker reply. A timed-out
+    /// frame may still reach the broker. Retrying can duplicate the event.
     ///
     /// A rejection, including a rate limit, comes back as
     /// [`ClientError::PublishFailed`] carrying the engine's own error text, so
@@ -713,30 +743,8 @@ impl EmergentSource {
     /// # Errors
     ///
     /// Returns an error if the broker rejects the message or times out.
-    pub async fn publish_ack(&self, mut message: EmergentMessage) -> Result<()> {
-        if message.source.is_default() {
-            message.source = PrimitiveName::new(&self.name).map_err(|e| {
-                ClientError::ConnectionFailed(format!(
-                    "invalid primitive name '{}': {}",
-                    self.name, e
-                ))
-            })?;
-        }
-
-        let envelope = build_publish_request_envelope(message)?;
-        // Keep publish order: this frame is written straight to the client, so
-        // it must not overtake publishes still queued on the watcher.
-        self.watcher.flush().await;
-        let response = self.client.request(envelope).await.map_err(|e| {
-            error!(primitive.name = %self.name, error = %e, "publish_ack failed");
-            ClientError::ConnectionFailed(format!("publish_ack failed: {e}"))
-        })?;
-        if !response.success {
-            return Err(ClientError::PublishFailed(
-                response.error.unwrap_or_else(|| "broker error".to_string()),
-            ));
-        }
-        Ok(())
+    pub async fn publish_ack(&self, message: EmergentMessage) -> Result<()> {
+        publish_acknowledged(&self.watcher, &self.name, message).await
     }
 
     /// Publish all messages from an iterator.
@@ -1084,10 +1092,12 @@ impl EmergentHandler {
     ///
     /// # What `Ok(())` guarantees
     ///
-    /// That the engine's message broker took this message: it stored the event
-    /// and handed it to every subscriber's queue before replying. That is the
-    /// strongest guarantee the SDK offers. It is not a delivery receipt from
-    /// the subscribing primitives, which consume their queues on their own.
+    /// The broker processed this message. It can acknowledge a publish even
+    /// when storage fails or a subscriber queue drops a notification.
+    ///
+    /// The 30-second budget includes waiting for earlier queued publishes,
+    /// entering the IPC writer queue and receiving the broker reply. A timed-out
+    /// frame may still reach the broker. Retrying can duplicate the event.
     ///
     /// A rejection, including a rate limit, comes back as
     /// [`ClientError::PublishFailed`] carrying the engine's own error text, so
@@ -1102,30 +1112,8 @@ impl EmergentHandler {
     /// # Errors
     ///
     /// Returns an error if the broker rejects the message or times out.
-    pub async fn publish_ack(&self, mut message: EmergentMessage) -> Result<()> {
-        if message.source.is_default() {
-            message.source = PrimitiveName::new(&self.name).map_err(|e| {
-                ClientError::ConnectionFailed(format!(
-                    "invalid primitive name '{}': {}",
-                    self.name, e
-                ))
-            })?;
-        }
-
-        let envelope = build_publish_request_envelope(message)?;
-        // Keep publish order: this frame is written straight to the client, so
-        // it must not overtake publishes still queued on the watcher.
-        self.watcher.flush().await;
-        let response = self.client.request(envelope).await.map_err(|e| {
-            error!(primitive.name = %self.name, error = %e, "publish_ack failed");
-            ClientError::ConnectionFailed(format!("publish_ack failed: {e}"))
-        })?;
-        if !response.success {
-            return Err(ClientError::PublishFailed(
-                response.error.unwrap_or_else(|| "broker error".to_string()),
-            ));
-        }
-        Ok(())
+    pub async fn publish_ack(&self, message: EmergentMessage) -> Result<()> {
+        publish_acknowledged(&self.watcher, &self.name, message).await
     }
 
     /// Publish all messages from an iterator.
