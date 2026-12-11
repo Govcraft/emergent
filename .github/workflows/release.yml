@@ -4,13 +4,61 @@ on:
   push:
     tags:
       - 'v*'
+      - 'sdks/rust/v*'
+  workflow_dispatch:
+    inputs:
+      sdk_tag:
+        description: Existing Rust SDK tag to publish (sdks/rust/vX.Y.Z)
+        type: string
+        required: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  rust-sdk:
+    name: Publish emergent-client to crates.io
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdks/rust/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Manual retries use the workflow on main and the original tagged SDK.
+      - name: Verify the SDK tag and package version
+        env:
+          SDK_TAG: ${{ inputs.sdk_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$SDK_TAG" =~ ^sdks/rust/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ref="refs/tags/$SDK_TAG"
+          git merge-base --is-ancestor "$ref" HEAD
+          git checkout --detach "$ref"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "emergent-client") | .version')
+          test "$SDK_TAG" = "sdks/rust/v$version"
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish emergent-client
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p emergent-client
+
   quality:
     name: Quality Gate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -60,10 +108,10 @@ jobs:
           mkdir -p dist
           cp target/${{ matrix.target }}/release/emergent dist/
           cd dist
-          tar -czvf ../${ARCHIVE_NAME} emergent
+          tar -czvf "../${ARCHIVE_NAME}" emergent
           cd ..
-          sha256sum ${ARCHIVE_NAME} > ${ARCHIVE_NAME}.sha256
-          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> $GITHUB_ENV
+          sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
+          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> "$GITHUB_ENV"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -100,7 +148,7 @@ jobs:
           for f in *.tar.gz; do
             gpg --batch --yes --local-user "$GPG_FINGERPRINT" --detach-sign --armor "$f"
           done
-          cat *.sha256 > checksums.txt
+          cat -- *.sha256 > checksums.txt
           mv checksums.txt ..
 
       - name: Create Release
@@ -117,20 +165,35 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   crates-io:
-    name: Publish to crates.io
+    name: Publish emergent-engine to crates.io
     needs: release
     runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Verify the engine tag and package version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "emergent-engine") | .version')
+          test "$GITHUB_REF_NAME" = "v$version"
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish emergent-engine
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish -p emergent-engine
 
   aur:
@@ -142,13 +205,13 @@ jobs:
       - name: Extract version
         env:
           REF: ${{ github.ref }}
-        run: echo "VERSION=${REF#refs/tags/v}" >> $GITHUB_ENV
+        run: echo "VERSION=${REF#refs/tags/v}" >> "$GITHUB_ENV"
 
       - name: Download checksums
         run: |
           curl -sL "https://github.com/Govcraft/emergent/releases/download/v${VERSION}/checksums.txt" -o checksums.txt
-          echo "SHA256_X86_64=$(grep x86_64-unknown-linux-gnu checksums.txt | awk '{print $1}')" >> $GITHUB_ENV
-          echo "SHA256_AARCH64=$(grep aarch64-unknown-linux-gnu checksums.txt | awk '{print $1}')" >> $GITHUB_ENV
+          echo "SHA256_X86_64=$(grep x86_64-unknown-linux-gnu checksums.txt | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "SHA256_AARCH64=$(grep aarch64-unknown-linux-gnu checksums.txt | awk '{print $1}')" >> "$GITHUB_ENV"
 
       - name: Configure SSH
         env:
@@ -225,5 +288,7 @@ jobs:
           git config user.name "Roland Rodriguez"
           git config user.email "roland@govcraft.ai"
           git add PKGBUILD .SRCINFO
-          git commit -m "Update to ${VERSION}"
+          git config gpg.format ssh
+          git config user.signingkey "$HOME/.ssh/aur"
+          git commit -S -m "chore(aur): update emergent-bin to ${VERSION}"
           git push origin master
