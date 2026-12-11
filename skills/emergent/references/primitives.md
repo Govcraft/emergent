@@ -21,6 +21,7 @@ the step. Usually it does.
 - [http-source](#http-source-source)
 - [websocket-handler](#websocket-handler-handler)
 - [stream-runner](#stream-runner-handler)
+- [Durable handlers](#durable-handlers)
 - [jev-handler](#jev-handler-handler)
 - [sse-sink](#sse-sink-sink)
 - [topology-viewer](#topology-viewer-sink)
@@ -58,6 +59,9 @@ Every flag except `--correlate` also reads an environment variable:
 `EXEC_SOURCE_COMMAND`, `_ARGS`, `_INTERVAL`, `_WORKING_DIR`, `_SHELL`. Because
 `--correlation-id` reads `EMERGENT_CORRELATION_ID`, a value already present in
 the engine's own environment is adopted silently, even without `--correlate`.
+
+From primitives 0.13.0 `--args "-h"` passes the flag to the executable.
+Use `--args=-h` for compatibility with older versions.
 
 Without `--shell`, `--command` is executed directly, so a pipe or a redirect in
 it fails with "No such file or directory". Pass `--shell sh` for anything that
@@ -460,6 +464,35 @@ to carry it.
 
 Use this when the consumer is the bottleneck (rate-limited APIs, LLM calls). Use
 plain fan-out when it is not.
+
+---
+
+## Durable handlers
+
+From primitives 0.13.0, install with
+`emergent marketplace install join-handler timer-handler once-handler`.
+Each instance uses a dedicated SQLite file. Use `--state` for an explicit
+location, especially with containers. With automatic sockets the default is
+`$XDG_STATE_HOME/emergent/<engine>/<primitive>.db`, with the state root
+defaulting to `~/.local/state`. Keep input and output topics disjoint.
+Declare every control topic and output, including `handler.error` or the
+configured `--error-as`. Use `--changed-as` to observe intermediate changes.
+
+Repeat `--key` for ordered payload components such as `.run_id` and
+`.stage_id`. The path syntax supports fields and array indices. Missing,
+null and nonscalar components go to the error topic. Outputs preserve
+correlation, identify the triggering message as their cause and replace
+the corresponding `join`, `timer` or `once` object in the payload.
+
+| Handler | Inputs and policy | Outputs |
+|---|---|---|
+| [join-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/join-handler) | Repeat `-s` for items. Choose `--expect`, `--expect-field` or `--arm-on` with `--expect-items-field` and `--item-key`. Set `--timeout-ms`. | `--publish-as` for complete sets, `--timeout-as` for partials. `--late-as` and `--conflict-as` default to the error topic. |
+| [timer-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/timer-handler) | `--arm-on`, optional `--reset-on` and `--cancel-on`. Choose `--delay-ms`, `--delay-field` or Unix milliseconds via `--at-field`. | `--publish-as` carries the arming payload. Overdue timers fire with `timer.late` on restart unless `--on-missed drop` is set. Use `--late-as` for controls after firing. |
+| [once-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/once-handler) | Repeat `-s` for candidates. Set `--ttl-ms` from first occurrence. Zero retains until `--forget-on` or LRU eviction at `--max-keys` (default 100000). | `--publish-as` receives first occurrences. `--duplicate-as` optionally reports repeats. |
+
+A committed output can replay with the same message ID after a lost
+acknowledgment. Retain an idempotency key at the destination for actions
+that must never run twice.
 
 ---
 
