@@ -110,6 +110,11 @@ could not be confirmed. Messages refused before queueing are not counted. There
 is no automatic reconnection or retry. Use `publish_ack` when the caller needs
 the engine's acceptance result.
 
+`publish_ack` allows 30 seconds for earlier queued publishes, writer queue
+admission and the broker reply together. The broker may still receive a
+timed-out frame, so retrying it can duplicate the event. A successful reply
+confirms broker processing. Persistence and subscriber delivery can still fail.
+
 ### Handler -- subscribe and publish
 
 A Handler subscribes to incoming messages and publishes new ones. Use

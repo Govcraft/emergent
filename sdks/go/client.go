@@ -3,6 +3,7 @@ package emergent
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -72,7 +73,7 @@ type baseClient struct {
 	subscribedTypes             map[string]struct{}
 	unwrapStdout                bool
 
-	writeMu    sync.Mutex
+	writerSlot chan struct{}
 	readCancel context.CancelFunc
 	readDone   chan struct{}
 	// lost is closed when the engine closes the connection. close() leaves
@@ -108,6 +109,7 @@ func newBaseClient(name string, kind PrimitiveKind, opts *ConnectOptions) *baseC
 		pendingSubscriptionRequests: make(map[string]*pendingPubSubRequest),
 		subscribedTypes:             make(map[string]struct{}),
 		unwrapStdout:                autoUnwrap,
+		writerSlot:                  make(chan struct{}, 1),
 		readDone:                    make(chan struct{}),
 		lost:                        make(chan struct{}),
 	}
@@ -361,16 +363,63 @@ func (c *baseClient) activeConn() (net.Conn, error) {
 	return usableConn(connState{disposed: c.disposed, conn: c.conn, kind: c.primitiveKind})
 }
 
-// writeFrame writes one whole frame. writeMu keeps concurrent frames from
-// interleaving on the socket.
-func (c *baseClient) writeFrame(conn net.Conn, frame []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err := conn.Write(frame)
+// requestDeadline gives the pending entry and the socket writer one timer.
+// The response handler stops it as soon as the matching frame arrives.
+func (c *baseClient) requestDeadline(parent context.Context, message string) (context.Context, context.CancelFunc, *time.Timer) {
+	ctx, cancel := context.WithCancelCause(parent)
+	timer := time.AfterFunc(c.timeout, func() { cancel(&TimeoutError{Msg: message, Dur: c.timeout}) })
+	return ctx, func() { timer.Stop(); cancel(nil) }, timer
+}
+
+// One writer owns the frame and its deadline. Waiting for that slot consumes
+// the same budget as writing the frame and waiting for the response.
+func (c *baseClient) writeFrame(ctx context.Context, conn net.Conn, frame []byte) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case c.writerSlot <- struct{}{}:
+	}
+	defer func() { <-c.writerSlot }()
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+
+	// Interrupt an in-progress write on either cancellation or deadline. Wait
+	// for the hook before clearing the deadline and handing off the socket.
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		if err := conn.SetWriteDeadline(time.Now()); err != nil {
+			_ = conn.Close()
+		}
+		close(interrupted)
+	})
+	n, err := conn.Write(frame)
+	if !stop() {
+		<-interrupted
+		if resetErr := conn.SetWriteDeadline(time.Time{}); resetErr != nil {
+			_ = conn.Close()
+		}
+	}
+	if n > 0 && n < len(frame) {
+		// No later frame can repair a truncated length-prefixed frame.
+		_ = conn.Close()
+		if err == nil {
+			err = io.ErrShortWrite
+		}
+	}
+	if err != nil && ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	return err
 }
 
 func (c *baseClient) publishInternal(message *EmergentMessage) error {
+	ctx, cancel := context.WithTimeoutCause(context.Background(), c.timeout, &TimeoutError{Msg: "publish timed out", Dur: c.timeout})
+	defer cancel()
+	return c.publishWithContext(ctx, message)
+}
+
+func (c *baseClient) publishWithContext(ctx context.Context, message *EmergentMessage) error {
 	c.mu.Lock()
 	conn, err := c.activeConn()
 	c.mu.Unlock()
@@ -396,7 +445,7 @@ func (c *baseClient) publishInternal(message *EmergentMessage) error {
 		return &PublishError{Msg: fmt.Sprintf("encode error: %v", err), MessageType: string(message.MessageType), Err: err}
 	}
 
-	if err = c.writeFrame(conn, frame); err != nil {
+	if err = c.writeFrame(ctx, conn, frame); err != nil {
 		c.logger.Error("failed to publish message", "message_type", message.MessageType, "error", err)
 		return &PublishError{Msg: err.Error(), MessageType: string(message.MessageType), Err: err}
 	}
@@ -522,15 +571,8 @@ func (c *baseClient) getMySubscriptionsInternal(ctx context.Context) ([]string, 
 
 	// Create channel to wait for response
 	resultCh := make(chan any, 1)
-	timer := time.AfterFunc(c.timeout, func() {
-		c.mu.Lock()
-		delete(c.pendingSubscriptionRequests, correlationID)
-		c.mu.Unlock()
-		select {
-		case resultCh <- &TimeoutError{Msg: "GetSubscriptions request timed out", Dur: c.timeout}:
-		default:
-		}
-	})
+	requestCtx, cancel, timer := c.requestDeadline(ctx, "GetSubscriptions request timed out")
+	defer cancel()
 
 	c.mu.Lock()
 	c.pendingSubscriptionRequests[correlationID] = &pendingPubSubRequest{ch: resultCh, timer: timer}
@@ -546,7 +588,7 @@ func (c *baseClient) getMySubscriptionsInternal(ctx context.Context) ([]string, 
 		return nil, err
 	}
 	reqMsg.WithCorrelationID(correlationID).WithPayload(map[string]any{"name": c.name})
-	if pubErr := c.publishInternal(reqMsg); pubErr != nil {
+	if pubErr := c.publishWithContext(requestCtx, reqMsg); pubErr != nil {
 		timer.Stop()
 		c.mu.Lock()
 		delete(c.pendingSubscriptionRequests, correlationID)
@@ -555,7 +597,7 @@ func (c *baseClient) getMySubscriptionsInternal(ctx context.Context) ([]string, 
 	}
 
 	// Wait for the response, the request timer, or the caller's context
-	result, err := awaitPubSubResult(ctx, resultCh, timer, func() {
+	result, err := awaitPubSubResult(requestCtx, resultCh, timer, func() {
 		c.mu.Lock()
 		delete(c.pendingSubscriptionRequests, correlationID)
 		c.mu.Unlock()
@@ -611,15 +653,8 @@ func (c *baseClient) getTopologyInternal(ctx context.Context) (*TopologyState, e
 
 	// Create channel to wait for response
 	resultCh := make(chan any, 1)
-	timer := time.AfterFunc(c.timeout, func() {
-		c.mu.Lock()
-		delete(c.pendingTopologyRequests, correlationID)
-		c.mu.Unlock()
-		select {
-		case resultCh <- &TimeoutError{Msg: "GetTopology request timed out", Dur: c.timeout}:
-		default:
-		}
-	})
+	requestCtx, cancel, timer := c.requestDeadline(ctx, "GetTopology request timed out")
+	defer cancel()
 
 	c.mu.Lock()
 	c.pendingTopologyRequests[correlationID] = &pendingPubSubRequest{ch: resultCh, timer: timer}
@@ -635,7 +670,7 @@ func (c *baseClient) getTopologyInternal(ctx context.Context) (*TopologyState, e
 		return nil, err
 	}
 	reqMsg.WithCorrelationID(correlationID).WithPayload(map[string]any{})
-	if pubErr := c.publishInternal(reqMsg); pubErr != nil {
+	if pubErr := c.publishWithContext(requestCtx, reqMsg); pubErr != nil {
 		timer.Stop()
 		c.mu.Lock()
 		delete(c.pendingTopologyRequests, correlationID)
@@ -644,7 +679,7 @@ func (c *baseClient) getTopologyInternal(ctx context.Context) (*TopologyState, e
 	}
 
 	// Wait for the response, the request timer, or the caller's context
-	result, err := awaitPubSubResult(ctx, resultCh, timer, func() {
+	result, err := awaitPubSubResult(requestCtx, resultCh, timer, func() {
 		c.mu.Lock()
 		delete(c.pendingTopologyRequests, correlationID)
 		c.mu.Unlock()
@@ -664,16 +699,14 @@ func (c *baseClient) getTopologyInternal(ctx context.Context) (*TopologyState, e
 	}
 }
 
-// awaitPubSubResult waits for a pub/sub lookup to finish. The result channel
-// carries either the answer or the request timer's TimeoutError. When ctx ends
-// first it stops the timer, calls forget to remove the pending entry, and
-// returns the context's error.
+// The same context covers the write and the reply. Its cause distinguishes
+// the SDK timeout from cancellation by the caller.
 func awaitPubSubResult(ctx context.Context, resultCh <-chan any, timer *time.Timer, forget func()) (any, error) {
 	select {
 	case <-ctx.Done():
 		timer.Stop()
 		forget()
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case result := <-resultCh:
 		timer.Stop()
 		return result, nil
@@ -786,6 +819,11 @@ func (c *baseClient) readLoop(ctx context.Context) {
 // Closing c.lost comes last, so whoever waits on it finds everything settled.
 func (c *baseClient) engineClosedConnection() {
 	c.mu.Lock()
+	// EOF can be a half-close. Release any blocked writer before failPending
+	// stops its timer.
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
 	stream := c.detachStream()
 	c.failPending(&ConnectionError{Msg: "connection closed"})
 	c.mu.Unlock()
@@ -1168,57 +1206,39 @@ func (c *baseClient) handleSubscriptionsResponse(payloadMap map[string]any) {
 }
 
 func (c *baseClient) sendRequest(ctx context.Context, msgType byte, payload any, correlationID string) (*IpcResponse, error) {
+	requestCtx, cancel, timer := c.requestDeadline(ctx, "request timed out")
+	defer cancel()
 	resultCh := make(chan ipcResponseResult, 1)
-
-	timer := time.AfterFunc(c.timeout, func() {
-		c.mu.Lock()
-		if _, exists := c.pendingRequests[correlationID]; exists {
-			delete(c.pendingRequests, correlationID)
-			c.mu.Unlock()
-			resultCh <- ipcResponseResult{err: &TimeoutError{Msg: "request timed out", Dur: c.timeout}}
-		} else {
-			c.mu.Unlock()
-		}
-	})
-
-	// Take the connection and register the request under one lock, so close()
-	// either sees the request and cancels it or has already refused it here.
-	c.mu.Lock()
-	conn, err := c.activeConn()
-	if err != nil {
-		c.mu.Unlock()
-		timer.Stop()
-		return nil, err
-	}
-	c.pendingRequests[correlationID] = &pendingRequest{ch: resultCh, timer: timer}
-	c.mu.Unlock()
-
 	frame, err := EncodeFrame(msgType, payload, c.format)
 	if err != nil {
-		timer.Stop()
-		c.mu.Lock()
-		delete(c.pendingRequests, correlationID)
-		c.mu.Unlock()
 		return nil, fmt.Errorf("encode error: %w", err)
 	}
 
-	if err = c.writeFrame(conn, frame); err != nil {
-		timer.Stop()
+	// Take the connection and register under one lock so close sees this request.
+	c.mu.Lock()
+	conn, err := c.activeConn()
+	if err == nil {
+		c.pendingRequests[correlationID] = &pendingRequest{ch: resultCh, timer: timer}
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
 		c.mu.Lock()
 		delete(c.pendingRequests, correlationID)
 		c.mu.Unlock()
+	}()
+	if err := c.writeFrame(requestCtx, conn, frame); err != nil {
+		if requestCtx.Err() != nil {
+			return nil, context.Cause(requestCtx)
+		}
 		return nil, &ConnectionError{Msg: fmt.Sprintf("failed to send: %v", err), Err: err}
 	}
-
 	select {
-	case <-ctx.Done():
-		timer.Stop()
-		c.mu.Lock()
-		delete(c.pendingRequests, correlationID)
-		c.mu.Unlock()
-		return nil, ctx.Err()
+	case <-requestCtx.Done():
+		return nil, context.Cause(requestCtx)
 	case result := <-resultCh:
-		timer.Stop()
 		return result.response, result.err
 	}
 }

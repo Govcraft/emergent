@@ -291,6 +291,16 @@ discover, and `errors.Is(err, context.Canceled)` was always false.
 is nil where nothing sits underneath, as in "not connected" and "connection
 closed". On 0.13.1 and earlier `ConnectionError` had only `Msg`.
 
+### Write deadlines
+
+The request timeout covers waiting for the writer, writing the frame and
+waiting for the reply. An earlier context deadline or cancellation interrupts
+the write. A partial frame closes the connection. When no bytes were written,
+a later request can reuse it.
+
+A reply timeout after a complete write leaves delivery uncertain. Retrying
+can duplicate the event. Use a stable key when duplicate effects matter.
+
 ### Error Types
 
 | Error                 | Code                  | Extra Fields     |

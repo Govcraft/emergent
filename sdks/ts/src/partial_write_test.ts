@@ -8,7 +8,7 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import { BaseClient, writeAll } from "./client.ts";
-import { ConnectionError } from "./errors.ts";
+import { ConnectionError, PublishError, TimeoutError } from "./errors.ts";
 import { createMessage } from "./message.ts";
 import { encodeFrame, MSG_TYPE_RESPONSE, nextFrame } from "./protocol.ts";
 import type { EmergentMessage } from "./types.ts";
@@ -99,10 +99,10 @@ Deno.test("writeAll - writes every byte", async (t) => {
 class TrickleProbe extends BaseClient {
   readonly trickle: TrickleConn;
 
-  constructor(step: number) {
+  constructor(step: number, timeout = 1000) {
     // Keep the probe's logger off the file system.
     Deno.env.set("EMERGENT_LOG", "off");
-    super("trickle-probe", "Handler", { timeout: 1000 });
+    super("trickle-probe", "Handler", { timeout });
     this.trickle = new TrickleConn(step);
     this.conn = this.trickle as unknown as Deno.UnixConn;
   }
@@ -185,5 +185,49 @@ Deno.test("publish - a failed write rejects and leaves the queue usable", async 
 
   const frames = framesOn(probe.trickle.wire);
   assertEquals(frames.map(publishedId), [second.id]);
+  probe.close();
+});
+
+Deno.test("a stalled request closes the partial frame and discards queued writes", async () => {
+  const probe = new TrickleProbe(2, 50);
+  let closed = false;
+  let writes = 0;
+  const stalled = Promise.withResolvers<number>();
+  probe.trickle.write = () =>
+    ++writes === 1 ? Promise.resolve(2) : stalled.promise;
+  probe.trickle.close = () => {
+    closed = true;
+    stalled.reject(new Deno.errors.BadResource("closed"));
+  };
+  try {
+    const first = assertRejects(() => probe.discover(), TimeoutError);
+    const queued = assertRejects(() => probe.discover());
+    await Promise.all([first, queued]);
+    assertEquals(closed, true);
+    assertEquals(writes, 2);
+  } finally {
+    probe.close();
+  }
+});
+
+Deno.test("a stalled publish aborts the writer even without an expected reply", async () => {
+  const probe = new TrickleProbe(1, 40);
+  const stalled = Promise.withResolvers<number>();
+  probe.trickle.write = () => stalled.promise;
+  let lost = 0;
+  probe.whenConnectionLost(() => lost++);
+  probe.trickle.close = () =>
+    stalled.reject(new Deno.errors.BadResource("closed"));
+  const err = await assertRejects(() => probe.publish(padded(1)), PublishError);
+  assertEquals(err.cause instanceof TimeoutError, true);
+  assertEquals(lost, 1);
+  probe.close();
+});
+
+Deno.test("a reply timeout after a complete frame leaves the writer usable", async () => {
+  const probe = new TrickleProbe(8192, 100);
+  await assertRejects(() => probe.discover(), TimeoutError);
+  await probe.publish(padded(1));
+  assertEquals(framesOn(probe.trickle.wire).length, 2);
   probe.close();
 });

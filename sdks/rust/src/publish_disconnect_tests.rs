@@ -67,3 +67,72 @@ async fn handler_clones_reject_publishes_after_eof() -> TestResult {
     handler.disconnect().await?;
     Ok(())
 }
+
+/// The outer watchdog makes a missing SDK deadline fail promptly.
+async fn assert_ack_times_out(watcher: &PublishWatcher) -> TestResult {
+    let result = timeout(
+        Duration::from_secs(2),
+        watcher.request_after_flush(
+            build_publish_request_envelope(EmergentMessage::new("test.ack"))?,
+            Duration::from_millis(50),
+        ),
+    )
+    .await?;
+    assert!(matches!(
+        result,
+        Err(acton_reactive::ipc::IpcError::Timeout)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ack_deadline_includes_waiting_for_earlier_publishes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (client, mut server) = connected_pair(&dir.path().join("flush.sock")).await?;
+    let source = EmergentSource::with_client("test-source", client);
+    source.publish(EmergentMessage::new("test.first")).await?;
+    timeout(Duration::from_secs(2), read_frame(&mut server, 1_048_576)).await??;
+    // The earlier frame has arrived but the watcher is still awaiting its reply.
+    assert_ack_times_out(&source.watcher).await?;
+    // Timing out must not let the second frame overtake the first.
+    assert!(matches!(
+        server.try_read(&mut [0u8]),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    drop(server);
+    source.disconnect().await?;
+    assert_eq!(source.publish_stats().unanswered, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ack_deadline_includes_admission_to_a_full_writer_queue() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("writer.sock");
+    let listener = UnixListener::bind(&path)?;
+    let config = IpcClientConfig {
+        writer_channel_capacity: 1,
+        ..IpcClientConfig::default()
+    };
+    let client = IpcClient::connect_with_config(&path, config).await?;
+    let (server, _) = listener.accept().await?;
+    // A large frame stalls the writer while the unread peer remains alive.
+    // The next send fills the only queue slot.
+    client
+        .send(IpcEnvelope::new(
+            "test",
+            "large",
+            "x".repeat(4_000_000).into(),
+        ))
+        .await?;
+    timeout(
+        Duration::from_secs(2),
+        client.send(IpcEnvelope::new("test", "queued", json!({}))),
+    )
+    .await??;
+    let handler = EmergentHandler::with_client("test-handler", client);
+    assert_ack_times_out(&handler.watcher).await?;
+    drop(server);
+    handler.disconnect().await?;
+    Ok(())
+}

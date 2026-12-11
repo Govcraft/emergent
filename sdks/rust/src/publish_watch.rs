@@ -16,7 +16,7 @@
 //! that was never delivered. The watcher here claims them instead. It writes
 //! the same frame `send` would (the envelope still has `expects_reply` unset,
 //! so the engine still takes its fire-and-forget path) but hands it to
-//! `IpcClient::request_with_timeout`, which registers the correlation ID before
+//! `IpcClient::request`, which registers the correlation ID before
 //! writing. The reply then lands on the watcher rather than in the drain.
 //!
 //! The watcher is one task per connection consuming a bounded queue in order,
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use acton_reactive::ipc::{IpcClient, IpcEnvelope, IpcError};
+use acton_reactive::ipc::{IpcClient, IpcEnvelope, IpcError, IpcResponse};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::warn;
@@ -291,6 +291,19 @@ impl PublishWatcher {
         }
     }
 
+    /// Preserve publish order across the watcher and direct requests.
+    pub(crate) async fn request_after_flush(
+        &self,
+        envelope: IpcEnvelope,
+        budget: Duration,
+    ) -> std::result::Result<IpcResponse, IpcError> {
+        crate::within_ipc_budget(budget, async {
+            self.flush().await;
+            self.client.request(envelope).await
+        })
+        .await
+    }
+
     /// Read the counters.
     pub(crate) fn stats(&self) -> PublishStats {
         self.counts.snapshot()
@@ -353,7 +366,7 @@ async fn run(
         let result = if disconnected.load(Ordering::Acquire) {
             Err(IpcError::ConnectionClosed)
         } else {
-            client.request_with_timeout(envelope, REPLY_TIMEOUT).await
+            crate::within_ipc_budget(REPLY_TIMEOUT, client.request(envelope)).await
         };
         let outcome = match result {
             Ok(response) => classify_reply(

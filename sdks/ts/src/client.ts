@@ -723,7 +723,10 @@ export class BaseClient {
    * Publish a message.
    * @internal
    */
-  protected async publishInternal(message: EmergentMessage): Promise<void> {
+  protected async publishInternal(
+    message: EmergentMessage,
+    signal?: AbortSignal,
+  ): Promise<void> {
     this.#ensureConnected();
 
     this.#logger.debug("publishing message", {
@@ -756,8 +759,13 @@ export class BaseClient {
     };
 
     const frame = encodeFrame(MSG_TYPE_REQUEST, envelope);
+    const controller = new AbortController();
+    const timer = signal ? undefined : setTimeout(() =>
+      controller.abort(
+        new TimeoutError("Publish write timed out", this.#timeoutMs),
+      ), this.#timeoutMs);
     try {
-      await this.#writeFrame(frame);
+      await this.#writeFrame(frame, signal ?? controller.signal);
       this.#logger.debug("published message", {
         messageType: message.messageType,
         messageId: message.id,
@@ -774,6 +782,8 @@ export class BaseClient {
         message.messageType,
         { cause: err },
       );
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -908,6 +918,7 @@ export class BaseClient {
     }
 
     // Create promise to wait for response
+    const controller = new AbortController();
     const resultPromise = new Promise<string[]>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pendingSubscriptionsRequests.delete(correlationId);
@@ -916,6 +927,9 @@ export class BaseClient {
             "GetSubscriptions request timed out",
             this.#timeoutMs,
           ),
+        );
+        controller.abort(
+          new TimeoutError("Query write timed out", this.#timeoutMs),
         );
       }, this.#timeoutMs);
 
@@ -939,6 +953,7 @@ export class BaseClient {
       this.#pendingSubscriptionsRequests,
       new EmergentMessage(requestData),
       resultPromise,
+      controller.signal,
     );
     this.#logger.info("received configured subscriptions", { types: result });
     return result;
@@ -978,11 +993,15 @@ export class BaseClient {
     }
 
     // Create promise to wait for response
+    const controller = new AbortController();
     const resultPromise = new Promise<TopologyState>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pendingTopologyRequests.delete(correlationId);
         reject(
           new TimeoutError("GetTopology request timed out", this.#timeoutMs),
+        );
+        controller.abort(
+          new TimeoutError("Query write timed out", this.#timeoutMs),
         );
       }, this.#timeoutMs);
 
@@ -1006,6 +1025,7 @@ export class BaseClient {
       this.#pendingTopologyRequests,
       new EmergentMessage(requestData),
       resultPromise,
+      controller.signal,
     );
     this.#logger.debug("received topology", {
       primitiveCount: result.primitives.length,
@@ -1104,13 +1124,31 @@ export class BaseClient {
    * could land between two slices of a partly written first one. With nothing
    * queued the write starts at once, as it did before there was a queue.
    */
-  #writeFrame(frame: Uint8Array): Promise<void> {
+  #writeFrame(frame: Uint8Array, signal: AbortSignal): Promise<void> {
     const send = async (): Promise<void> => {
-      // The connection may have closed while this frame waited its turn.
-      if (!this.conn) {
-        throw new ConnectionError("Not connected");
+      // An expired request must never be sent when the queue drains.
+      signal.throwIfAborted();
+      const conn = this.conn;
+      if (!conn) throw new ConnectionError("Not connected");
+
+      // Deno has no write deadline. Once a write starts we cannot know how
+      // much of the frame reached the peer, so close before the next write.
+      const abort = () => {
+        if (this.conn !== conn) return;
+        this.conn = null;
+        try {
+          conn.close();
+        } catch {
+          // The peer already closed the connection.
+        }
+        this.#engineClosedTheConnection();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await writeAll(conn, frame);
+      } finally {
+        signal.removeEventListener("abort", abort);
       }
-      await writeAll(this.conn, frame);
     };
     const written = this.#queuedWrites === 0
       ? send()
@@ -1119,7 +1157,14 @@ export class BaseClient {
     this.#writeTail = written.catch(() => {}).finally(() => {
       this.#queuedWrites--;
     });
-    return written;
+    // A queued writer can expire before it owns the connection.
+    return new Promise<void>((resolve, reject) => {
+      const expire = () => reject(signal.reason);
+      signal.addEventListener("abort", expire, { once: true });
+      written.then(resolve, reject).finally(() =>
+        signal.removeEventListener("abort", expire)
+      );
+    });
   }
 
   /**
@@ -1148,9 +1193,12 @@ export class BaseClient {
     correlationId: string,
   ): Promise<IpcResponse> {
     return new Promise((resolve, reject) => {
+      const controller = new AbortController();
       const timer = setTimeout(() => {
         this.#pendingRequests.delete(correlationId);
-        reject(new TimeoutError("Request timed out", this.#timeoutMs));
+        const error = new TimeoutError("Request timed out", this.#timeoutMs);
+        reject(error);
+        controller.abort(error);
       }, this.#timeoutMs);
 
       this.#pendingRequests.set(correlationId, {
@@ -1160,7 +1208,8 @@ export class BaseClient {
       });
 
       const frame = encodeFrame(msgType, payload);
-      this.#writeFrame(frame).catch((err) => {
+      this.#writeFrame(frame, controller.signal).catch((err) => {
+        if (controller.signal.aborted) return;
         this.#pendingRequests.delete(correlationId);
         clearTimeout(timer);
         const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1206,6 +1255,7 @@ export class BaseClient {
    * be told is told after that, once.
    */
   #engineClosedTheConnection(): void {
+    if (this.#connectionLost) return;
     this.#failEverythingPending();
     this.#connectionLost = true;
     this.#onConnectionLost?.();
@@ -1387,14 +1437,18 @@ export class BaseClient {
     requests: Map<string, PendingPubSubRequest<T>>,
     request: EmergentMessage,
     answer: Promise<T>,
+    signal: AbortSignal,
   ): Promise<T> {
     try {
-      await this.publishInternal(request);
+      const [, result] = await Promise.all([
+        this.publishInternal(request, signal),
+        answer,
+      ]);
+      return result;
     } catch (error) {
       this.#takePending(requests, request.correlationId);
       throw error;
     }
-    return await answer;
   }
 
   /** Remove and return the pub/sub request waiting on a correlation id. */

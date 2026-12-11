@@ -128,3 +128,27 @@ class TestAClosedPeer:
             await client._publish(create_message("py77.named").build())
 
         assert raised.value.message_type == "py77.named"
+
+
+@pytest.mark.parametrize("ack", [True, False])
+async def test_stalled_write_aborts_transport(ack: bool) -> None:
+    from emergent.errors import TimeoutError as RequestTimeout
+
+    ours, peer = socket.socketpair()
+    ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    client = BaseClient(name="py84", primitive_kind="Handler", timeout=0.05)
+    client._reader, client._writer = await asyncio.open_unix_connection(sock=ours)
+    writer = client._writer
+    message = create_message("py84.event").payload({"pad": "x" * 500_000}).build()
+    publish = client._publish_ack if ack else client._publish
+    try:
+        async with asyncio.timeout(1):
+            with pytest.raises(RequestTimeout):
+                await publish(message)
+        assert writer.is_closing()
+        with pytest.raises(ConnectionError):
+            await client._publish(message)
+        assert client._pending_requests == {}
+    finally:
+        peer.close()
+        client.close()

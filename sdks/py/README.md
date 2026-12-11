@@ -322,6 +322,15 @@ except ConnectionError as e:
     print(f"Connection failed: {e}")
 ```
 
+### Write deadlines
+
+The request timeout covers socket drain and the reply. If a drain times out
+or is cancelled, the client aborts the connection to discard buffered bytes
+and prevent another write on a partial frame.
+
+A reply timeout after a complete write leaves delivery uncertain. Retrying
+can duplicate the event. Use a stable key when duplicate effects matter.
+
 ### Error Types
 
 | Error                 | Code                  | Extra Fields     | Raised when                                                                  |
