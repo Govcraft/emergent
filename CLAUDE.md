@@ -257,7 +257,7 @@ git push
 #    at a time: GitHub creates no push event when more than three tags arrive
 #    in one push, so pushing all four together publishes nothing. If that
 #    happens, start each workflow at its tag instead:
-#    gh workflow run workflow-crates-io.yml --ref sdks/rust/vA.B.C
+#    gh workflow run release.yml --ref main -f sdk_tag=sdks/rust/vA.B.C
 for sdk in rust py ts go; do
   git tag -s "sdks/$sdk/vA.B.C" -m "sdks/$sdk/vA.B.C"
   git push origin "sdks/$sdk/vA.B.C"
@@ -273,12 +273,19 @@ Each SDK publishes from its own tag, not from the engine tag:
 
 | Tag | Workflow | Publishes |
 |-----|----------|-----------|
-| `sdks/rust/vX.Y.Z` | `workflow-crates-io.yml` | `emergent-client` to crates.io |
+| `sdks/rust/vX.Y.Z` | `release.yml` | `emergent-client` to crates.io |
 | `sdks/py/vX.Y.Z` | `workflow-pypi.yml` | Python SDK to PyPI |
 | `sdks/ts/vX.Y.Z` | `workflow-jsr.yml` | `@govcraft/emergent` to JSR |
 | `sdks/go/vX.Y.Z` | `workflow-go-proxy.yml` | Go module to the Go proxy |
 
-Every SDK workflow also accepts a manual `workflow_dispatch`. The engine and the SDKs each carry their own version field, and from 0.14.0 they share one number (the engine went from 0.10.10 straight to 0.14.0 to line up with the SDKs). A `v0.11.0` engine tag and GitHub release exist from March 2026 and belong to no release line; leave them alone.
+Both Rust crates use crates.io trusted publishing. Configure each crate with
+GitHub owner `Govcraft`, repository `emergent`, workflow `release.yml` and
+environment `crates-io`. Only the publishing jobs request an OIDC token.
+For a Rust SDK retry, dispatch `release.yml` on `main` with the existing
+`sdk_tag` as above. The workflow checks out that tag and verifies its version.
+To retry the engine publication, rerun the failed job on the engine tag.
+The Python, TypeScript and Go workflows accept a manual `workflow_dispatch` on their SDK tags.
+The engine and the SDKs each carry their own version field, and from 0.14.0 they share one number (the engine went from 0.10.10 straight to 0.14.0 to line up with the SDKs). A `v0.11.0` engine tag and GitHub release exist from March 2026 and belong to no release line; leave them alone.
 
 ### Step 2: Release emergent-primitives
 
