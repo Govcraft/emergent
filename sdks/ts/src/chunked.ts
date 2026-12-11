@@ -269,7 +269,7 @@ export class StreamSubscriber implements AsyncIterable<StreamEvent> {
         yield* this.#tracker.expire(performance.now());
         read ??= this.#messages.next();
         const deadline = this.#tracker.deadline();
-        let timer: number | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const message = Number.isFinite(deadline)
           ? await Promise.race([
             read,
