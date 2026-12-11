@@ -133,8 +133,13 @@ and the choice is yours to state:
   item that is backing off. The price is recovery: an item claimed when the
   engine dies has no event in flight, so plan how a stranded claim re-enters.
 
-**A poll needs a seen-set, or every poll re-detects everything.** Put it in the
-world, not in a primitive. For an API, poll with a query the topology's own exits
+**A poll needs a seen-set, or every poll re-detects everything.** Prefer
+an atomic claim in the destination. If the destination cannot record a
+claim, use `once-handler` for a bounded deduplication window. A notification
+key with `--ttl-ms 21600000` suppresses repeats for six hours unless evicted.
+Keep the destination idempotent because outputs can replay after a crash.
+
+For an API, poll with a query the topology's own exits
 falsify (`no:label`, `status=new`). For a directory, claim the file: rename it
 out of the inbox, which is atomic, and announce the new path.
 
@@ -316,86 +321,42 @@ The two shapes of fan-in worth distinguishing:
 
 ## The join: waiting for N
 
-When you need *all* results before proceeding, accumulate by a key. A join is
-three small things, and keeping them separate is what stops it turning into a
-script: an accumulator that publishes its bucket on every arrival, a router
-that recognizes a full bucket, and a sink that clears it.
+Use `join-handler` from primitives 0.13.0. This example waits for three
+distinct analysis results per invoice in one run. A duplicate analysis
+cannot stand in for a missing one.
 
 ```toml
-# The accumulator. It owns the bucket and nothing else, and it publishes every
-# state change, so a partial join is visible in the log as it fills.
 [[handlers]]
 name = "collect-analyses"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "analysis.done", "--publish-as", "analysis.collected", "--", "bash", "-c",
-  '''p=$(cat); f="/tmp/join-$(jq -r .invoice_id <<< "$p").jsonl"; \
-     jq -c . <<< "$p" >> "$f"; \
-     jq -s -c '{invoice_id: .[0].invoice_id, results: .}' "$f" ''']
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = ["-s", "analysis.done", "--key", ".run_id", "--key", ".invoice_id",
+        "--item-key", ".analysis_id", "--expect", "3", "--timeout-ms", "60000",
+        "--publish-as", "analysis.complete", "--timeout-as", "analysis.partial",
+        "--changed-as", "analysis.progress", "--late-as", "analysis.late"]
 subscribes = ["analysis.done"]
-publishes = ["analysis.collected"]
-
-# The completeness test is a predicate in the config, not an `if` in a shell.
-# `==` rather than `>=`, so a late fourth arrival cannot fire it twice.
-[[handlers]]
-name = "route-complete"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "analysis.collected", "--publish-as", "analysis.complete", "--",
-        "jq", "-c", "select(.results | length == 3)"]
-subscribes = ["analysis.collected"]
-publishes = ["analysis.complete"]
-
-[[sinks]]
-name = "clear-joined"
-path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "analysis.complete", "--", "bash", "-c",
-  '''rm -f "/tmp/join-$(jq -r .invoice_id).jsonl"''']
-subscribes = ["analysis.complete"]
+publishes = ["analysis.complete", "analysis.partial", "analysis.progress",
+             "analysis.late", "handler.error"]
 ```
 
-The accumulator is safe without a lock because `exec-handler` runs one command
-at a time by default. Do not raise `--max-concurrent` on it.
-
-Do not collapse this into `[ $(wc -l < $f) -ge 3 ] && jq ...`. It reads as
-silent-until-full and is not: a false `[ ]` exits 1, and since primitives 0.10.0
-every non-zero exit publishes an error event. Two of three arrivals would land
-on `exec.error`.
+When counts vary, replace `--expect 3` with `--expect-field .expected`.
+A count cannot enforce membership. When the producer knows the exact
+analyses, replace the count with `--arm-on invoice.split --expect-items-field
+.analysis_ids` and add `invoice.split` to `subscribes`. Configure
+`--conflict-as` to route inconsistent counts or unexpected IDs separately.
 
 ### Choosing the join key
 
-This is the detail that quietly breaks joins, so get it right up front.
+Use payload fields present on every input. Keep the run identifier separate
+from the invoice identifier and the worker's item key. With `--interval`,
+`exec-source --correlate` stamps one correlation ID on every poll until
+the process exits. Use it for tracing. A splitter can copy
+`env.EMERGENT_MESSAGE_ID` into `.run_id` with jq before fan-out.
 
-`exec-source --correlate` resolves a correlation ID **once at process startup**
-and stamps that same ID on every message the process ever publishes. With
-`--interval`, that means every poll and every item produced across the whole
-lifetime of the source shares one ID. Every `exec-handler` then propagates it
-downstream unchanged.
-
-So `correlation_id` identifies **a run, not an item**:
-
-| Situation | Right join key |
-|---|---|
-| One-shot engine, launched per run, exits when done | `correlation_id` is exactly the run identity. Use it. |
-| Interval poller emitting many items | A natural key from the payload (invoice path, issue number, deploy sha). `correlation_id` would collide every item into one bucket. |
-| Work spanning two engines | `--correlation-id` to adopt the parent's ID, deliberately grouping both. |
-
-`correlation_id` remains the right thing for tracing a run in the event store.
-It is just not an item key:
-
-```bash
-sqlite3 ~/.local/share/emergent/<engine.name>/events.db \
-  "SELECT message_type, source, payload_json FROM events
-   WHERE correlation_id = 'cor_...' ORDER BY timestamp_ms"
-```
-
-The count is hardcoded above. When the expected count varies, carry it in the
-payload and compare against it (`select(.results | length == .[0].expected)`),
-or use a small stateful SDK handler. A handler
-holding a join table is one of the few genuinely good reasons to write custom
-code, because the accumulator is irreducible.
-
-Note also that this file-based joiner is not crash-safe and does not expire
-partial joins. For anything where a lost result would matter, a stateful SDK
-handler with a real timeout is the honest answer.
+At the deadline, `analysis.partial` carries the results received so far.
+Only declared sets include `.join.missing`. Closed keys route arrivals
+to `analysis.late` for `--closed-ttl-ms`, which defaults to the timeout.
+A complete set can include failures. Inspect `.join.results` before
+advancing the workflow.
 
 ## Predicate routing: branching
 
@@ -601,8 +562,8 @@ stdout, which publishes nothing.
 
 Which error topics need a name? Every handler that touches the world gets its
 own `--error-as`, and behind a `stream-runner` that topic is routed to an event
-that ends in the ack, because the world fails routinely. A pure `jq` router,
-projection, or delay may stay on the default `exec.error`, provided one sink
+that ends in the ack, because the world fails routinely. A pure `jq` router or
+projection may stay on the default `exec.error`, provided one sink
 subscribes to `exec.error`. A `jq` program that parses fails only on a payload
 shape nobody expected, which is a bug to fix rather than a condition to route.
 Behind a `stream-runner` that bug stalls the batch, and the `exec.error` sink is
@@ -619,9 +580,9 @@ decide between another try and giving up, and only then does anything wait.
 name = "route-rescorable"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.score-retryable", "--",
-        "jq", "-c", "select(.attempt < 3)"]
+        "jq", "-c", "select(.attempt < 3) | del(.error) | .backoff_ms = (1000 * pow(2; .attempt)) | .attempt += 1"]
 subscribes = ["issue.score-failed"]
-publishes = ["issue.score-retryable"]
+publishes = ["issue.score-retryable", "exec.error"]
 
 [[handlers]]
 name = "escalate-unscorable"
@@ -629,31 +590,24 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.escalated", "--",
         "jq", "-c", "select(.attempt < 3 | not) | {number, attempt, reason: \"scoring failed\"}"]
 subscribes = ["issue.score-failed"]
-publishes = ["issue.escalated"]
+publishes = ["issue.escalated", "exec.error"]
 
-# The delay. Its one act is the pause; the jq after it is the announcement.
+# The retry event already carries the next attempt and its delay.
 [[handlers]]
 name = "delay-rescore"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "issue.score-retryable", "--publish-as", "issue.backoff-elapsed",
-        "-t", "20000", "--max-concurrent", "8", "--", "bash", "-c",
-  '''p=$(cat); sleep $((2 ** $(jq -r .attempt <<< "$p"))); \
-     jq -c 'del(.error) | .attempt += 1' <<< "$p" ''']
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = ["--arm-on", "issue.score-retryable", "--key", ".number",
+        "--key", ".attempt", "--delay-field", ".backoff_ms",
+        "--publish-as", "issue.backoff-elapsed"]
 subscribes = ["issue.score-retryable"]
-publishes = ["issue.backoff-elapsed"]
+publishes = ["issue.backoff-elapsed", "handler.error"]
 ```
 
-`score-severity` adds `-s issue.backoff-elapsed` and the loop is closed.
-
-Four details carry the weight. The guard runs before the delay, so an item that
-is out of attempts escalates at once instead of sleeping its longest sleep first,
-and the decision is a router you can read rather than a `select` hidden behind a
-pause. The backoff reads the attempt from the payload, because nothing else
-knows it. `-t` must exceed the longest sleep, or the delay itself times out and
-publishes an error. And a sleeping handler holds its slot, so raise
-`--max-concurrent` or one slow retry queues every other one behind it. Behind a
-`stream-runner` with an end-of-flow ack only one item is in flight, so the
-default of 1 is already enough there.
+Add `-s issue.backoff-elapsed` to the scorer and declare that subscription.
+The router computes the delay before incrementing the attempt. The timer
+persists the deadline without holding an exec slot. This key assumes one
+repository and one run per issue at a time. Add repository and run keys
+when those can overlap. A paced stream still waits for its end-of-flow ack.
 
 Retry only acts that are safe to repeat. A timeout does not mean the act did not
 happen: a POST that landed and then timed out will land again. Send an
@@ -1017,8 +971,8 @@ was only a fixed 50 ms pause between primitives and no wait, so it could
 
 ## Stateful accumulators
 
-When something genuinely must accumulate (a simulation grid, a rolling window, a
-join table), one small SDK handler owns that accumulator and nothing else.
+For a simulation grid, rolling window or custom matching beyond the durable
+handlers, give one SDK handler sole ownership of the accumulator.
 
 ```python
 from emergent import run_handler, create_message

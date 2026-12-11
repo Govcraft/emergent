@@ -195,6 +195,12 @@ poll-issues ─> issues.listed ─> split-issues ─> issue.found ─┬─> det
 
 ### Config
 
+This example retains the original shell delay for installations before
+primitives 0.13.0. For new pipelines use the
+[keyed retry pattern](patterns.md#retry-with-backoff). It moves the
+attempt increment into the router, gives the delay to `timer-handler`
+and requires a subscriber for `handler.error`.
+
 Every primitive below sits on rung 1, 2, or 3 of the ladder in `SKILL.md`. There
 is no script file, no loop, and no `if`. Shell bodies are TOML literal strings
 (`'''`), so the shell receives exactly what is written: in a basic `"""` string

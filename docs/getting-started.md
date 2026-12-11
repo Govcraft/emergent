@@ -82,6 +82,9 @@ emergent marketplace install exec-source exec-handler exec-sink
 # Install others as needed
 emergent marketplace install http-source websocket-handler sse-sink topology-viewer
 
+# Durable joins, silence detection and duplicate handling (primitives 0.13.0)
+emergent marketplace install join-handler timer-handler once-handler
+
 # Calibrated judgment: typed questions about each event, answered with confidence
 emergent marketplace install jev-handler
 ```

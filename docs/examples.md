@@ -17,6 +17,16 @@ emergent marketplace install exec-source exec-handler exec-sink \
 
 ---
 
+### Durable handlers
+
+One worker finishes and the other falls silent. The timer supplies the
+second outcome, the join collects both, and the once handler forwards the
+first completion for this run. Follow the [guide](primitives/durable-handlers.md)
+to run the [topology](../config/examples/durable-handlers/emergent.toml)
+and try a partial join. It needs `jq` and emergent-primitives 0.13.0.
+
+---
+
 ### slack-bot
 
 An 8-step Claude-powered Slack chatbot using Socket Mode (no public URL needed). This is the flagship example of tool-agnostic AI orchestration: the entire chatbot -- WebSocket connectivity, message filtering, LLM processing, Slack API calls -- is pure TOML composition with jq, curl, and one model call.

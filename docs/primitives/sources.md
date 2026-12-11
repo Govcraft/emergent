@@ -40,6 +40,12 @@ Install with:
 emergent marketplace install exec-source
 ```
 
+By default `--command` names one executable. Pass arguments in one
+space-separated `--args` string. From primitives 0.13.0,
+`args = ["--command", "df", "--args", "-h"]` works. On earlier versions
+use `args = ["--command", "df", "--args=-h"]`. Use `--shell sh` for
+pipelines, redirection or shell expansion.
+
 ### Custom SDK Source (when exec is not enough)
 
 Write a custom Source when you need persistent connections, custom protocols, or complex async logic (HTTP servers, file watchers, message queue bridges).

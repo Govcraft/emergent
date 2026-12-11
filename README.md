@@ -226,7 +226,7 @@ Install pre-built primitives and compose pipelines without writing code:
 ```bash
 emergent marketplace list
 emergent marketplace install exec-handler
-emergent marketplace install exec-handler --version 0.11.0
+emergent marketplace install exec-handler --version 0.12.0
 emergent marketplace info exec-handler
 ```
 
@@ -247,6 +247,9 @@ version lives under `v<version>/`.
 | `exec-source` | Source | Run any shell command on an interval, emit output as events |
 | `http-source` | Source | Receive HTTP webhooks |
 | `exec-handler` | Handler | Pipe event payloads through any executable |
+| [`join-handler`](docs/primitives/durable-handlers.md) | Handler | Collect distinct results and route incomplete joins separately |
+| [`timer-handler`](docs/primitives/durable-handlers.md) | Handler | Detect silence with a per-key deadline that progress can extend |
+| [`once-handler`](docs/primitives/durable-handlers.md) | Handler | Forward the first occurrence of a key within a retention window |
 | `jev-handler` | Handler | Ask TypeSafe System One (Jev) typed questions about each payload, publish calibrated answers |
 | `stream-runner` | Handler | Emit a JSON collection one item at a time with ack-based flow control |
 | `websocket-handler` | Handler | Bidirectional WebSocket bridge |
@@ -456,6 +459,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[Examples](docs/examples.md)** -- Zero-code pipelines and advanced patterns
 - **[Concepts](docs/concepts.md)** -- Architecture, message flow, event sourcing
 - **[Primitives](docs/primitives/)** -- Reference for Sources, Handlers, Sinks
+- **[Durable handlers](docs/primitives/durable-handlers.md)** for joins, deadlines, deduplication and restart behavior
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Configuration](docs/configuration.md)** -- All configuration options
 - **[SDKs](docs/sdks/)** -- Rust, TypeScript, Python, Go

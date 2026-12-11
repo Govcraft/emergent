@@ -50,6 +50,14 @@ emergent marketplace install exec-handler
 
 The exec-handler is **stateless** -- each message spawns a fresh process. This is a feature: process isolation means a crashed model call cannot corrupt state or take down other handlers.
 
+### Durable marketplace handlers
+
+Use `join-handler` for a set of expected results, `timer-handler` for a
+deadline or period of silence and `once-handler` for repeat detection.
+Each handler persists its state across restarts. The
+[durable handlers guide](durable-handlers.md) walks through a two-worker
+build and shows how to route a timeout separately from a complete join.
+
 ### Marketplace jev-handler (calibrated judgment)
 
 When the step is a judgment rather than a transformation -- is this message unwanted, which of these folders fits, how urgent is it -- the marketplace `jev-handler` asks [TypeSafe System One](https://typesafe.ai) a fixed set of typed questions about each payload and publishes the answers with calibrated confidence. It is a single API call per message, typically well under a second, so it suits high-volume triage where an LLM call per event is too slow or too costly.

@@ -1,0 +1,83 @@
+# Install the six marketplace primitives listed in docs/primitives/durable-handlers.md.
+# This example uses the default Linux install path and requires jq on PATH.
+[engine]
+name = "durable-handlers"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "start"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command", "date", "--correlate"]
+publishes = ["build.requested", "exec.error", "exec.exit"]
+
+# The start message ID is unique per run. Both workers inherit it.
+[[handlers]]
+name = "split"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "build.requested", "--publish-as", "stage.split", "--", "jq", "-c",
+        '{run_id: env.EMERGENT_MESSAGE_ID, stage_id: "build", shard_ids: ["fast", "slow"]}']
+subscribes = ["build.requested"]
+publishes = ["stage.split", "exec.error"]
+
+[[handlers]]
+name = "fast-worker"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "stage.split", "--publish-as", "shard.finished", "--", "jq", "-c",
+        '. + {shard_id: "fast", status: "ok"}']
+subscribes = ["stage.split"]
+publishes = ["shard.finished", "exec.error"]
+
+# The slow worker opens a shard and deliberately never finishes it.
+[[handlers]]
+name = "slow-worker"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "stage.split", "--publish-as", "shard.opened", "--", "jq", "-c",
+        '. + {shard_id: "slow"}']
+subscribes = ["stage.split"]
+publishes = ["shard.opened", "exec.error"]
+
+[[handlers]]
+name = "silence"
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = [
+  "--arm-on", "shard.opened", "--cancel-on", "shard.finished",
+  "--key", ".run_id", "--key", ".stage_id", "--key", ".shard_id",
+  "--delay-ms", "1500", "--publish-as", "shard.silent"
+]
+subscribes = ["shard.opened", "shard.finished"]
+publishes = ["shard.silent", "handler.error"]
+
+[[handlers]]
+name = "collect"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "-s", "shard.finished", "-s", "shard.silent",
+  "--arm-on", "stage.split", "--expect-items-field", ".shard_ids",
+  "--key", ".run_id", "--key", ".stage_id", "--item-key", ".shard_id",
+  "--timeout-ms", "5000", "--publish-as", "stage.closed",
+  "--timeout-as", "stage.partial", "--changed-as", "stage.progress"
+]
+subscribes = ["stage.split", "shard.finished", "shard.silent"]
+publishes = ["stage.closed", "stage.partial", "stage.progress", "handler.error"]
+
+[[handlers]]
+name = "notify-once"
+path = "~/.local/share/emergent/primitives/bin/once-handler"
+args = [
+  "-s", "stage.closed", "--key", ".run_id", "--key", ".stage_id",
+  "--ttl-ms", "60000", "--publish-as", "stage.first",
+  "--duplicate-as", "stage.duplicate"
+]
+subscribes = ["stage.closed"]
+publishes = ["stage.first", "stage.duplicate", "handler.error"]
+
+[[sinks]]
+name = "print"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = [
+  "-s", "stage.first", "-s", "stage.partial", "-s", "stage.duplicate",
+  "-s", "exec.error", "-s", "handler.error", "--", "jq", "-c", "."
+]
+subscribes = ["stage.first", "stage.partial", "stage.duplicate", "exec.error", "handler.error"]

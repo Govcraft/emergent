@@ -181,6 +181,8 @@ down out loud.
 
 1. **A marketplace primitive used as itself.** `stream-runner` to split and
    pace, `http-source` to receive, `jev-handler` to judge, `sse-sink` to push.
+   From primitives 0.13.0, use `join-handler` for membership, `timer-handler`
+   for deadlines and `once-handler` for duplicate detection.
    Flags only, no command. Someone already wrote, tested, and documented this
    behavior, and its events are already in the shape everything else expects.
 2. **An exec primitive around one existing command, as an args array.**
@@ -212,7 +214,7 @@ own split:
 | `if`, `case`, `[ ... ] &&`, or a ternary that picks what happens next | Two routers with exclusive `jq select()` predicates |
 | `for`, `while`, `xargs` over items | `stream-runner`, or a splitter whose loop body only publishes |
 | A variable that outlives one pipe, a temp file, a lock | An event carrying that state, or one small accumulator primitive |
-| A retry loop or a `sleep` between attempts at the same act | The error topic, a delay handler, and a guard. See `references/patterns.md` |
+| A retry loop or a `sleep` between attempts at the same act | The error topic, a retry guard and a keyed `timer-handler`. See `references/patterns.md` |
 | It would read better with a comment explaining its phases | It has phases. Each phase is a primitive |
 
 **One shell idiom is legitimate and worth recognizing.** `exec-handler` replaces
@@ -284,12 +286,12 @@ substitutions. Reach for these; they are the idiom.
 | `for item in items:` | Publish one event per item. Note that no exec primitive splits its stdout: printing N objects publishes **one** event, not N. Use `stream-runner`, HTTP fan-out, or a small SDK splitter. See below. |
 | `if x: A else: B` | Two subscribers on the same event with mutually exclusive `jq select()` predicates. Nothing decides between them; both look, one matches. |
 | `try/except` | Publish `<domain>.failed` with the error in the payload. A separate subscriber owns the response. Failure is data, not control flow. |
-| retry with backoff | `*.failed` to two exclusive routers (attempts left, or not), then a delay handler, then an event the failed stage also subscribes to. The attempt count rides in the payload. |
+| retry with backoff | `*.failed` to two exclusive routers (attempts left, or not), then `timer-handler` with a delay field, then an event the failed stage also subscribes to. The attempt count rides in the payload. |
 | `parallel_map(f, items)` | Publish once, let N handlers subscribe, each publishing its own result type. The engine is the scheduler. |
-| `gather()` / join | An accumulator that publishes its bucket on every arrival, and a router whose predicate recognizes a full one. See the join below. |
+| `gather()` / join | `join-handler` on the run and stage keys. Keep complete and partial topics separate. See the join below. |
 | a state variable | An event carrying the new state. If something must accumulate, one small stateful handler owns that accumulator and publishes every change. |
 | a loop counter / guard | A depth field in the payload plus a guard handler whose predicate drops or diverts past the limit. |
-| `sleep()` for pacing | Ack-driven `stream-runner`, or an interval `exec-source`. Time is an event source, not a blocking call. The one blocking `sleep` the idiom keeps is a delay handler whose whole act is the pause, as in the retry pattern. |
+| `sleep()` for pacing | Ack-driven `stream-runner`, or an interval `exec-source`. Use `timer-handler` for per-item deadlines and backoff. |
 | a function call | Publish an event; subscribe to the response type. |
 | a config flag switching behavior | Two primitives, one enabled. Or two subscribers with predicates on the flag in the payload. |
 | a judgment call no rule can express | An `exec-handler` handing the decision to a model, publishing one verdict event, with routers turning it into the vocabulary. See non-deterministic routing below. |
@@ -328,50 +330,37 @@ handlers. Concurrency across *handlers* is free either way.
 
 ### The join
 
-A join is an accumulator, a router, and a sink, and keeping them apart is what
-stops it becoming a script. The accumulator publishes its whole bucket on every
-arrival. The completeness test is a predicate in the config, where you can read
-it, rather than an `if` in a shell, where you cannot.
+Use `join-handler` from emergent-primitives 0.13.0. Have the producer
+declare the exact set. Include the run and stage on every result. The
+item key prevents a duplicate result from filling another worker's slot.
 
 ```toml
 [[handlers]]
 name = "collect-shards"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "shard.done", "--publish-as", "shards.collected", "--", "bash", "-c",
-  '''p=$(cat); f="/tmp/join-$(jq -r .job_id <<< "$p").jsonl"; \
-     jq -c . <<< "$p" >> "$f"; \
-     jq -s -c '{job_id: .[0].job_id, results: .}' "$f" ''']
-subscribes = ["shard.done"]
-publishes = ["shards.collected"]
-
-[[handlers]]
-name = "route-complete"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "shards.collected", "--publish-as", "shards.complete", "--",
-        "jq", "-c", "select(.results | length == 3)"]
-subscribes = ["shards.collected"]
-publishes = ["shards.complete"]
-
-[[sinks]]
-name = "clear-joined"
-path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "shards.complete", "--", "bash", "-c",
-  '''rm -f "/tmp/join-$(jq -r .job_id).jsonl"''']
-subscribes = ["shards.complete"]
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = ["-s", "shard.done", "--key", ".run_id", "--key", ".stage_id",
+        "--item-key", ".shard_id", "--arm-on", "stage.split",
+        "--expect-items-field", ".shard_ids", "--timeout-ms", "60000",
+        "--publish-as", "stage.closed", "--timeout-as", "stage.partial",
+        "--changed-as", "stage.progress", "--late-as", "stage.late",
+        "--conflict-as", "stage.conflict"]
+subscribes = ["shard.done", "stage.split"]
+publishes = ["stage.closed", "stage.partial", "stage.progress", "stage.late",
+             "stage.conflict", "handler.error"]
 ```
 
-The accumulator is the one place a file of state is legitimate, because
-accumulating is its whole job and it publishes every change. It needs no lock
-while `--max-concurrent` stays at its default of 1.
+Read `.join.results` to decide whether the workers succeeded. Route
+`stage.partial` to recovery. The join can buffer results that precede the
+declaration, and retains closed keys for a bounded time. Use payload keys
+that distinguish concurrent runs. A polling `exec-source --correlate`
+stamps one tracing ID on every poll over the life of the process.
 
-**Choose the join key deliberately.** `exec-source --correlate` mints one ID per
-source *process* and stamps it on everything that process publishes, and every
-`exec-handler` propagates it forward. So `correlation_id` identifies **a run,
-not an item**. That makes it the right key for "show me everything from this
-run" queries against the event store, and the wrong key for joining per-item
-work out of an interval poller, where every item of every poll would share one
-ID and collide. Join on a natural key from the payload instead: an invoice path,
-an issue number, a job id.
+For deadlines per worker, arm a `timer-handler` on start, reset on progress
+and cancel on terminal outcomes. For repeated notifications, put
+`once-handler` before the action. A committed publication can replay after
+a crash, including the first event from `once-handler`. Keep irreversible
+actions idempotent at the destination. See
+[durable handlers](references/primitives.md#durable-handlers).
 
 ## Non-deterministic routing: letting a model choose the next event
 
@@ -555,8 +544,8 @@ blocks and each one looks small. Count acts, not blocks.
 
 **The Black Box.** A step with a long timeout that publishes exactly one event
 when it finishes. *Tell:* `-t 900000` or larger on a step that does work. Nothing
-can observe or react to anything happening inside it. A delay handler is exempt:
-its only act is the pause, and its `-t` has to exceed it.
+can observe or react to anything happening inside it. For deliberate delays,
+use `timer-handler` with `--changed-as` to report arming and cancellation.
 
 **The Hidden Branch.** Routing inside a script. *Tell:* `case`, `if`, or a
 ternary that selects the next action rather than computing a value.
