@@ -66,6 +66,14 @@ import asyncio
 asyncio.run(run_source("my_timer", timer_logic))
 ```
 
+## Publish statistics
+
+Sources and handlers expose `publish_stats()` for fire-and-forget
+`publish()` calls. The snapshot can lag behind writes. It excludes
+`publish_ack()`, internal queries and local write failures.
+
+See [publish outcomes and warning counts](../../sdks/py/README.md#fire-and-forget-publish-statistics).
+
 ## Streaming Publish
 
 Publish a batch or async stream of messages. Each message is sent individually so subscribers begin consuming immediately.

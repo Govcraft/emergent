@@ -7,6 +7,16 @@
 // Public Types
 // ============================================================================
 
+/** Snapshot of fire-and-forget outcomes on one connection. */
+export interface PublishStats {
+  /** Accepted into the broker's mailbox. */
+  readonly accepted: number;
+  /** Refused by the engine. */
+  readonly rejected: number;
+  /** No reply received. Delivery is unknown. */
+  readonly unanswered: number;
+}
+
 /**
  * Standard Emergent message envelope.
  *

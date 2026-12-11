@@ -352,27 +352,27 @@ matters as soon as a primitive emits more than a trickle.
 | Call | Success means | A rejection shows up as |
 |------|---------------|-------------------------|
 | `publish` | The message was queued for the engine, in publish order | A `WARN` log line and a `publish_stats().rejected` increment |
-| `publish_ack` | The broker stored the event and handed it to every subscriber's queue | An error to the caller, carrying the engine's error text |
+| `publish_ack` | The broker processed the message. Storage and subscriber delivery can still fail | An error to the caller, carrying the engine's error text |
 
 Every IPC connection is rate limited to **100 messages per second with a burst
-of 50** (acton-reactive 9.3.0 defaults). Each enabled primitive holds exactly
+of 50** (acton-reactive 10.0.0 defaults). Each enabled primitive holds exactly
 one connection, so those are per-primitive budgets. Over the budget the engine
 refuses the message and it is never delivered. A full broker mailbox
 (`TARGET_BUSY`) and a shutting-down engine (`SHUTTING_DOWN`) refuse it the same
 way.
 
-From 0.14.0 the Rust SDK claims the engine's answer to every `publish`,
-logs a refusal at `WARN` with the engine's error text and the message type, and
-counts it in `publish_stats()`. On 0.13.1 and earlier it dropped that answer at
-`trace` level and `publish` returned success over lost messages. The Go, Python
-and TypeScript SDKs own their read loops and, also from 0.14.0, log an
-unmatched ERROR frame at error level instead of discarding it.
+Read the per-connection counters on a source or handler with
+`publish_stats()` in Rust or Python, `PublishStats()` in Go, or
+`publishStats()` in TypeScript. Rust supports this from 0.14.0. The other
+SDKs require a build newer than 0.15.0. The counters cover fire-and-forget
+publishes only. Accepted means broker mailbox admission. Rejected means
+refused. Unanswered means delivery is unknown. Repeated refusals share
+a warning with a count, message type and reason.
 
-A primitive that has to sustain more than 100 messages per second should use
-`publish_ack` (which cannot outpace the broker), batch several records into one
-message, or raise acton's own limit in
-`$XDG_CONFIG_HOME/acton/ipc.toml` under `[rate_limit]`. That limit is not an
-`emergent.toml` key.
+Batch records or pace the publisher to stay within the budget. Use
+`publish_ack` to see each refusal directly. Configure `[rate_limit]` in
+`$XDG_CONFIG_HOME/acton/emergent/ipc.toml` or the shared fallback
+`$XDG_CONFIG_HOME/acton/ipc.toml`.
 
 ### Pull-Based Streaming (Consumer-Driven Backpressure)
 

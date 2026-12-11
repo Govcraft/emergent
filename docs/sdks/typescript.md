@@ -68,6 +68,14 @@ await runSource("my_source", async (source, shutdown) => {
 });
 ```
 
+## Publish statistics
+
+Sources and handlers expose `publishStats()` for fire-and-forget
+`publish()` calls. The snapshot can lag behind writes. It excludes
+`publishAck()`, internal queries and local write failures.
+
+See [publish outcomes and warning counts](../../sdks/ts/README.md#fire-and-forget-publish-statistics).
+
 ## Streaming Publish
 
 Publish a batch or async stream of messages. Each message is sent individually so subscribers begin consuming immediately.

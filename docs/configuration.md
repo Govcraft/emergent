@@ -390,12 +390,16 @@ limit in `$XDG_CONFIG_HOME/acton/ipc.toml` under `[rate_limit]`
 into one message, or have it publish with an acknowledgment so it cannot outpace
 the engine.
 
-The refusal is visible from the primitive side. From 0.14.0 the Rust
-SDK logs it at `WARN` with the engine's error text and the message type and
-counts it for the caller; the Go, Python and TypeScript SDKs log the unmatched
-ERROR frame at error level. On 0.13.1 and earlier the Rust SDK's fire-and-forget
-`publish` returned success and the refusal was dropped at `trace` level, so the
-loss was silent (Govcraft/emergent#65).
+Sources and handlers count accepted, rejected and unanswered fire-and-forget
+publishes. Read `publish_stats()` in Rust and Python, `PublishStats()` in Go
+or `publishStats()` in TypeScript. A rejection means the engine refused the
+message. An unanswered publish has an unknown outcome. The first refusal
+logs a warning with the message type and reason. Repeated refusals are
+summarized with a count. Acknowledged calls report their own results.
+
+Rust has exposed these counts since 0.14.0. In Go, Python and TypeScript,
+the counters require a build newer than 0.15.0. Versions 0.14.0 and 0.15.0
+logged each refusal separately at error level.
 
 `wire_format` is accepted but selects nothing: IPC is always MessagePack. On engine 0.10.10 and earlier the key was silently inert and the startup line reported the value you set. From 0.14.0 the engine warns at startup that the key has no effect and the ready line no longer names a wire format. Leave it out. To read events in a human-readable form, read the JSON event log.
 

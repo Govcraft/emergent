@@ -291,6 +291,27 @@ discover, and `errors.Is(err, context.Canceled)` was always false.
 is nil where nothing sits underneath, as in "not connected" and "connection
 closed". On 0.13.1 and earlier `ConnectionError` had only `Msg`.
 
+### Fire-and-forget publish statistics
+
+Sources and handlers expose `PublishStats()` for fire-and-forget
+`Publish()` calls. The snapshot can lag behind writes. It excludes
+`PublishAck()`, internal queries and local write failures.
+
+| Counter | What happened |
+|---|---|
+| `Accepted` | The broker mailbox accepted the message. Subscriber delivery is still unconfirmed. |
+| `Rejected` | The engine refused the message. |
+| `Unanswered` | The connection closed or the reply timed out. Delivery is unknown. |
+
+The SDK tracks up to 1,024 outstanding publishes per connection. When the
+window fills, waiting for a slot uses the write deadline. After a successful
+write the reply has up to 10 seconds, or the configured timeout if shorter.
+Closing the client counts outstanding writes as unanswered.
+
+The first refusal logs a warning immediately. Further refusals share one
+warning per second per connection, with a final summary on close. The count
+covers all topics. The message type and reason describe the latest refusal.
+
 ### Write deadlines
 
 The request timeout covers waiting for the writer, writing the frame and

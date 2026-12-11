@@ -70,6 +70,7 @@ export type {
   PrimitiveInfo,
   PrimitiveKind,
   PrimitiveState,
+  PublishStats,
   TopologyPrimitive,
   TopologyState,
 } from "./src/types.ts";

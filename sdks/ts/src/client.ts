@@ -15,6 +15,7 @@ import {
   type IpcResponse,
   type IpcSubscribeRequest,
   type PrimitiveKind,
+  type PublishStats,
   type TopologyPrimitive,
   type TopologyState,
   type WireMessage,
@@ -48,6 +49,7 @@ import {
   MSG_TYPE_UNSUBSCRIBE_PATTERNS,
   nextFrame,
 } from "./protocol.ts";
+import { PublishWatch } from "./publish_watch.ts";
 import { MessageStream } from "./stream.ts";
 import { isEmergentMessageType, partitionTopics } from "./topics.ts";
 import { createLogger, type Logger } from "./logger.ts";
@@ -477,6 +479,18 @@ export class BaseClient {
   #writeTail: Promise<void> = Promise.resolve();
   /** Frames written or waiting to be. Zero means the next one need not wait. */
   #queuedWrites = 0;
+  readonly #publishes = new PublishWatch((messageType, reason, rejections) => {
+    this.#logger.warn("engine rejected published messages", {
+      messageType,
+      reason,
+      rejections,
+    });
+  });
+
+  /** @internal */
+  protected publishSnapshot(): PublishStats {
+    return this.#publishes.snapshot();
+  }
 
   #unwrapStdout: boolean;
 
@@ -765,7 +779,15 @@ export class BaseClient {
         new TimeoutError("Publish write timed out", this.#timeoutMs),
       ), this.#timeoutMs);
     try {
-      await this.#writeFrame(frame, signal ?? controller.signal);
+      // Internal queries supply their own signal and track their own answer.
+      await this.#writeFrame(
+        frame,
+        signal ?? controller.signal,
+        signal ? undefined : {
+          id: envelope.correlation_id,
+          topic: message.messageType,
+        },
+      );
       this.#logger.debug("published message", {
         messageType: message.messageType,
         messageId: message.id,
@@ -1073,6 +1095,7 @@ export class BaseClient {
    * `for await` over the stream stops.
    */
   #failEverythingPending(): void {
+    this.#publishes.close();
     if (this.#messageStream) {
       this.#messageStream.close();
       this.#messageStream = null;
@@ -1124,10 +1147,19 @@ export class BaseClient {
    * could land between two slices of a partly written first one. With nothing
    * queued the write starts at once, as it did before there was a queue.
    */
-  #writeFrame(frame: Uint8Array, signal: AbortSignal): Promise<void> {
+  #writeFrame(
+    frame: Uint8Array,
+    signal: AbortSignal,
+    publish?: { id: string; topic: string },
+  ): Promise<void> {
     const send = async (): Promise<void> => {
       // An expired request must never be sent when the queue drains.
       signal.throwIfAborted();
+      if (publish) {
+        const space = this.#publishes.waitForSpace(signal);
+        if (space) await space;
+        signal.throwIfAborted();
+      }
       const conn = this.conn;
       if (!conn) throw new ConnectionError("Not connected");
 
@@ -1145,7 +1177,12 @@ export class BaseClient {
       };
       signal.addEventListener("abort", abort, { once: true });
       try {
+        if (publish) this.#publishes.begin(publish.id, publish.topic);
         await writeAll(conn, frame);
+        if (publish) this.#publishes.written(publish.id, this.#timeoutMs);
+      } catch (error) {
+        if (publish) this.#publishes.discard(publish.id);
+        throw error;
       } finally {
         signal.removeEventListener("abort", abort);
       }
@@ -1397,12 +1434,22 @@ export class BaseClient {
     const settlement = settlementFor(
       msgType,
       payload,
-      (correlationId) => this.#pendingRequests.has(correlationId),
+      (correlationId) =>
+        this.#pendingRequests.has(correlationId) ||
+        this.#publishes.has(correlationId),
     );
 
     switch (settlement.kind) {
       case "settle": {
         const { response } = settlement;
+        if (this.#publishes.has(response.correlation_id)) {
+          this.#publishes.settle(
+            response.correlation_id,
+            response.success,
+            response.success ? "" : errorFrameText(payload),
+          );
+          break;
+        }
         const pending = this.#pendingRequests.get(response.correlation_id);
         this.#pendingRequests.delete(response.correlation_id);
         if (pending?.timer) clearTimeout(pending.timer);
