@@ -14,6 +14,7 @@ use crate::supervision::{
 };
 use emergent_client::types::PrimitiveName;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -101,11 +102,19 @@ pub struct EngineConfig {
     /// Maximum concurrent IPC connections the engine accepts.
     ///
     /// Leave the key out to keep whatever acton-reactive resolves, which is its
-    /// own default unless `$XDG_CONFIG_HOME/acton/ipc.toml` sets `[limits]
-    /// max_connections`. Setting the key here overrides both, and the value is
+    /// own default unless the selected `ipc.toml` sets `[limits].max_connections`.
+    /// Setting the key here overrides both, and the value is
     /// what the startup capacity check measures the topology against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_connections: Option<usize>,
+
+    /// Per-connection IPC token refill rate. Omit to inherit Acton's rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_second: Option<NonZeroU32>,
+
+    /// Per-connection IPC token capacity. Omit to inherit Acton's burst size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_size: Option<NonZeroU32>,
 
     /// How long each shutdown phase waits for children to exit on the
     /// `system.shutdown` broadcast alone, before SIGTERM, in milliseconds.
@@ -226,6 +235,8 @@ impl Default for EngineConfig {
             wire_format: None,
             api_port: default_api_port(),
             max_connections: None,
+            requests_per_second: None,
+            burst_size: None,
             shutdown_drain_ms: default_shutdown_drain_ms(),
             shutdown_grace_ms: default_shutdown_grace_ms(),
             startup_ready_timeout_ms: default_startup_ready_timeout_ms(),
@@ -914,7 +925,7 @@ pub const fn required_ipc_connections(enabled_primitives: usize) -> usize {
 ///
 /// `max_connections` is the limit acton-reactive actually resolved, so it
 /// already accounts for `[engine].max_connections`, for
-/// `$XDG_CONFIG_HOME/acton/ipc.toml`, and for acton's own default. Returns an
+/// the selected `ipc.toml`, and for Acton's own default. Returns an
 /// error naming both numbers and the key to raise when the limit is too low.
 ///
 /// # Errors
@@ -1628,6 +1639,27 @@ max_connections = 32
 "#,
         )?;
         assert_eq!(config.engine.max_connections, Some(32));
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_rate_limits_require_positive_u32_values() -> Result<(), ConfigError> {
+        let defaults = EmergentConfig::parse("[engine]")?.engine;
+        assert_eq!(defaults.requests_per_second, None);
+        assert_eq!(defaults.burst_size, None);
+
+        for key in ["requests_per_second", "burst_size"] {
+            for invalid in ["0", "-1", "4294967296", "2.5"] {
+                let text = format!("[engine]\n{key} = {invalid}");
+                assert!(
+                    matches!(
+                        EmergentConfig::parse(&text),
+                        Err(ConfigError::ParseError(_))
+                    ),
+                    "{text}"
+                );
+            }
+        }
         Ok(())
     }
 

@@ -320,6 +320,12 @@ splitting and are not. To get N events, something must publish N times:
 - **A ten-line SDK splitter** using `publish_all`, when you want N events with
   causation intact and no ack protocol.
 
+When a single operation produces partial results over time, use an SDK
+`StreamPublisher` and `StreamSubscriber`. The publisher assigns one stream ID
+to a start, indexed chunks and an end on the same topic. See
+[progressive output](references/patterns.md#progressive-output) for how to
+handle gaps, deadlines and interrupted runs.
+
 Keep two ideas separate here, because conflating them produces incoherent
 designs. **Splitting** turns one collection into N events of one type.
 **Fan-out** delivers one event to N subscribers doing different work. They

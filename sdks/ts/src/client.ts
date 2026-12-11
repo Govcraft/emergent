@@ -49,6 +49,7 @@ import {
   MSG_TYPE_UNSUBSCRIBE_PATTERNS,
   nextFrame,
 } from "./protocol.ts";
+import { type PublisherState, StreamPublisher } from "./chunked.ts";
 import { PublishWatch } from "./publish_watch.ts";
 import { MessageStream } from "./stream.ts";
 import { isEmergentMessageType, partitionTopics } from "./topics.ts";
@@ -479,6 +480,7 @@ export class BaseClient {
   #writeTail: Promise<void> = Promise.resolve();
   /** Frames written or waiting to be. Zero means the next one need not wait. */
   #queuedWrites = 0;
+  readonly #streams = new Set<PublisherState>();
   readonly #publishes = new PublishWatch((messageType, reason, rejections) => {
     this.#logger.warn("engine rejected published messages", {
       messageType,
@@ -733,6 +735,20 @@ export class BaseClient {
     }
   }
 
+  /** @internal */
+  protected openStreamInternal(
+    topic: string,
+    parent?: EmergentMessage,
+  ): Promise<StreamPublisher> {
+    return StreamPublisher.open(
+      topic,
+      parent,
+      (msg) => this.publishInternal(msg),
+      (msg) => this.publishInternalAck(msg),
+      this.#streams,
+    );
+  }
+
   /**
    * Publish a message.
    * @internal
@@ -813,7 +829,7 @@ export class BaseClient {
    * Publish a message with broker acknowledgment (backpressure).
    *
    * Unlike `publishInternal`, this waits for the engine's message broker to
-   * confirm it has processed and forwarded the message before returning.
+   * confirm processing. Subscriber delivery can still fail.
    *
    * @internal
    */
@@ -1121,10 +1137,11 @@ export class BaseClient {
   /**
    * Async close with graceful cleanup.
    */
-  disconnect(): Promise<void> {
-    // Could add graceful shutdown logic here (e.g., wait for pending ops)
+  async disconnect(): Promise<void> {
+    if (this.#streams.size) {
+      await Promise.all([...this.#streams].map((state) => state.shutdown()));
+    }
     this.close();
-    return Promise.resolve();
   }
 
   // ============================================================================
@@ -1419,6 +1436,7 @@ export class BaseClient {
     }
 
     this.#logger.info("shutting down (engine requested)");
+    for (const state of this.#streams) void state.shutdown();
     stream?.close();
     return null;
   }

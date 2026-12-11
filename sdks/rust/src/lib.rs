@@ -70,6 +70,7 @@
 
 use acton_reactive::ipc::IpcError;
 
+mod chunked;
 mod connection;
 mod error;
 pub mod helpers;
@@ -80,6 +81,7 @@ mod stream;
 pub mod subscribe;
 pub mod types;
 
+pub use chunked::{StreamEvent, StreamId, StreamPublisher, StreamSubscriber};
 pub use connection::{
     EmergentHandler, EmergentSink, EmergentSource, TopologyPrimitive, TopologyState,
 };

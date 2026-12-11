@@ -32,6 +32,9 @@ __version__ = "0.15.0"
 from emergent._client import get_socket_path, socket_exists
 from emergent._protocol import Format, generate_message_id
 
+# Indexed push streams
+from emergent.chunked import StreamEvent, StreamPublisher, StreamSubscriber
+
 # Errors
 from emergent.errors import (
     ConnectionError,
@@ -46,8 +49,6 @@ from emergent.errors import (
     TimeoutError,
     ValidationError,
 )
-
-# Client Primitives
 from emergent.handler import EmergentHandler
 
 # Helpers
@@ -112,6 +113,9 @@ __all__ = [
     "PublishStats",
     "SocketNotFoundError",
     "StreamError",
+    "StreamEvent",
+    "StreamPublisher",
+    "StreamSubscriber",
     "SubscriptionError",
     # System Event Types
     "SystemEventPayload",

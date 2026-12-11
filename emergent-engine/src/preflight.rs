@@ -11,8 +11,8 @@
 //! ([`effective_max_connections`]), and the warnings startup logs.
 
 use crate::config::{
-    ConfigError, ConfigIssue, EmergentConfig, IssueCode, PathCheck, check_connection_capacity,
-    wire_format_warning,
+    ConfigError, ConfigIssue, EmergentConfig, EngineConfig, IssueCode, PathCheck,
+    check_connection_capacity, wire_format_warning,
 };
 use acton_reactive::ipc::IpcConfig;
 use serde::Serialize;
@@ -76,10 +76,28 @@ pub fn preflight(config: &EmergentConfig, max_connections: usize, paths: PathChe
     Findings { errors, warnings }
 }
 
-/// The IPC configuration the engine listens with.
+/// Resolve the IPC listener settings for this engine instance.
+#[must_use]
+pub fn listener_config(socket_path: &Path, engine: &EngineConfig) -> IpcConfig {
+    let mut ipc = ipc_config(Some(socket_path), engine.max_connections);
+    apply_rate_overrides(&mut ipc, engine);
+    ipc
+}
+
+/// Keep Acton's enable flag and any setting the engine did not override.
+fn apply_rate_overrides(ipc: &mut IpcConfig, engine: &EngineConfig) {
+    if let Some(rate) = engine.requests_per_second {
+        ipc.rate_limit.requests_per_second = rate.get();
+    }
+    if let Some(burst) = engine.burst_size {
+        ipc.rate_limit.burst_size = burst.get();
+    }
+}
+
+/// The IPC configuration before any engine rate overrides.
 ///
 /// [`IpcConfig::load`] resolves acton-reactive's own defaults and
-/// `$XDG_CONFIG_HOME/acton/ipc.toml` first, then
+/// its per-application or shared `ipc.toml` first, then
 /// [`apply_engine_ipc_overrides`] applies the engine-owned settings.
 #[must_use]
 pub fn ipc_config(socket_path: Option<&Path>, max_connections: Option<usize>) -> IpcConfig {
@@ -358,6 +376,31 @@ subscribes = ["x"]
 
     fn parsed(content: &str) -> Result<EmergentConfig, ConfigError> {
         EmergentConfig::parse_unchecked(content)
+    }
+
+    #[test]
+    fn engine_rate_overrides_are_independent() -> Result<(), ConfigError> {
+        for (settings, rate, burst) in [
+            ("", 22, 11),
+            ("requests_per_second = 500", 500, 11),
+            ("burst_size = 80", 22, 80),
+            (
+                "requests_per_second = 1\nburst_size = 4294967295",
+                1,
+                u32::MAX,
+            ),
+        ] {
+            let engine = parsed(&format!("[engine]\n{settings}"))?.engine;
+            let mut ipc = IpcConfig::default();
+            ipc.rate_limit.enabled = false;
+            ipc.rate_limit.requests_per_second = 22;
+            ipc.rate_limit.burst_size = 11;
+            apply_rate_overrides(&mut ipc, &engine);
+            assert!(!ipc.rate_limit.enabled);
+            assert_eq!(ipc.rate_limit.requests_per_second, rate);
+            assert_eq!(ipc.rate_limit.burst_size, burst);
+        }
+        Ok(())
     }
 
     #[test]

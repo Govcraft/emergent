@@ -1,0 +1,25 @@
+# Run from the repository root with the local Python and TypeScript SDKs.
+[engine]
+name = "test-progress"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "trigger"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command", "date", "--correlate"]
+publishes = ["tests.requested", "exec.error", "exec.exit"]
+
+[[handlers]]
+name = "runner"
+path = "uv"
+args = ["run", "--project", "sdks/py", "--frozen", "config/advanced-examples/test-progress/runner.py"]
+subscribes = ["tests.requested"]
+publishes = ["tests.output"]
+
+[[sinks]]
+name = "progress"
+path = "deno"
+args = ["run", "--config", "sdks/ts/deno.json", "--allow-env", "--allow-read", "--allow-write", "--allow-net", "config/advanced-examples/test-progress/progress.ts"]
+subscribes = ["tests.output"]

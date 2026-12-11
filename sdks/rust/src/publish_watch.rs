@@ -32,6 +32,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
+use crate::chunked::{OpenStreams, OutgoingFrame};
+use crate::connection::{build_publish_envelope, build_publish_request_envelope};
 use crate::error::ClientError;
 use crate::{Result, types::MessageType};
 
@@ -115,7 +117,8 @@ pub(crate) const fn should_log_rejection(
 /// A snapshot, read with
 /// [`EmergentSource::publish_stats`](crate::EmergentSource::publish_stats) or
 /// [`EmergentHandler::publish_stats`](crate::EmergentHandler::publish_stats).
-/// The three counts only cover [`publish`](crate::EmergentSource::publish):
+/// Counts include [`publish`](crate::EmergentSource::publish), starts and chunks.
+/// Stream ends are acknowledged separately.
 /// [`publish_ack`](crate::EmergentSource::publish_ack) reports its own verdict
 /// to the caller and is not counted here.
 ///
@@ -157,6 +160,10 @@ enum WatchCommand {
         envelope: IpcEnvelope,
         message_type: MessageType,
     },
+    /// One start or chunk sharing the ordinary publish queue.
+    Frame(OutgoingFrame),
+    /// Wait for broker processing before allowing the socket to close.
+    End(OutgoingFrame, Option<oneshot::Sender<Result<()>>>),
     /// Answer once everything queued ahead of this has been answered.
     Flush(oneshot::Sender<()>),
     /// Stop once everything queued ahead of this has been answered.
@@ -259,15 +266,39 @@ impl PublishWatcher {
         envelope: IpcEnvelope,
         message_type: MessageType,
     ) -> Result<()> {
+        self.queue(WatchCommand::Publish {
+            envelope,
+            message_type,
+        })
+        .await
+    }
+
+    pub(crate) async fn publish_frame(&self, frame: OutgoingFrame) -> Result<()> {
+        self.queue(WatchCommand::Frame(frame)).await
+    }
+
+    pub(crate) async fn finish_stream(
+        &self,
+        frame: OutgoingFrame,
+    ) -> Result<oneshot::Receiver<Result<()>>> {
+        let (tx, rx) = oneshot::channel();
+        self.queue(WatchCommand::End(frame, Some(tx))).await?;
+        Ok(rx)
+    }
+
+    pub(crate) fn try_interrupt(&self, frame: OutgoingFrame) {
+        // Drop cannot await capacity. If full, the watcher still owns the
+        // stream and will interrupt it when it drains the queue.
+        let _ = self.tx.try_send(WatchCommand::End(frame, None));
+    }
+
+    async fn queue(&self, command: WatchCommand) -> Result<()> {
         self.ensure_connected()?;
         let permit = self.tx.reserve().await.map_err(|_| disconnected_error())?;
         // Capacity may have been exhausted while the socket failed. Do not
         // enqueue a message after waiting if that failure is already known.
         self.ensure_connected()?;
-        permit.send(WatchCommand::Publish {
-            envelope,
-            message_type,
-        });
+        permit.send(command);
         Ok(())
     }
 
@@ -339,6 +370,39 @@ fn is_terminal_transport_error(error: &IpcError) -> bool {
     )
 }
 
+/// Finish abandoned streams once queued frames drain. When shutdown closes
+/// the receiver, also finish streams whose callers still hold the publisher.
+async fn next_command(
+    rx: &mut mpsc::Receiver<WatchCommand>,
+    streams: &OpenStreams,
+) -> Option<WatchCommand> {
+    if rx.is_empty()
+        && let Some(frame) = streams.interrupt_abandoned()
+    {
+        return Some(WatchCommand::End(frame, None));
+    }
+    rx.recv().await.or_else(|| {
+        streams
+            .interrupt_next()
+            .map(|frame| WatchCommand::End(frame, None))
+    })
+}
+
+/// A fire-and-forget reply only confirms entry into the broker's mailbox.
+/// Request a processing acknowledgement for each end before disconnecting.
+/// The watcher already owns the queue, so flushing here would deadlock.
+async fn acknowledge_end(client: &IpcClient, message: crate::EmergentMessage) -> Result<()> {
+    let envelope = build_publish_request_envelope(message)?;
+    let reply = crate::within_ipc_budget(REPLY_TIMEOUT, client.request(envelope)).await?;
+    if !reply.success {
+        return Err(ClientError::PublishFailed(rejection_reason(
+            reply.error_code.as_deref(),
+            reply.error.as_deref(),
+        )));
+    }
+    Ok(())
+}
+
 /// The watcher task: one publish at a time, in the order they were published.
 async fn run(
     client: Arc<IpcClient>,
@@ -349,7 +413,8 @@ async fn run(
 ) {
     let mut rejection_log = RejectionLog::new();
 
-    while let Some(command) = rx.recv().await {
+    let mut streams = OpenStreams::default();
+    while let Some(command) = next_command(&mut rx, &streams).await {
         let (envelope, message_type) = match command {
             WatchCommand::Publish {
                 envelope,
@@ -360,7 +425,32 @@ async fn run(
                 let _ = reply.send(());
                 continue;
             }
-            WatchCommand::Shutdown => break,
+            WatchCommand::Shutdown => {
+                rx.close();
+                continue;
+            }
+            WatchCommand::End(frame, reply) => {
+                let result = acknowledge_end(&client, streams.observe(frame)).await;
+                if let Err(error) = &result {
+                    warn!(%error, "stream end was not acknowledged");
+                }
+                if let Some(tx) = reply {
+                    let _ = tx.send(result);
+                }
+                continue;
+            }
+            WatchCommand::Frame(frame) => {
+                let message = streams.observe(frame);
+                let topic = message.message_type.clone();
+                match build_publish_envelope(message) {
+                    Ok(envelope) => (envelope, topic),
+                    Err(error) => {
+                        counts.unanswered.fetch_add(1, Ordering::Relaxed);
+                        warn!(%error, "failed to encode stream frame");
+                        continue;
+                    }
+                }
+            }
         };
 
         let result = if disconnected.load(Ordering::Acquire) {

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._client import BaseClient
 from ._protocol import DEFAULT_FORMAT, Format, generate_correlation_id
+from .chunked import StreamPublisher
 from .message import MessageBuilder, create_message
 
 if TYPE_CHECKING:
@@ -213,7 +214,7 @@ class EmergentHandler(BaseClient):
         Publish a message with broker acknowledgment (backpressure).
 
         Unlike :meth:`publish`, this waits for the engine's message broker to
-        confirm it has processed and forwarded the message before returning.
+        confirm processing. Subscriber delivery can still fail.
 
         Used internally by :meth:`publish_all` and :meth:`publish_stream`.
         """
@@ -258,6 +259,12 @@ class EmergentHandler(BaseClient):
             await self.publish_ack(message)
             count += 1
         return count
+
+    async def open_stream(
+        self, topic: str, parent: EmergentMessage | None = None
+    ) -> StreamPublisher:
+        """Start incremental delivery and optionally inherit the parent trace."""
+        return await StreamPublisher._open(self, topic, parent)
 
     async def publish_stream(
         self,

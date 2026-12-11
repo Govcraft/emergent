@@ -74,6 +74,43 @@ Sources and handlers expose `publish_stats()` for fire-and-forget
 
 See [publish outcomes and warning counts](../../sdks/py/README.md#fire-and-forget-publish-statistics).
 
+## Publish one result in chunks
+
+Use `open_stream` on a Source or Handler. In a handler, pass the triggering
+message as the second argument to inherit its trace. A normal context exit
+closes the stream. An exception attempts to send an interrupted end.
+
+```python
+from emergent import StreamSubscriber
+
+async with await handler.open_stream("tests.output", request) as output:
+    await output.chunk({"line": "Starting tests"})
+    await output.chunk({"line": "All tests passed"})
+
+# In a separate sink, the timeout is in seconds.
+messages = await sink.subscribe(["tests.output"])
+async for event in StreamSubscriber(messages, idle_timeout=30):
+    if event.kind == "chunk" and event.message is not None:
+        print(event.message.payload["line"])
+    elif event.kind == "gap":
+        print("Missing frames", event.expected, "through", event.received - 1)
+    elif event.kind == "timeout" or event.error:
+        print("Incomplete run", event.stream_id, event.error)
+```
+
+Use `await output.interrupt(reason)` to report failure explicitly. Await
+`client.disconnect()` for graceful cleanup. Synchronous `client.close()`
+cancels outstanding work immediately.
+
+Each stream uses one topic and one stream ID. Starts and chunks share the
+bounded publish window. Check publish statistics for asynchronous refusals.
+A terminal frame waits for its own broker reply. Subscribers report missing
+indices before yielding the next frame. Keep reading until end or timeout.
+An interrupted end can also mean that the subscription closed early.
+
+See [stream delivery and the live example](../streaming.md) for wire fields,
+rate limits and recovery behavior.
+
 ## Streaming Publish
 
 Publish a batch or async stream of messages. Each message is sent individually so subscribers begin consuming immediately.

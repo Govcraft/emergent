@@ -11,6 +11,7 @@ import type {
 } from "./types.ts";
 import type { MessageBuilder } from "./message.ts";
 import type { MessageStream } from "./stream.ts";
+import type { StreamPublisher } from "./chunked.ts";
 import { BaseClient } from "./client.ts";
 import { createMessage } from "./message.ts";
 
@@ -163,6 +164,14 @@ export class EmergentHandler extends BaseClient
     await this.publishInternal(message);
   }
 
+  /** Start incremental delivery, optionally inheriting a parent trace. */
+  openStream(
+    topic: string,
+    parent?: EmergentMessage,
+  ): Promise<StreamPublisher> {
+    return this.openStreamInternal(topic, parent);
+  }
+
   /** Fire-and-forget outcomes. Replies can arrive after publish returns. */
   publishStats(): PublishStats {
     return this.publishSnapshot();
@@ -172,7 +181,7 @@ export class EmergentHandler extends BaseClient
    * Publish a message with broker acknowledgment (backpressure).
    *
    * Unlike {@link publish}, this waits for the engine's message broker to
-   * confirm it has processed and forwarded the message before returning.
+   * confirm processing. Subscriber delivery can still fail.
    *
    * Used internally by {@link publishAll} and {@link publishStream}.
    */

@@ -76,6 +76,42 @@ Sources and handlers expose `publishStats()` for fire-and-forget
 
 See [publish outcomes and warning counts](../../sdks/ts/README.md#fire-and-forget-publish-statistics).
 
+## Publish one result in chunks
+
+Use `openStream` on a Source or Handler. Pass a triggering message as the
+second argument to inherit its trace. Explicitly call `close()` on success.
+Leaving an `await using` scope with an open stream signals interruption.
+
+```typescript
+import { StreamSubscriber } from "@govcraft/emergent";
+
+await using output = await handler.openStream("tests.output", request);
+await output.chunk({ line: "Starting tests" });
+await output.chunk({ line: "All tests passed" });
+await output.close();
+
+// In a separate sink, the timeout is in milliseconds.
+const messages = await sink.subscribe("tests.output");
+for await (const event of new StreamSubscriber(messages, 30_000)) {
+  if (event.kind === "chunk") console.log(event.message.payload);
+  if (event.kind === "gap") console.error(event.expected, event.received);
+  if (event.kind === "timeout") console.error("Idle", event.streamId);
+  if (event.kind === "end" && event.error) console.error(event.error);
+}
+```
+
+Call `await output.interrupt(reason)` on failure. Await `client.disconnect()`
+for graceful cleanup. Synchronous `client.close()` closes the socket immediately.
+
+Each stream uses one topic and one stream ID. Starts and chunks share the
+bounded publish window. Check publish statistics for asynchronous refusals.
+A terminal frame waits for its own broker reply. Subscribers report missing
+indices before yielding the next frame. Keep reading until end or timeout.
+An interrupted end can also mean that the subscription closed early.
+
+See [stream delivery and the live example](../streaming.md) for wire fields,
+rate limits and recovery behavior.
+
 ## Streaming Publish
 
 Publish a batch or async stream of messages. Each message is sent individually so subscribers begin consuming immediately.

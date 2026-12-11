@@ -221,6 +221,54 @@ stream and returns a new one, which receives the earlier topics too because the
 engine keeps those subscriptions. On 0.13.1 and earlier the earlier stream was
 left open and unfed, and nothing ever closed it.
 
+## Publish one result in chunks
+
+Use `OpenStream` on a Source or Handler. Pass a triggering message as the
+second argument to inherit its trace, or `nil` to start a fresh trace.
+
+```go
+func report(handler *emergent.EmergentHandler, request *emergent.EmergentMessage) error {
+    out, err := handler.OpenStream("tests.output", request)
+    if err != nil { return err }
+    defer out.Interrupt("interrupted") // No effect after a successful close.
+    if err := out.Chunk(map[string]string{"line": "Starting tests"}); err != nil {
+        return err
+    }
+    return out.Close()
+}
+```
+
+In a separate sink, pass the `MessageStream` from `Subscribe` to one reader.
+
+```go
+events, err := emergent.NewStreamSubscriber(messages, 30*time.Second)
+if err != nil { return err }
+for {
+    event, err := events.Next(ctx)
+    if errors.Is(err, io.EOF) { return nil }
+    if err != nil { return err }
+    switch event.Kind {
+    case "chunk":
+        fmt.Println(event.Message.Payload)
+    case "gap":
+        fmt.Println("Expected", event.Expected, "received", event.Index)
+    case "timeout":
+        fmt.Println("Idle", event.StreamID)
+    case "end":
+        if event.Error != "" { fmt.Println(event.Error) }
+    }
+}
+```
+
+Each stream uses one topic and one stream ID. Starts and chunks share the
+bounded publish window. Check publish statistics for asynchronous refusals.
+A terminal frame waits for its own broker reply. Subscribers report missing
+indices before yielding the next frame. Keep reading until end or timeout.
+An interrupted end can also mean that the subscription closed early.
+
+See [stream delivery and the live example](../streaming.md) for wire fields,
+rate limits and recovery behavior.
+
 ## Streaming Publish
 
 Publish a batch or channel of messages. Each message is sent individually so subscribers begin consuming immediately. Both methods return the count of successfully published messages and stop on the first error.

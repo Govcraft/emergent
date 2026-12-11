@@ -111,6 +111,11 @@ export {
 // Stream
 // ============================================================================
 
+export {
+  type StreamEvent,
+  StreamPublisher,
+  StreamSubscriber,
+} from "./src/chunked.ts";
 export { MessageStream } from "./src/stream.ts";
 
 // ============================================================================

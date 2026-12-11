@@ -17,6 +17,7 @@ expensive.
 - [Depth guards: terminating a loop](#depth-guards-terminating-a-loop)
 - [Failure as data](#failure-as-data)
 - [Retry with backoff](#retry-with-backoff)
+- [Progressive output](#progressive-output)
 - [Paced streaming](#paced-streaming)
 - [System events as triggers](#system-events-as-triggers)
 - [Self-seeding](#self-seeding)
@@ -616,6 +617,22 @@ timeouts to a person instead of the retry loop.
 
 The retry is a first-class part of the topology, so you can see every attempt in
 the log and change the policy without touching the thing being retried.
+
+## Progressive output
+
+Use a push stream when a single operation produces partial output, such as
+a test run emitting log lines. A handler subscribes to `tests.requested`,
+passes that message to `open_stream("tests.output", ...)` and publishes one
+chunk per line. A sink subscribes to `tests.output` and displays each chunk
+immediately. Both declarations use ordinary topics. The topology can add
+another sink without changing the handler.
+
+Track completeness per stream ID. A gap means part of the output is missing,
+even if a clean end arrives. A timeout means the outcome is unknown. An end
+with `metadata.error` reports interruption. When the producer must wait for
+each consumer action, use paced streaming below. See the
+[SDK methods](sdk-api.md#progressive-output) and the repository example in
+`config/advanced-examples/test-progress`.
 
 ## Paced streaming
 

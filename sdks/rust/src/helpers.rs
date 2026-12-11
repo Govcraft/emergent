@@ -361,8 +361,11 @@ where
         let _ = shutdown_tx.send(true);
     });
 
-    // Run user function
+    // The callback takes ownership. Keep the queue alive until every
+    // pending publish and interrupted stream end has drained.
+    let watcher = source.watcher.clone();
     let result = run_fn(source, shutdown_rx).await;
+    watcher.shutdown().await;
 
     // Cancel signal handler task
     signal_task.abort();
@@ -441,30 +444,19 @@ where
     let mut sigterm = signal(SignalKind::terminate())
         .map_err(|e| HelperError::SignalHandlerFailed(e.to_string()))?;
 
-    loop {
+    let result = loop {
         tokio::select! {
-            _ = sigterm.recv() => {
-                // Graceful shutdown
-                let _ = handler.disconnect().await;
-                break;
-            }
+            _ = sigterm.recv() => break Ok(()),
             msg = stream.next() => {
-                match msg {
-                    Some(msg) => {
-                        if let Err(e) = process_fn(msg, handler.clone()).await {
-                            return Err(HelperError::UserFunction(e));
-                        }
-                    }
-                    None => {
-                        // Stream closed (graceful shutdown from engine)
-                        break;
-                    }
+                let Some(msg) = msg else { break Ok(()) };
+                if let Err(e) = process_fn(msg, handler.clone()).await {
+                    break Err(HelperError::UserFunction(e));
                 }
             }
         }
-    }
-
-    Ok(())
+    };
+    let _ = handler.disconnect().await;
+    result
 }
 
 /// Run a Sink with message consumption.

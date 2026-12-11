@@ -181,6 +181,15 @@ emergent marketplace install exec-source exec-sink sse-sink
 
 ---
 
+### test-progress
+
+Watch a Python handler publish each line of a live Rust test run to a
+TypeScript sink. One run shares a trace from the trigger to the final status.
+The sink reports missing lines separately from test failures. Follow the
+[local setup and run guide](streaming.md#try-it-with-a-live-test-run).
+
+---
+
 ### system-monitor
 
 Six exec-sources poll system metrics (CPU, memory, load, disk usage, disk I/O, network I/O) on independent intervals. All converge on a stateful Python handler that computes per-second rates from cumulative counters, then fan out to a live SSE dashboard and console output.

@@ -182,7 +182,7 @@ fn extract_shutdown_kind(notification_payload: &serde_json::Value) -> Option<Str
 }
 
 /// Build an `IpcEnvelope` for publishing an `EmergentMessage` (fire-and-forget).
-fn build_publish_envelope(message: EmergentMessage) -> Result<IpcEnvelope> {
+pub(crate) fn build_publish_envelope(message: EmergentMessage) -> Result<IpcEnvelope> {
     let ipc_message = IpcEmergentMessage { inner: message };
     let payload = serde_json::to_value(&ipc_message)?;
     Ok(IpcEnvelope::new(
@@ -195,7 +195,7 @@ fn build_publish_envelope(message: EmergentMessage) -> Result<IpcEnvelope> {
 /// Build an `IpcEnvelope` for acknowledged publish (request-response).
 ///
 /// The broker processes the message and returns a reply, providing backpressure.
-fn build_publish_request_envelope(message: EmergentMessage) -> Result<IpcEnvelope> {
+pub(crate) fn build_publish_request_envelope(message: EmergentMessage) -> Result<IpcEnvelope> {
     let ipc_message = IpcEmergentMessage { inner: message };
     let payload = serde_json::to_value(&ipc_message)?;
     Ok(IpcEnvelope::new_request(
@@ -618,7 +618,7 @@ pub struct EmergentSource {
     /// Channel-based IPC client (no mutex, no drain task).
     client: Arc<IpcClient>,
     /// Claims the engine's reply to every fire-and-forget publish.
-    watcher: PublishWatcher,
+    pub(crate) watcher: PublishWatcher,
 }
 
 impl EmergentSource {
@@ -664,6 +664,21 @@ impl EmergentSource {
         }
     }
 
+    /// Queue the start of an indexed stream on this topic. Passing the initiating
+    /// message preserves its correlation ID and records its ID as the cause.
+    /// Without a correlation ID the publisher generates a fresh one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid names or a disconnected connection.
+    pub async fn open_stream(
+        &self,
+        topic: &str,
+        cause: Option<&EmergentMessage>,
+    ) -> Result<crate::StreamPublisher> {
+        crate::StreamPublisher::open(&self.watcher, &self.name, topic, cause).await
+    }
+
     /// Publish a message to the engine (fire-and-forget).
     ///
     /// The message will be routed to any Handlers or Sinks subscribed to its type.
@@ -676,8 +691,9 @@ impl EmergentSource {
     /// this call can still leave a queued message unanswered; inspect
     /// [`publish_stats`](Self::publish_stats) for that asynchronous outcome.
     /// No automatic reconnection or retry occurs. The engine answers every publish,
-    /// and the answer can be a refusal: the IPC connection is rate limited to
-    /// 100 messages per second with a burst of 50, and the broker can also
+    /// and the answer can be a refusal. Each connection defaults to 100 requests
+    /// per second with a burst of 50. The engine can override those values with
+    /// `requests_per_second` and `burst_size`. The broker can also
     /// refuse a message because its mailbox is full or it is shutting down. A
     /// refused message is never delivered to anyone.
     ///
@@ -1033,6 +1049,21 @@ impl EmergentHandler {
         Ok((handler, stream))
     }
 
+    /// Queue the start of an indexed stream on this topic. Passing the initiating
+    /// message preserves its correlation ID and records its ID as the cause.
+    /// Without a correlation ID the publisher generates a fresh one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid names or a disconnected connection.
+    pub async fn open_stream(
+        &self,
+        topic: &str,
+        cause: Option<&EmergentMessage>,
+    ) -> Result<crate::StreamPublisher> {
+        crate::StreamPublisher::open(&self.watcher, &self.name, topic, cause).await
+    }
+
     /// Publish a message to the engine (fire-and-forget).
     ///
     /// # What `Ok(())` guarantees
@@ -1043,8 +1074,9 @@ impl EmergentHandler {
     /// this call can still leave a queued message unanswered; inspect
     /// [`publish_stats`](Self::publish_stats) for that asynchronous outcome.
     /// No automatic reconnection or retry occurs. The engine answers every publish,
-    /// and the answer can be a refusal: the IPC connection is rate limited to
-    /// 100 messages per second with a burst of 50, and the broker can also
+    /// and the answer can be a refusal. Each connection defaults to 100 requests
+    /// per second with a burst of 50. The engine can override those values with
+    /// `requests_per_second` and `burst_size`. The broker can also
     /// refuse a message because its mailbox is full or it is shutting down. A
     /// refused message is never delivered to anyone.
     ///

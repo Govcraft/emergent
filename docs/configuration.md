@@ -83,6 +83,8 @@ socket_path = "auto"           # Socket location
 api_port = 8891                # HTTP API port (0 to disable)
 api_allowed_hosts = []         # Extra host names the HTTP API answers to
 max_connections = 1024         # Concurrent IPC connections the engine accepts
+requests_per_second = 100      # Sustained IPC request rate per connection
+burst_size = 50                # Requests a full bucket can accept immediately
 shutdown_drain_ms = 500        # Voluntary-exit window per shutdown phase
 shutdown_grace_ms = 2000       # Post-SIGTERM window before SIGKILL
 startup_ready_timeout_ms = 5000 # Deadline for one startup tier to reach the engine
@@ -97,6 +99,8 @@ authenticate_connections = "off" # Peers the engine did not spawn: off, warn, st
 | `api_port` | `8891` | HTTP API port for topology queries. Set to `0` to disable. |
 | `api_allowed_hosts` | `[]` | From 0.14.0. Host names the HTTP API answers to, beyond an IP literal and `localhost`. |
 | `max_connections` | unset | Maximum concurrent IPC connections. Leave it out to keep what acton-reactive resolves. |
+| `requests_per_second` | unset | Tokens added per second on each IPC connection. Acton defaults to 100. |
+| `burst_size` | unset | Maximum tokens per IPC connection. Acton defaults to 50. |
 | `shutdown_drain_ms` | `500` | How long a shutdown phase waits for its primitives to exit on the `system.shutdown` broadcast alone, before SIGTERM. Sources skip this window because they cannot subscribe. |
 | `shutdown_grace_ms` | `2000` | How long a shutdown phase waits after SIGTERM before sending SIGKILL to whatever is still running. |
 | `startup_ready_timeout_ms` | `5000` | How long startup waits for one tier of primitives to reach the engine before starting the next. `0` disables the wait. |
@@ -145,9 +149,18 @@ SDK, trips the same shutdown signal `run_source` already gives a Source. On
 0.10.10 and earlier the primitives were orphaned and kept running until killed by
 hand (Govcraft/emergent#56).
 
+**IPC configuration files**
+
+On Unix, Acton 10 first looks for `acton/emergent/ipc.toml`, using the
+executable's file stem for `emergent`. If no such file exists it looks for
+`acton/ipc.toml`. Each search starts in `$XDG_CONFIG_HOME` (normally
+`~/.config`) and continues through `$XDG_CONFIG_DIRS`. Acton reads one file.
+Missing keys use Acton's defaults even if the shared file sets them. If the
+selected file cannot be read or parsed, Acton falls back to its defaults.
+
 **Idle connections:** the engine disables acton-reactive's unsubscribed read
 idle timeout so publish-only sources stay connected while waiting for work.
-`[timeouts] read_timeout_ms` in `$XDG_CONFIG_HOME/acton/ipc.toml` is overridden
+`[timeouts] read_timeout_ms` in the selected `ipc.toml` is overridden
 with `0`. Security policy admission remains bounded independently by
 `admission_timeout_ms` (default `60000`; `0` disables it). The engine preserves
 `subscription_read_timeout_ms` and all other acton timeout settings.
@@ -155,7 +168,7 @@ with `0`. Security policy admission remains bounded independently by
 **Connection limit:** every enabled primitive opens exactly one IPC connection
 at startup and holds it for the life of its process, so a topology of 20
 primitives needs 20 connections plus a little headroom. The ceiling comes from
-acton-reactive, which resolves it from `$XDG_CONFIG_HOME/acton/ipc.toml` if that
+acton-reactive, which resolves it from the selected `ipc.toml` if that
 file sets `[limits] max_connections`, and otherwise from its own default. Set
 `[engine].max_connections` to override both from `emergent.toml`, and leave the
 key out to accept whatever acton resolves.
@@ -380,15 +393,26 @@ for row so the two cannot drift apart.
 The API is read-only, so what this protects is disclosure, not control. Treat
 access to the port as the outer boundary.
 
-**Publish rate limit:** the same acton-reactive layer also rate limits each IPC
-connection to 100 messages per second with a burst of 50, and there is no
-`emergent.toml` key for it. Because a primitive holds exactly one connection,
-that is a per-primitive budget. A source that publishes faster than its budget
-has its excess messages refused by the engine and never delivered. Raise the
-limit in `$XDG_CONFIG_HOME/acton/ipc.toml` under `[rate_limit]`
-(`requests_per_second`, `burst_size`), have the primitive batch several records
-into one message, or have it publish with an acknowledgment so it cannot outpace
-the engine.
+### IPC rate limits and streaming
+
+See [streaming delivery](streaming.md) for the frame format and a runnable example.
+
+Each connection starts with a full bucket of `burst_size` tokens. Each request
+spends one token. Acton adds `requests_per_second` tokens per second up to
+the bucket capacity. Each stream's start, chunks and end share the same budget
+with other requests on that connection. When the bucket empties, Acton refuses
+excess requests with `RATE_LIMITED`. The broker never receives those messages.
+
+Set either or both values in `emergent.toml` to override the corresponding
+`[rate_limit]` settings from `ipc.toml`. Omitted values stay unchanged, as does
+Acton's `[rate_limit].enabled` switch. For example, a source that averages 250
+requests per second and publishes bursts of 125 could use the following budget.
+
+```toml
+[engine]
+requests_per_second = 300
+burst_size = 150
+```
 
 Sources and handlers count accepted, rejected and unanswered fire-and-forget
 publishes. Read `publish_stats()` in Rust and Python, `PublishStats()` in Go
@@ -400,6 +424,36 @@ summarized with a count. Acknowledged calls report their own results.
 Rust has exposed these counts since 0.14.0. In Go, Python and TypeScript,
 the counters require a build newer than 0.15.0. Versions 0.14.0 and 0.15.0
 logged each refusal separately at error level.
+
+**Where frames can be lost**
+
+| Setting | File | Acton 10 default | Effect of a full queue |
+|---------|------|------------------|------------------------|
+| `[limits].actor_inbox_capacity` | `acton/config.toml` | 512 messages per actor | The broker mailbox refuses a publish with `TARGET_BUSY`. |
+| `[limits].push_buffer_size` | Selected `ipc.toml` | 100 notifications per connection | Acton drops a push to that subscriber. The broker can still acknowledge and store the frame. |
+
+For a short burst that fills the outgoing queue, increase the subscriber push
+buffer in the selected `ipc.toml`. Larger buffers use more memory. A subscriber
+that falls behind continuously still needs a slower producer or faster consumer.
+
+```toml
+[limits]
+push_buffer_size = 1024
+```
+
+In a local test, two publishers each queued 252 frames on one topic with the
+rate limit raised. Across five runs the subscriber received 410 to 425 of the
+504 frames with the default push buffer. With the buffer set to 1,024 it
+received all 504 in each run. Waiting for a broker acknowledgment per publish
+also delivered all 504 in five runs with the default buffer, at a lower rate.
+These figures depend on workload and scheduling. The Rust IPC client's own
+push queue can also drop notifications when full.
+
+The broker forwards accepted frames in arrival order on each publishing
+connection. Different connections can interleave. Each frame has its own event
+store entry, including its `metadata.stream_id` and `metadata.index`. Use the
+index to detect missing frames and an idle timeout to detect a missing end.
+A broker acknowledgment cannot confirm subscriber receipt or successful storage.
 
 `wire_format` is accepted but selects nothing: IPC is always MessagePack. On engine 0.10.10 and earlier the key was silently inert and the startup line reported the value you set. From 0.14.0 the engine warns at startup that the key has no effect and the ready line no longer names a wire format. Leave it out. To read events in a human-readable form, read the JSON event log.
 
@@ -814,6 +868,7 @@ The engine validates configuration at startup:
 - `restart` must be one of `never`, `on-failure` or `always` (from 0.14.0)
 - Unknown keys are a load error that names the key and its table (from 0.14.0). That is what rejects `subscribes` on a source and `publishes` on a sink, since neither table has that key
 
+- `[engine].requests_per_second` and `[engine].burst_size`, when present, must be integers from 1 through 4,294,967,295
 - The IPC connection limit (`[engine].max_connections`, else acton's `ipc.toml`, else its default) must cover every enabled primitive plus 4 reserved connections (from 0.14.0)
 
 `subscribes` and `publishes` may be empty or omitted. The engine does not require them, and an empty `subscribes` on a handler or sink loads and receives nothing.
@@ -847,7 +902,7 @@ emergent validate --config ./emergent.toml --json --skip-path-check
 
 `path` locates the problem in the file (`sinks[0]` is the first `[[sinks]]` table) and is omitted when there is nothing to point at. `code` is one of `config_not_found`, `read_error`, `parse_error`, `unknown_field`, `invalid_name`, `duplicate_name`, `invalid_restart_policy`, `invalid_subscription_topic`, `invalid_api_allowed_host`, `path_not_found` and `connection_capacity` for errors, and `wire_format_ignored` for warnings. TOML parsing stops at the first unknown key or syntax error, so a file with several gets one of them reported per run; everything checked after parsing is reported in full.
 
-The connection limit is resolved on the host that runs `validate`, from its own `$XDG_CONFIG_HOME/acton/ipc.toml` when `[engine].max_connections` is not set.
+When `[engine].max_connections` is absent, `validate` resolves the connection limit using the Acton IPC configuration on the host that runs it.
 
 ## Logging
 

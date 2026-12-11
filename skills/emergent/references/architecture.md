@@ -88,7 +88,7 @@ variables above are applied last, so they win over a same-named `env` key.
 that connection until it exits; publishing reuses the connection's writer rather
 than opening another, so ingress never competes with subscribers for a slot. The
 engine's IPC listener admits at most `max_connections` at a time, a limit
-acton-reactive resolves from `$XDG_CONFIG_HOME/acton/ipc.toml` or its own
+acton-reactive resolves from the selected `ipc.toml` or its own
 default and `[engine].max_connections` overrides. A connection refused at that
 ceiling gets a typed `connection_rejected` response naming the limit before the
 stream is dropped. From 0.14.0 the engine will not start a topology
@@ -136,16 +136,13 @@ hand-run primitive look exactly like an impostor at admission and refusing them
 would buy nothing, and refuses another uid, which the `0660` socket would
 otherwise let in.
 
-**That one connection is also rate limited: 100 messages per second, burst 50.**
-acton-reactive applies a token bucket per connection, with those defaults, so
-each primitive gets that budget to itself. Over it, the engine answers the
-publish frame with a `RATE_LIMITED` error and the message is never delivered. A
-full broker mailbox (`TARGET_BUSY`) and a draining engine (`SHUTTING_DOWN`)
-refuse a publish the same way. The numbers live in
-`$XDG_CONFIG_HOME/acton/ipc.toml` under `[rate_limit]`; `emergent.toml` has no
-key for them. A primitive that needs more throughput batches records into
-fewer messages or publishes with an acknowledgment, which waits for the broker
-and so cannot outpace it.
+**Each connection has a request budget.** Acton defaults to 100 requests
+per second with a burst of 50. Every start, chunk and end costs one request.
+Set `[engine].requests_per_second` and `[engine].burst_size` to override those
+values. The engine can refuse publishes at the rate limiter (`RATE_LIMITED`),
+at a full broker mailbox (`TARGET_BUSY`) or while draining (`SHUTTING_DOWN`).
+A separate outbound IPC queue can drop a notification after the broker accepts
+a publish. See [configuration](configuration.md#engine) for both buffer sizes.
 
 The engine answers every publish frame, acknowledged or not, so a refusal is
 always on the wire. From 0.14.0 the Rust SDK claims that answer and

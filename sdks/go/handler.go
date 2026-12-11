@@ -42,7 +42,7 @@ func (h *EmergentHandler) Publish(message *EmergentMessage) error {
 
 // PublishAck publishes a message and waits for broker acknowledgment.
 // Unlike Publish, this provides backpressure by waiting for the engine's
-// message broker to confirm it has processed and forwarded the message.
+// message broker to confirm processing. Subscriber delivery can still fail.
 func (h *EmergentHandler) PublishAck(ctx context.Context, message *EmergentMessage) error {
 	return h.publishInternalAck(ctx, message)
 }
