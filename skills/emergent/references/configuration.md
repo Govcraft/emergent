@@ -126,7 +126,9 @@ subscribes = ["system.started.ticker", "system.stopped.ticker", "system.error.ti
 | `socket_path` | String | `"auto"` | Unix socket path (`"auto"` for XDG default) |
 | `api_port` | Integer | `8891` | HTTP API port (`0` to disable) |
 | `api_allowed_hosts` | Array | `[]` | From 0.14.0. Host names the HTTP API answers to, beyond an IP literal and `localhost` |
-| `max_connections` | Integer | unset | From 0.14.0. Maximum concurrent IPC connections. Unset keeps what acton-reactive resolves, from `$XDG_CONFIG_HOME/acton/ipc.toml` or its own default. Setting it overrides both |
+| `max_connections` | Integer | unset | From 0.14.0. Maximum concurrent IPC connections. Unset keeps what acton-reactive resolves, from the selected `ipc.toml` or its own default. Setting it overrides both |
+| `requests_per_second` | Positive integer | unset | Per-connection request refill rate, inherited from Acton (default 100) |
+| `burst_size` | Positive integer | unset | Maximum tokens per connection, inherited from Acton (default 50) |
 | `shutdown_drain_ms` | Integer | `500` | From 0.14.0. How long a shutdown phase waits for its handlers or sinks to exit on the `system.shutdown` broadcast before SIGTERM. Sources skip it |
 | `shutdown_grace_ms` | Integer | `2000` | From 0.14.0. How long a phase waits after SIGTERM before it SIGKILLs whatever is still running |
 | `enforce_declarations` | String | `"off"` | From 0.14.0. Whether a primitive's `publishes` and `subscribes` lists bind it: `"off"`, `"warn"` or `"strict"` |
@@ -204,9 +206,18 @@ A request naming no host, naming two, or arriving over HTTP/2 with only an
 authority is decided by the same rule. It is the rule the `sse-sink` and
 `topology-viewer` primitives apply, and the engine mirrors their table test.
 
+Acton searches for `acton/emergent/ipc.toml` first and falls back to
+`acton/ipc.toml`. Each lookup uses `$XDG_CONFIG_HOME` then `$XDG_CONFIG_DIRS`.
+It reads one file. The engine's two rate keys override individual `[rate_limit]`
+values while preserving `enabled`. For subscriber gaps with intact event-store
+rows, check `[limits].push_buffer_size` in the selected `ipc.toml` (default
+100 notifications per connection). A full actor mailbox instead produces
+`TARGET_BUSY`. Its setting is `[limits].actor_inbox_capacity` in
+`acton/config.toml` (default 512).
+
 The engine forces the unsubscribed IPC read idle timeout to `0`, keeping
 publish-only sources connected during quiet periods. It overrides
-`[timeouts] read_timeout_ms` from `$XDG_CONFIG_HOME/acton/ipc.toml` while
+`[timeouts] read_timeout_ms` from the selected `ipc.toml` while
 preserving `admission_timeout_ms` (default `60000`, `0` disables admission's
 deadline) and `subscription_read_timeout_ms`. Admission and established
 connection lifetimes are independent in acton-reactive 10.

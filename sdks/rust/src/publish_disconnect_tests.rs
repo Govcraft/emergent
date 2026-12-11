@@ -136,3 +136,48 @@ async fn ack_deadline_includes_admission_to_a_full_writer_queue() -> TestResult 
     handler.disconnect().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn close_reports_an_end_refusal_without_counting_it_as_a_chunk() -> TestResult {
+    use acton_reactive::ipc::{
+        IpcError, IpcResponse,
+        protocol::{MSG_TYPE_RESPONSE, write_frame},
+    };
+    let dir = tempfile::tempdir()?;
+    let (client, mut server) = connected_pair(&dir.path().join("end.sock")).await?;
+    let source = EmergentSource::with_client("test-source", client);
+    let stream = source.open_stream("test.stream", None).await?;
+    let respond = async {
+        for expects_reply in [false, true] {
+            let (_, format, bytes) = read_frame(&mut server, 1_048_576).await?;
+            let envelope: IpcEnvelope = format.deserialize(&bytes)?;
+            assert_eq!(envelope.expects_reply, expects_reply);
+            let response = if expects_reply {
+                IpcResponse::error(envelope.correlation_id, &IpcError::TargetBusy)
+            } else {
+                IpcResponse::success(envelope.correlation_id, None)
+            };
+            let bytes = format.serialize(&response)?;
+            write_frame(&mut server, MSG_TYPE_RESPONSE, format, &bytes).await?;
+        }
+        TestResult::Ok(())
+    };
+    let (closed, served) = timeout(Duration::from_secs(2), async {
+        tokio::join!(stream.close(), respond)
+    })
+    .await?;
+    served?;
+    assert!(
+        matches!(closed, Err(ClientError::PublishFailed(reason)) if reason.contains("TARGET_BUSY"))
+    );
+    assert_eq!(
+        source.publish_stats(),
+        PublishStats {
+            accepted: 1,
+            ..PublishStats::default()
+        }
+    );
+    drop(server);
+    source.disconnect().await?;
+    Ok(())
+}

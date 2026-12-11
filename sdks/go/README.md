@@ -91,6 +91,51 @@ emergent.RunHandler("order_processor", []string{"order.created"}, func(msg *emer
 })
 ```
 
+## Publish one result in chunks
+
+Use `OpenStream` on a Source or Handler. Pass a triggering message as the
+second argument to inherit its trace, or `nil` to start a fresh trace.
+
+```go
+func report(handler *emergent.EmergentHandler, request *emergent.EmergentMessage) error {
+    out, err := handler.OpenStream("tests.output", request)
+    if err != nil { return err }
+    defer out.Interrupt("interrupted") // No effect after a successful close.
+    if err := out.Chunk(map[string]string{"line": "Starting tests"}); err != nil {
+        return err
+    }
+    return out.Close()
+}
+```
+
+In a separate sink, pass the `MessageStream` from `Subscribe` to one reader.
+
+```go
+events, err := emergent.NewStreamSubscriber(messages, 30*time.Second)
+if err != nil { return err }
+for {
+    event, err := events.Next(ctx)
+    if errors.Is(err, io.EOF) { return nil }
+    if err != nil { return err }
+    switch event.Kind {
+    case "chunk":
+        fmt.Println(event.Message.Payload)
+    case "gap":
+        fmt.Println("Expected", event.Expected, "received", event.Index)
+    case "timeout":
+        fmt.Println("Idle", event.StreamID)
+    case "end":
+        if event.Error != "" { fmt.Println(event.Error) }
+    }
+}
+```
+
+Each stream uses one topic and one stream ID. Starts and chunks share the
+bounded publish window. Check publish statistics for asynchronous refusals.
+A terminal frame waits for its own broker reply. Subscribers report missing
+indices before yielding the next frame. Keep reading until end or timeout.
+An interrupted end can also mean that the subscription closed early.
+
 ## Streaming Publish
 
 Publish a batch or channel of messages. Each message is sent individually so

@@ -159,7 +159,76 @@ source.publish(
 ).await?;
 ```
 
-## Streaming Publish
+## Publish one result in chunks
+
+Use `open_stream` on a Source or Handler when subscribers should see part of a
+result before the rest is ready. Pass `None` to begin a new trace. A Handler
+can pass `Some(&request)` to inherit the request's correlation ID and set
+causation to the request's message ID.
+
+```rust
+use emergent_client::prelude::*;
+
+let source = EmergentSource::connect("writer").await?;
+let mut output = source.open_stream("answer.text", None).await?;
+output.chunk("Hello").await?;
+output.chunk(" world").await?;
+output.close().await?;
+source.disconnect().await?;
+```
+
+Each run gets a fresh `str_` TypeID and a shared correlation ID. The start,
+chunks and end are ordinary messages on the same topic. Each has a distinct
+message ID. Metadata contains `stream_id`, `stream` and `index`. The start is at
+zero, chunks occupy positions 1 through N, and the end is at N + 1. Start
+and end carry `{}`. Each chunk carries the supplied payload.
+
+Starts and chunks share the connection's bounded publish queue with ordinary
+messages. Check `publish_stats()` for asynchronous refusals. Both `close()`
+and `interrupt("reason")` consume the publisher and wait for the broker to
+acknowledge the end separately. That acknowledgement confirms processing of
+the end only. A subscriber can still miss frames. Dropping a publisher or
+disconnecting with open streams attempts to send an end with
+`metadata.error = "interrupted"`. Await `disconnect()` before exiting so
+the queue can drain.
+
+## Consume chunks as they arrive
+
+`StreamSubscriber` adapts a Sink or Handler's `MessageStream`. It groups
+interleaved runs by stream ID and yields each chunk immediately.
+
+```rust
+use emergent_client::prelude::*;
+use std::time::Duration;
+
+let messages = EmergentSink::messages("reader", ["answer.text"]).await?;
+let mut events = StreamSubscriber::new(messages, Duration::from_secs(30));
+while let Some(event) = events.next().await {
+    let id = event.stream_id().clone();
+    match event {
+        StreamEvent::Start { .. } => println!("{id} opened"),
+        StreamEvent::Chunk { message, .. } => println!("{id} {}", message.payload),
+        StreamEvent::Gap { expected, received, .. } =>
+            eprintln!("{id} expected {expected}, got {received}"),
+        StreamEvent::End { error: Some(reason), .. } => eprintln!("{id} {reason}"),
+        StreamEvent::End { .. } => println!("{id} finished"),
+        StreamEvent::Timeout { expected, .. } => eprintln!("{id} stalled at {expected}"),
+    }
+}
+```
+
+A gap precedes the observed frame, including when subscribing midstream.
+There is no replay. The adapter ignores malformed frames, older indices,
+identity changes within an active run, and late frames for the last 1,024
+finished or expired IDs. It also skips ordinary messages. Read the original
+`MessageStream` directly when you need those messages too.
+
+Each run expires independently after the selected idle interval, even when
+the subscription is quiet. Poll regularly because the interval starts when
+the adapter reads a frame. At EOF, each unfinished run yields an interrupted
+`End` with `message: None` before the adapter returns `None`.
+
+## Publish a sequence of independent messages
 
 Publish a collection or async stream of messages. Each message is sent
 individually so subscribers begin consuming immediately. Both methods return

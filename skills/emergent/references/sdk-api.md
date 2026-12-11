@@ -327,6 +327,30 @@ while let Some(msg) = stream.next().await {
 // Stream ends on: system.shutdown, connection close, or stream.close()
 ```
 
+### Progressive output
+
+Available in the current source tree after SDK 0.15.0. Sources and Handlers
+open a `StreamPublisher` on one topic. Pass a parent message to retain its trace.
+A Sink or Handler adapts a single subscription with `StreamSubscriber`.
+
+| SDK | Open | Consume |
+|---|---|---|
+| Rust | `client.open_stream(topic, Some(&parent)).await?` | `StreamSubscriber::new(messages, Duration::from_secs(30))` |
+| Python | `async with await client.open_stream(topic, parent) as out:` | `StreamSubscriber(messages, idle_timeout=30)` |
+| TypeScript | `await using out = await client.openStream(topic, parent)` | `new StreamSubscriber(messages, 30_000)` |
+| Go | `out, err := client.OpenStream(topic, parent)` | `events, err := emergent.NewStreamSubscriber(messages, 30*time.Second)` |
+
+Send each part with `chunk(payload)`. Call `close()` for success or
+`interrupt(reason)` for failure. Go capitalizes these methods. Await async
+calls and graceful disconnect. The end waits for its own broker acknowledgement.
+Check publish statistics for rejected starts and chunks. `metadata.stream`
+is `start`, `chunk` or `end`. `metadata.index` starts at zero. Each frame
+gets its own message ID and event-store entry. Subscribers report gaps
+before the observed frame and expire idle IDs independently. Inspect
+`[engine].requests_per_second` and `burst_size` for rate refusals. A full
+IPC push queue can lose a notification even when the store has the frame.
+See `[limits].push_buffer_size` in Acton's selected `ipc.toml`.
+
 ### Streaming Publish (Batch)
 
 Available on `EmergentSource` and `EmergentHandler` in all four SDKs.
@@ -354,7 +378,7 @@ matters as soon as a primitive emits more than a trickle.
 | `publish` | The message was queued for the engine, in publish order | A `WARN` log line and a `publish_stats().rejected` increment |
 | `publish_ack` | The broker processed the message. Storage and subscriber delivery can still fail | An error to the caller, carrying the engine's error text |
 
-Every IPC connection is rate limited to **100 messages per second with a burst
+Each IPC connection defaults to **100 requests per second with a burst
 of 50** (acton-reactive 10.0.0 defaults). Each enabled primitive holds exactly
 one connection, so those are per-primitive budgets. Over the budget the engine
 refuses the message and it is never delivered. A full broker mailbox
@@ -370,7 +394,8 @@ refused. Unanswered means delivery is unknown. Repeated refusals share
 a warning with a count, message type and reason.
 
 Batch records or pace the publisher to stay within the budget. Use
-`publish_ack` to see each refusal directly. Configure `[rate_limit]` in
+`publish_ack` to see each refusal directly. Configure `[engine].requests_per_second`
+and `[engine].burst_size` in `emergent.toml` or inherit `[rate_limit]` from
 `$XDG_CONFIG_HOME/acton/emergent/ipc.toml` or the shared fallback
 `$XDG_CONFIG_HOME/acton/ipc.toml`.
 

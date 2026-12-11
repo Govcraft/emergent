@@ -67,6 +67,7 @@ jobs:
       - run: deno fmt --check
       - run: deno lint
       - run: deno check mod.ts
+      - run: deno check --config deno.json ../../config/advanced-examples/test-progress/progress.ts
       - run: deno test --allow-env --allow-read --allow-net
       # The examples import the published SDK. The root package.json would put
       # them in manual node_modules mode too, which examples/deno.json turns off.

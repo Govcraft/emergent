@@ -631,7 +631,7 @@ async fn main() -> Result<()> {
 
     // Resolve the IPC configuration now: the connection limit it settles on is
     // one of the pre-flight checks.
-    let ipc_config = preflight::ipc_config(Some(&socket_path), config.engine.max_connections);
+    let ipc_config = preflight::listener_config(&socket_path, &config.engine);
     let max_connections = ipc_config.limits.max_connections;
 
     // Refuse a config the engine cannot run before anything is created: the
@@ -710,6 +710,15 @@ async fn main() -> Result<()> {
         config.enabled_primitive_count(),
         emergent_engine::config::RESERVED_IPC_CONNECTIONS
     );
+
+    if ipc_config.rate_limit.enabled {
+        info!(
+            "IPC requests per connection: {} per second, burst {}",
+            ipc_config.rate_limit.requests_per_second, ipc_config.rate_limit.burst_size
+        );
+    } else {
+        info!("IPC rate limiting disabled in Acton configuration");
+    }
 
     // Check for stale socket from a previous unclean shutdown
     check_and_cleanup_stale_socket(&socket_path)

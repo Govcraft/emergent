@@ -461,6 +461,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[Primitives](docs/primitives/)** -- Reference for Sources, Handlers, Sinks
 - **[Durable handlers](docs/primitives/durable-handlers.md)** for joins, deadlines, deduplication and restart behavior
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
+- **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner
 - **[Configuration](docs/configuration.md)** -- All configuration options
 - **[SDKs](docs/sdks/)** -- Rust, TypeScript, Python, Go
 - **[Agent Skill](skills/emergent/)** -- Teach a coding agent to build idiomatic topologies

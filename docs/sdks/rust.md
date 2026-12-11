@@ -296,6 +296,46 @@ while let Some(msg) = stream.next().await {
 // Stream ends on graceful shutdown
 ```
 
+## Publish one result in chunks
+
+`open_stream` on a Source or Handler publishes one result progressively.
+Pass `None` for a new trace or `Some(&request)` to inherit a triggering
+message's correlation and record its ID as the cause.
+
+```rust
+use emergent_client::prelude::*;
+use std::time::Duration;
+
+let mut output = handler.open_stream("tests.output", Some(&request)).await?;
+output.chunk(serde_json::json!({"line": "Starting tests"})).await?;
+output.close().await?;
+
+// In a separate sink, adapt the subscription's MessageStream.
+let mut events = StreamSubscriber::new(messages, Duration::from_secs(30));
+while let Some(event) = events.next().await {
+    match event {
+        StreamEvent::Chunk { message, .. } => println!("{}", message.payload),
+        StreamEvent::Gap { expected, received, .. } =>
+            eprintln!("Expected {expected}, received {received}"),
+        StreamEvent::Timeout { stream_id, .. } => eprintln!("Idle {stream_id}"),
+        StreamEvent::End { error: Some(reason), .. } => eprintln!("{reason}"),
+        _ => {}
+    }
+}
+```
+
+Use `output.interrupt("reason").await?` to report a failure. Dropping an open
+publisher attempts an interrupted end. Await `disconnect()` to drain the queue.
+
+Each stream uses one topic and one stream ID. Starts and chunks share the
+bounded publish window. Check publish statistics for asynchronous refusals.
+A terminal frame waits for its own broker reply. Subscribers report missing
+indices before yielding the next frame. Keep reading until end or timeout.
+An interrupted end can also mean that the subscription closed early.
+
+See [stream delivery and the live example](../streaming.md) for wire fields,
+rate limits and recovery behavior.
+
 ## Streaming Publish
 
 Publish a batch or async stream of messages. Each message is sent individually so subscribers begin consuming immediately. Both methods return the count of successfully published messages and stop on the first error.
@@ -337,11 +377,11 @@ Both `publish_all` and `publish_stream` are available on `EmergentSource` and `E
 | Call | `Ok(())` means | A rejection shows up as |
 |------|----------------|-------------------------|
 | `publish(message)` | The message was queued for the engine, in publish order | A `WARN` log line and a `publish_stats().rejected` increment |
-| `publish_ack(message)` | The broker stored the event and handed it to every subscriber's queue | `ClientError::PublishFailed` carrying the engine's error text |
+| `publish_ack(message)` | The broker processed the message. Storage and subscriber delivery can still fail | `ClientError::PublishFailed` carrying the engine's error text |
 
 `publish` returns before the engine has seen the message, which is what makes
-it cheap. The engine can still refuse it. The IPC connection is rate limited to
-**100 messages per second with a burst of 50**, and the broker also refuses a
+it cheap. The engine can still refuse it. Each IPC connection defaults to
+**100 requests per second with a burst of 50**, and the broker also refuses a
 message when its mailbox is full or when the engine is shutting down. A refused
 message is never delivered to anyone.
 
@@ -376,15 +416,16 @@ for. `publish_stats()` always counts every one.
 
 ### Staying under the rate limit
 
-A source that emits more than 100 messages per second on its own connection
-needs one of:
+Every frame consumes one request. To stay within the connection budget,
+pace the producer or batch several records into a chunk. `publish_ack`
+reports refusals directly. `publish_all` and `publish_stream` already await
+an acknowledgement for every message. A fast broker can still process more
+requests per second than the configured rate allows.
 
-- `publish_ack` for each message, which waits for the broker and so cannot
-  outpace it. `publish_all` and `publish_stream` already do this.
-- Batching several records into one message.
-- Raising the IPC limit, which lives in acton's own config
-  (`$XDG_CONFIG_HOME/acton/ipc.toml`, `[rate_limit] requests_per_second` and
-  `burst_size`), not in `emergent.toml`.
+Set `[engine].requests_per_second` and `[engine].burst_size` in `emergent.toml`
+to override Acton's defaults. For a subscriber missing frames already in the
+event store, check the IPC push buffer. See
+[rate limits and queue sizes](../configuration.md#ipc-rate-limits-and-streaming).
 
 ## Error Handling
 

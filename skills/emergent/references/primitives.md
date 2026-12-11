@@ -383,6 +383,9 @@ bridge.
 
 ## stream-runner (Handler)
 
+Use this for paced collection processing. For partial output from a single
+operation, see [progressive output](patterns.md#progressive-output).
+
 Emit a JSON collection one item at a time, waiting for a downstream ack before
 advancing. This is how a batch payload becomes a paced stream without a sleep
 anywhere.

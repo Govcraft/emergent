@@ -64,6 +64,8 @@ type baseClient struct {
 
 	// mu guards the fields below it, including the three pending-request maps.
 	mu                          sync.Mutex
+	streams                     map[*publisherState]struct{}
+	streamsClosing              bool
 	disposed                    bool
 	readBuffer                  []byte
 	publishes                   publishWatch
@@ -725,6 +727,7 @@ func awaitPubSubResult(ctx context.Context, resultCh <-chan any, timer *time.Tim
 }
 
 func (c *baseClient) close() error {
+	c.interruptStreams()
 	c.mu.Lock()
 	if c.disposed {
 		c.mu.Unlock()
@@ -1105,6 +1108,9 @@ func (c *baseClient) handleShutdown(payloadMap map[string]any) *MessageStream {
 		return nil
 	}
 	c.logger.Info("shutting down (engine requested)")
+	if len(c.streams) > 0 {
+		go c.interruptStreams()
+	}
 	return c.detachStream()
 }
 

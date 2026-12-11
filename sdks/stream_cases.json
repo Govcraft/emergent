@@ -1,0 +1,47 @@
+[
+  {"name": "ordered and interleaved", "steps": [
+    {"at": 0, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": ["start"]},
+    {"at": 1, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02r", "index": 0, "expect": ["start"]},
+    {"at": 2, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "expect": ["chunk"]},
+    {"at": 3, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02r", "index": 1, "expect": ["end"]},
+    {"at": 4, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": ["end"]},
+    {"at": 5, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": []},
+    {"at": 110, "stream": "tick", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": []}
+  ]},
+  {"name": "forward gap and duplicate", "steps": [
+    {"at": 0, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": ["start"]},
+    {"at": 1, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 3, "expect": ["gap", "chunk"], "expected": 1},
+    {"at": 2, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 3, "expect": []},
+    {"at": 3, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": []},
+    {"at": 4, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 5, "expect": ["gap", "end"], "expected": 4, "error": "interrupted"}
+  ]},
+  {"name": "joined late", "steps": [
+    {"at": 0, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": ["gap", "chunk"], "expected": 0},
+    {"at": 1, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 3, "expect": ["end"]}
+  ]},
+  {"name": "independent idle timers", "steps": [
+    {"at": 0, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": ["start"]},
+    {"at": 25, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02r", "index": 0, "expect": ["start"]},
+    {"at": 80, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02r", "index": 1, "expect": ["chunk"]},
+    {"at": 100, "stream": "tick", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": ["timeout"]},
+    {"at": 110, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "expect": []},
+    {"at": 179, "stream": "tick", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": []},
+    {"at": 180, "stream": "tick", "id": "str_01h455vb4pex5vsknk084sn02r", "index": 0, "expect": ["timeout"]}
+  ]},
+  {"name": "invalid phases and indices", "steps": [
+    {"at": 0, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": []},
+    {"at": 1, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": []},
+    {"at": 2, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": []},
+    {"at": 3, "stream": "other", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "expect": []},
+    {"at": 4, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 9007199254740992, "expect": []},
+    {"at": 5, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "error": "invalid", "expect": []},
+    {"at": 6, "stream": "start", "id": "str_", "index": 0, "expect": []},
+    {"at": 7, "stream": "tick", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": []}
+  ]},
+  {"name": "identity cannot change", "steps": [
+    {"at": 0, "stream": "start", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 0, "expect": ["start"]},
+    {"at": 1, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "expect": [], "foreign": true},
+    {"at": 2, "stream": "chunk", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 1, "expect": ["chunk"]},
+    {"at": 3, "stream": "end", "id": "str_01h455vb4pex5vsknk084sn02q", "index": 2, "expect": ["end"]}
+  ]}
+]

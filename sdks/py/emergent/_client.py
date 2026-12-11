@@ -64,6 +64,8 @@ from .types import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .chunked import _Publisher
+
 logger = logging.getLogger("emergent")
 
 
@@ -398,6 +400,7 @@ class BaseClient:
     _connection_lost: bool = field(default=False, init=False, repr=False)
     _on_connection_lost: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
+    _streams: set[_Publisher] = field(default_factory=set, init=False, repr=False)
     _publishes: PublishWatch = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -730,7 +733,7 @@ class BaseClient:
         Publish a message with broker acknowledgment (backpressure).
 
         Unlike ``_publish``, this waits for the engine's message broker to
-        confirm it has processed and forwarded the message before returning.
+        confirm processing. Subscriber delivery can still fail.
 
         Args:
             message: The message to publish
@@ -1060,8 +1063,11 @@ class BaseClient:
 
         This waits for the writer to close properly.
         """
-        self.close()
-        # Writer is already closed in close()
+        try:
+            if self._streams:
+                await asyncio.gather(*(state.interrupt() for state in tuple(self._streams)))
+        finally:
+            self.close()
 
     def _ensure_connected(self) -> None:
         """Ensure the client is connected."""
@@ -1264,6 +1270,9 @@ class BaseClient:
                 shutdown_kind if shutdown_kind is not None else "unknown",
             )
 
+            if shutdown_kind == self.primitive_kind.lower():
+                for state in self._streams:
+                    state.schedule_interrupt()
             # Close stream if shutdown is for this primitive's kind
             if shutdown_kind == self.primitive_kind.lower() and self._message_stream is not None:
                 logger.info(
