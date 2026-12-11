@@ -4,6 +4,11 @@ Emergent ships with two sets of examples: **zero-code pipelines** built entirely
 
 ---
 
+For a first SDK example, [watch a test run in progress](streaming.md).
+[Validate the topology](configuration.md#validation) before startup.
+[Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,
+tune rate limits, collect stdout logs and back up the SQLite store.
+
 ## Zero-Code Pipelines
 
 These pipelines require no application code. Install the marketplace primitives, point the engine at a TOML file, and run.

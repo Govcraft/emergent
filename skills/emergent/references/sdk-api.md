@@ -329,7 +329,7 @@ while let Some(msg) = stream.next().await {
 
 ### Progressive output
 
-Available in the current source tree after SDK 0.15.0. Sources and Handlers
+Available from SDK 0.16.0. Sources and Handlers
 open a `StreamPublisher` on one topic. Pass a parent message to retain its trace.
 A Sink or Handler adapts a single subscription with `StreamSubscriber`.
 
@@ -388,7 +388,7 @@ way.
 Read the per-connection counters on a source or handler with
 `publish_stats()` in Rust or Python, `PublishStats()` in Go, or
 `publishStats()` in TypeScript. Rust supports this from 0.14.0. The other
-SDKs require a build newer than 0.15.0. The counters cover fire-and-forget
+SDKs support this from 0.16.0. The counters cover fire-and-forget
 publishes only. Accepted means broker mailbox admission. Rejected means
 refused. Unanswered means delivery is unknown. Repeated refusals share
 a warning with a count, message type and reason.

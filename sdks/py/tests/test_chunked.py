@@ -14,7 +14,10 @@ from emergent import (
 )
 from emergent.chunked import _Tracker
 
-CASES = json.loads((Path(__file__).parents[2] / "stream_cases.json").read_text())
+FIXTURE = Path(__file__).with_name("stream_cases.json")
+if not FIXTURE.exists():
+    FIXTURE = Path(__file__).parents[2] / "stream_cases.json"
+CASES = json.loads(FIXTURE.read_text())
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
