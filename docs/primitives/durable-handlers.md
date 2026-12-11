@@ -12,7 +12,7 @@ ordinary Emergent events.
 
 ## Run a two-worker build
 
-Use Emergent 0.15.0 and `jq`. Marketplace installation needs engine 0.14.0
+Use Emergent 0.15.0 or later and `jq`. Marketplace installation needs engine 0.14.0
 or later. The [example](../../config/examples/durable-handlers/emergent.toml)
 uses the default Linux install directory. Adjust the paths if your
 binaries live elsewhere. Run from the Emergent repository root.

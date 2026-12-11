@@ -4,8 +4,7 @@ Use a push stream when one operation produces useful output before it finishes.
 A test runner can show each test result immediately, then report the exit status.
 A report generator can publish rows while it is still computing the next page.
 
-This feature is available in the current source tree. Released SDKs through
-0.15.0 lack the publisher and subscriber helpers.
+The publisher and subscriber helpers are available in all four SDKs from 0.16.0.
 
 ## Choose a delivery pattern
 

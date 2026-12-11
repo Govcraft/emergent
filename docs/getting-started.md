@@ -291,7 +291,7 @@ sqlite_path = "./events.db"       # Structured storage for queries
 retention_days = 30                # Days of events to keep (0 keeps everything)
 ```
 
-Every message is persisted before routing. You can replay workflows, trace causation chains, and audit all activity. On engine 0.10.10 and earlier `retention_days` was never enforced and both stores grew without bound; from 0.14.0 the engine prunes them at startup and once a day.
+Use the event store to trace causation chains and audit recorded messages. A broker reply alone cannot confirm storage or subscriber delivery. On engine 0.10.10 and earlier `retention_days` was never enforced and both stores grew without bound; from 0.14.0 the engine prunes them at startup and once a day.
 
 ### The Three Primitive Types
 
@@ -417,6 +417,13 @@ See the full [SDK documentation](sdks/) for API references in all four languages
 ---
 
 ## 9. Next Steps
+
+[Run a live test stream](streaming.md#try-it-with-a-live-test-run) to see
+one result arrive across two SDKs. Before deployment, [validate the config](configuration.md#validation),
+[choose a logging destination](configuration.md#logging) and
+[plan a consistent backup](configuration.md#event-store-section).
+The [0.16.0 upgrade guide](releases/0.16.0.md) covers request deadlines,
+publish counters and rate limits.
 
 **Explore the examples:**
 - [Examples Guide](examples.md) -- Zero-code pipelines (including the full Slack bot) and advanced patterns (fan-in, fan-out, stateful handlers, real-time visualization)

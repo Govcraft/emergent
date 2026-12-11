@@ -4,6 +4,26 @@ Compose AI-powered automations from CLI tools -- no framework required.
 
 Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a jq transformation -- becomes a composable building block. Wire them together in a TOML file. Emergent handles process lifecycle, message routing, and graceful shutdown. No Python framework. No boilerplate servers. No lock-in.
 
+## New in 0.16.0
+
+**Watch results arrive.** A Source or Handler can stream parts of one result
+on an ordinary topic. Subscribers can report gaps, idle timeouts and interrupted
+runs. In the [test-progress example](docs/streaming.md#try-it-with-a-live-test-run),
+a Python handler sends each line of Rust test output to a TypeScript sink.
+
+**Diagnose missed messages.** All four SDKs count accepted, rejected and
+unanswered publishes and bound socket writes by the request deadline.
+[Configure per-connection rate limits](docs/configuration.md#ipc-rate-limits-and-streaming)
+and distinguish a full broker mailbox from a full subscriber push queue.
+
+**Check a deployment before launch.** [Validate TOML](docs/configuration.md#validation)
+without starting any processes, route [logs to stdout](docs/configuration.md#logging)
+and [query the live SQLite store](docs/configuration.md#event-store-section)
+while the engine writes events.
+
+See the [release notes](docs/releases/0.16.0.md) for upgrade instructions and
+the Rust `EngineConfig` migration.
+
 ## What Makes This Different
 
 | | LangChain / CrewAI | N8N / Make.com / Zapier | Bash scripts | Emergent |
@@ -11,7 +31,7 @@ Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a 
 | Add a new tool | Learn framework abstractions | Wait for a connector or write a custom node | Edit fragile glue code | If it has a CLI, it already works |
 | Add a new model | Write an integration class | Use their AI node (limited models) | Change one command | Change one `args` line |
 | Process crashes | Takes down the chain | Node fails, workflow retries from scratch | Silent failure, zombie processes | Isolated -- rest of pipeline stays alive |
-| Graceful shutdown | Framework-dependent | Platform-managed (no control) | `kill -9` and hope | Three-phase drain, zero message loss |
+| Graceful shutdown | Framework-dependent | Platform-managed (no control) | `kill -9` and hope | Three-phase drain with configurable shutdown deadlines |
 | Language lock-in | Python only | JavaScript snippets (N8N) or none (Zapier/Make) | Bash only | Any language, any tool |
 | Persistent connections | Custom async code | Not supported (trigger-and-run) | Manual backgrounding | WebSocket handler as a marketplace primitive |
 | Feedback loops | Impossible (DAG) | Impossible (DAG) | Fragile (named pipes) | Native pub-sub routing |
@@ -448,13 +468,14 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **Built-in marketplace**: Install pre-built primitives as binaries with `emergent marketplace install`
 - **Calibrated judgment**: `jev-handler` turns typed questions about an event into confidence-scored answers you route on with `jq`
 - **Process isolation**: Each primitive runs as its own process -- a crashed model call cannot take down the pipeline
-- **Built-in event sourcing**: Every message logged with causation chains for debugging and replay
-- **Graceful lifecycle management**: Three-phase shutdown (sources stop, handlers drain, sinks drain) with zero message loss
+- **Built-in event sourcing**: SQLite and JSON logs with causation chains for tracing and audits
+- **Graceful lifecycle management**: Three-phase shutdown (sources stop, handlers drain, sinks drain)
 - **Polyglot SDKs**: Write custom primitives in Rust, TypeScript, Python, or Go when exec is not enough
 - **Simple IPC protocol**: MessagePack over Unix sockets -- no distributed systems setup
 
 ## Documentation
 
+- [0.16.0 release notes](docs/releases/0.16.0.md) for streaming, publish outcomes, operational changes and migration
 - **[Getting Started](docs/getting-started.md)** -- Install, run your first pipeline, extend it
 - **[Examples](docs/examples.md)** -- Zero-code pipelines and advanced patterns
 - **[Concepts](docs/concepts.md)** -- Architecture, message flow, event sourcing

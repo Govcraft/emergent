@@ -67,8 +67,13 @@ impl Step {
 
 #[test]
 fn shared_stream_cases() -> TestResult {
-    // Kept outside the published package. Only workspace tests read the table.
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../stream_cases.json");
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = manifest_dir.join("../stream_cases.json");
+    // Cargo adds Cargo.toml.orig to packaged crates. The shared table lives
+    // outside that archive and remains mandatory in the source workspace.
+    if !fixtures.try_exists()? && manifest_dir.join("Cargo.toml.orig").try_exists()? {
+        return Ok(());
+    }
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(fixtures)?)?;
     let start = Instant::now();
     let idle = Duration::from_millis(100);

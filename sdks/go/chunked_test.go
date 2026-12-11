@@ -14,6 +14,11 @@ import (
 
 func TestStreamCases(t *testing.T) {
 	raw, err := os.ReadFile("../stream_cases.json")
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Stat("../../Cargo.toml"); errors.Is(statErr, os.ErrNotExist) {
+			t.Skip("shared conformance cases require the Emergent workspace")
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

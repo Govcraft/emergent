@@ -422,7 +422,7 @@ logs a warning with the message type and reason. Repeated refusals are
 summarized with a count. Acknowledged calls report their own results.
 
 Rust has exposed these counts since 0.14.0. In Go, Python and TypeScript,
-the counters require a build newer than 0.15.0. Versions 0.14.0 and 0.15.0
+the counters are available from 0.16.0. Versions 0.14.0 and 0.15.0
 logged each refusal separately at error level.
 
 **Where frames can be lost**
