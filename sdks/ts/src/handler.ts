@@ -7,6 +7,7 @@ import type {
   ConnectOptions,
   DiscoveryInfo,
   EmergentMessage,
+  PublishStats,
 } from "./types.ts";
 import type { MessageBuilder } from "./message.ts";
 import type { MessageStream } from "./stream.ts";
@@ -160,6 +161,11 @@ export class EmergentHandler extends BaseClient
     }
 
     await this.publishInternal(message);
+  }
+
+  /** Fire-and-forget outcomes. Replies can arrive after publish returns. */
+  publishStats(): PublishStats {
+    return this.publishSnapshot();
   }
 
   /**

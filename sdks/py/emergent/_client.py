@@ -31,6 +31,7 @@ from ._protocol import (
     generate_message_id,
     next_frame,
 )
+from ._publish_watch import PublishWatch
 from .errors import (
     ConnectionError,
     DiscoveryError,
@@ -397,8 +398,11 @@ class BaseClient:
     _connection_lost: bool = field(default=False, init=False, repr=False)
     _on_connection_lost: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
+    _publishes: PublishWatch = field(init=False, repr=False)
+
     def __post_init__(self) -> None:
         """Read env-based configuration once at construction time."""
+        self._publishes = PublishWatch(self.name)
         env_val = os.environ.get("EMERGENT_UNWRAP_STDOUT")
         object.__setattr__(self, "_unwrap_stdout", parse_unwrap_flag(env_val))
 
@@ -694,13 +698,25 @@ class BaseClient:
             wire_dict.get("id"),
         )
 
+        # Internal queries already track their own response and deadline.
+        track = deadline is None
+        key = envelope.correlation_id
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + self.timeout
+            await self._publishes.begin(key, message.message_type, deadline, self.timeout)
+        written = False
         try:
-            if deadline is None:
-                deadline = asyncio.get_running_loop().time() + self.timeout
             await self._write_frame(frame, deadline)
+            written = True
         except OSError as e:
             logger.error("failed to publish message primitive=%s error=%s", self.name, e)
             raise write_failure(e, wire_dict.get("message_type", "")) from e
+        finally:
+            if track:
+                if written:
+                    self._publishes.written(key, self.timeout)
+                else:
+                    self._publishes.discard(key)
 
         logger.debug(
             "published message primitive=%s message_type=%s message_id=%s",
@@ -1001,6 +1017,7 @@ class BaseClient:
             self._message_stream.close()
             self._message_stream = None
 
+        self._publishes.close()
         in_flight: list[dict[str, Any]] = [
             self._pending_requests,
             self._pending_topology_requests,
@@ -1182,6 +1199,12 @@ class BaseClient:
         raises its own error from the engine's error text.
         """
         response = response_from_frame(msg_type, payload)
+        if response is not None and self._publishes.settle(
+            response.correlation_id,
+            response.success,
+            "" if response.success else error_frame_text(payload),
+        ):
+            return
         pending = (
             self._pending_requests.pop(response.correlation_id, None)
             if response is not None

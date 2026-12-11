@@ -146,6 +146,14 @@ From 0.14.0 `RunSource` also cancels `ctx` when the engine closes
 the connection. A Source subscribes to nothing, so no stream ends to tell it the
 engine is gone. On 0.13.1 and earlier only SIGTERM and SIGINT cancelled it.
 
+## Publish statistics
+
+Sources and handlers expose `PublishStats()` for fire-and-forget
+`Publish()` calls. The snapshot can lag behind writes. It excludes
+`PublishAck()`, internal queries and local write failures.
+
+See [publish outcomes and warning counts](../../sdks/go/README.md#fire-and-forget-publish-statistics).
+
 ## API Reference
 
 ### Source API
@@ -154,6 +162,7 @@ engine is gone. On 0.13.1 and earlier only SIGTERM and SIGINT cancelled it.
 |--------|-------------|
 | `ConnectSource(name, opts)` | Connect to engine |
 | `Publish(message)` | Send a message (fire-and-forget) |
+| `PublishStats()` | Snapshot of accepted, rejected and unanswered fire-and-forget publishes |
 | `PublishAll(messages)` | Publish all messages from a slice, return count |
 | `PublishStream(ctx, ch)` | Publish messages from a channel, return count |
 | `Discover(ctx)` | List the IPC type names and IPC-exposed actors the engine reports (`SystemEvent`, `message_broker`). These are not Emergent topics or primitives: use `GetTopology` on a sink, or `GET /api/topology`, for those |
@@ -167,6 +176,7 @@ engine is gone. On 0.13.1 and earlier only SIGTERM and SIGINT cancelled it.
 | `ConnectHandler(name, opts)` | Connect to engine |
 | `Subscribe(ctx, types)` | Subscribe and get message stream |
 | `Publish(message)` | Send a message |
+| `PublishStats()` | Snapshot of accepted, rejected and unanswered fire-and-forget publishes |
 | `PublishAll(messages)` | Publish all messages from a slice, return count |
 | `PublishStream(ctx, ch)` | Publish messages from a channel, return count |
 | `Unsubscribe(ctx, types)` | Remove subscriptions |

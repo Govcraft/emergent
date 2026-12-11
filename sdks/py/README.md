@@ -322,6 +322,27 @@ except ConnectionError as e:
     print(f"Connection failed: {e}")
 ```
 
+### Fire-and-forget publish statistics
+
+Sources and handlers expose `publish_stats()` for fire-and-forget
+`publish()` calls. The snapshot can lag behind writes. It excludes
+`publish_ack()`, internal queries and local write failures.
+
+| Counter | What happened |
+|---|---|
+| `accepted` | The broker mailbox accepted the message. Subscriber delivery is still unconfirmed. |
+| `rejected` | The engine refused the message. |
+| `unanswered` | The connection closed or the reply timed out. Delivery is unknown. |
+
+The SDK tracks up to 1,024 outstanding publishes per connection. When the
+window fills, waiting for a slot uses the write deadline. After a successful
+write the reply has up to 10 seconds, or the configured timeout if shorter.
+Closing the client counts outstanding writes as unanswered.
+
+The first refusal logs a warning immediately. Further refusals share one
+warning per second per connection, with a final summary on close. The count
+covers all topics. The message type and reason describe the latest refusal.
+
 ### Write deadlines
 
 The request timeout covers socket drain and the reply. If a drain times out

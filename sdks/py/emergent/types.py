@@ -7,6 +7,7 @@ This module defines the public and internal types used throughout the SDK.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,6 +20,15 @@ SystemPrimitiveKind = Literal["source", "handler", "sink"]
 # ============================================================================
 # Public Types
 # ============================================================================
+
+
+@dataclass(frozen=True)
+class PublishStats:
+    """Outcomes of fire-and-forget publishes. Unanswered means delivery is unknown."""
+
+    accepted: int = 0
+    rejected: int = 0
+    unanswered: int = 0
 
 
 class EmergentMessage(BaseModel):

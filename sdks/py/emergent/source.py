@@ -15,7 +15,7 @@ from .message import MessageBuilder, create_message
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Iterable
 
-    from .types import DiscoveryInfo, EmergentMessage
+    from .types import DiscoveryInfo, EmergentMessage, PublishStats
 
 
 class EmergentSource(BaseClient):
@@ -96,6 +96,10 @@ class EmergentSource(BaseClient):
         source = cls(name, timeout=timeout, format_=format_)
         await source._connect(socket_path)
         return source
+
+    def publish_stats(self) -> PublishStats:
+        """Snapshot of fire-and-forget outcomes. Replies can lag behind publish()."""
+        return self._publishes.snapshot()
 
     async def publish(
         self,

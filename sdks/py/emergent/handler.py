@@ -16,7 +16,7 @@ from .message import MessageBuilder, create_message
 
 if TYPE_CHECKING:
     from .stream import MessageStream
-    from .types import DiscoveryInfo, EmergentMessage
+    from .types import DiscoveryInfo, EmergentMessage, PublishStats
 
 _STREAM_READY = "stream.ready"
 _STREAM_PULL = "stream.pull"
@@ -149,6 +149,10 @@ class EmergentHandler(BaseClient):
             >>> await handler.unsubscribe(["order.created"])
         """
         await self._unsubscribe(message_types)
+
+    def publish_stats(self) -> PublishStats:
+        """Snapshot of fire-and-forget outcomes. Replies can lag behind publish()."""
+        return self._publishes.snapshot()
 
     async def publish(
         self,

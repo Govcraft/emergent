@@ -66,6 +66,7 @@ type baseClient struct {
 	mu                          sync.Mutex
 	disposed                    bool
 	readBuffer                  []byte
+	publishes                   publishWatch
 	pendingRequests             map[string]*pendingRequest
 	pendingTopologyRequests     map[string]*pendingPubSubRequest
 	pendingSubscriptionRequests map[string]*pendingPubSubRequest
@@ -104,6 +105,7 @@ func newBaseClient(name string, kind PrimitiveKind, opts *ConnectOptions) *baseC
 		format:                      FormatMsgPack,
 		timeout:                     timeout,
 		logger:                      newLogger(name),
+		publishes:                   newPublishWatch(),
 		pendingRequests:             make(map[string]*pendingRequest),
 		pendingTopologyRequests:     make(map[string]*pendingPubSubRequest),
 		pendingSubscriptionRequests: make(map[string]*pendingPubSubRequest),
@@ -416,10 +418,10 @@ func (c *baseClient) writeFrame(ctx context.Context, conn net.Conn, frame []byte
 func (c *baseClient) publishInternal(message *EmergentMessage) error {
 	ctx, cancel := context.WithTimeoutCause(context.Background(), c.timeout, &TimeoutError{Msg: "publish timed out", Dur: c.timeout})
 	defer cancel()
-	return c.publishWithContext(ctx, message)
+	return c.publishWithContext(ctx, message, true)
 }
 
-func (c *baseClient) publishWithContext(ctx context.Context, message *EmergentMessage) error {
+func (c *baseClient) publishWithContext(ctx context.Context, message *EmergentMessage, track bool) error {
 	c.mu.Lock()
 	conn, err := c.activeConn()
 	c.mu.Unlock()
@@ -445,7 +447,16 @@ func (c *baseClient) publishWithContext(ctx context.Context, message *EmergentMe
 		return &PublishError{Msg: fmt.Sprintf("encode error: %v", err), MessageType: string(message.MessageType), Err: err}
 	}
 
-	if err = c.writeFrame(ctx, conn, frame); err != nil {
+	if track {
+		if err = c.watchPublish(ctx, envelope.CorrelationID, message.MessageType); err != nil {
+			return &PublishError{Msg: err.Error(), MessageType: string(message.MessageType), Err: err}
+		}
+	}
+	err = c.writeFrame(ctx, conn, frame)
+	if track {
+		c.finishWrite(envelope.CorrelationID, err)
+	}
+	if err != nil {
 		c.logger.Error("failed to publish message", "message_type", message.MessageType, "error", err)
 		return &PublishError{Msg: err.Error(), MessageType: string(message.MessageType), Err: err}
 	}
@@ -588,7 +599,7 @@ func (c *baseClient) getMySubscriptionsInternal(ctx context.Context) ([]string, 
 		return nil, err
 	}
 	reqMsg.WithCorrelationID(correlationID).WithPayload(map[string]any{"name": c.name})
-	if pubErr := c.publishWithContext(requestCtx, reqMsg); pubErr != nil {
+	if pubErr := c.publishWithContext(requestCtx, reqMsg, false); pubErr != nil {
 		timer.Stop()
 		c.mu.Lock()
 		delete(c.pendingSubscriptionRequests, correlationID)
@@ -670,7 +681,7 @@ func (c *baseClient) getTopologyInternal(ctx context.Context) (*TopologyState, e
 		return nil, err
 	}
 	reqMsg.WithCorrelationID(correlationID).WithPayload(map[string]any{})
-	if pubErr := c.publishWithContext(requestCtx, reqMsg); pubErr != nil {
+	if pubErr := c.publishWithContext(requestCtx, reqMsg, false); pubErr != nil {
 		timer.Stop()
 		c.mu.Lock()
 		delete(c.pendingTopologyRequests, correlationID)
@@ -835,6 +846,7 @@ func (c *baseClient) engineClosedConnection() {
 // be called with c.mu held. Each result channel is buffered for one value and
 // the send never blocks, so a request that was already answered is left alone.
 func (c *baseClient) failPending(err error) {
+	c.stopPublishWatch()
 	for id, pending := range c.pendingRequests {
 		if pending.timer != nil {
 			pending.timer.Stop()
@@ -968,6 +980,9 @@ func (c *baseClient) handleResponse(msgType byte, payload any) {
 		return
 	}
 
+	if c.settlePublish(resp) {
+		return
+	}
 	pending, exists := c.pendingRequests[resp.CorrelationID]
 	if !exists {
 		if msgType == MsgTypeError {
