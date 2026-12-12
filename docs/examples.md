@@ -187,6 +187,17 @@ The sink reports missing lines separately from test failures. Follow the
 
 ---
 
+### Weather radar
+
+[Run the radar dashboard](../config/advanced-examples/radar/) to watch
+a scan arrive through the 0.16.0 Python streaming API and the marketplace
+SSE sink. The built-in Oregon replay lets you compare a full sweep with
+the same sweep missing 120 rays.
+
+![The Oregon replay with a missing radar sector](images/radar.png)
+
+---
+
 ### Parcel sorter
 
 [Open the sorting hall](../config/advanced-examples/parcel-sorter/) to see

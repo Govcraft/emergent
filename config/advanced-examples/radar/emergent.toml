@@ -1,0 +1,33 @@
+# From the repository root, start this topology and open http://127.0.0.1:8830/
+[engine]
+name = "radar"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "radar"
+path = "uv"
+args = [
+  "run", "--no-project", "--python", "3.13", "--with", "emergent-client==0.16.0",
+  "--with", "metpy==1.7.1", "--with", "aiohttp>=3.12,<4",
+  "config/advanced-examples/radar/radar.py"
+]
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+publishes = ["radar.volume"]
+
+[[handlers]]
+name = "frames"
+path = "uv"
+args = [
+  "run", "--no-project", "--python", "3.13", "--with", "emergent-client==0.16.0",
+  "config/advanced-examples/radar/frames.py"
+]
+subscribes = ["radar.volume"]
+publishes = ["radar.frame"]
+
+[[sinks]]
+name = "display"
+path = "~/.local/share/emergent/primitives/bin/sse-sink"
+args = ["--port", "8831", "--allow-origin", "http://127.0.0.1:8830"]
+subscribes = ["radar.frame"]

@@ -8,6 +8,12 @@ A Python handler streams cargo-nextest output to a TypeScript console sink.
 The sink reports gaps, idle timeouts and failed runs. See the
 [setup and run guide](../../docs/streaming.md#try-it-with-a-live-test-run).
 
+## Weather radar
+
+[Stream a live NEXRAD volume](radar/) or replay a recorded Oregon sweep.
+Skip one sector to see the difference between missing coverage and a
+received ray with no plotted return.
+
 ## Parcel sorter
 
 [Run three simulated conveyor belts](parcel-sorter/) against real marketplace

@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Radar · Emergent</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --base: #080f19;
+        --ink: #f5f9ff;
+        --muted: #98afc5;
+        --green: #83f2d4;
+        --line: #23364a;
+        --mono: ui-monospace, monospace;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: radial-gradient(ellipse at 29% 44%, #10253a 0%, transparent 56%), var(--base);
+        font:
+          15px system-ui,
+          sans-serif;
+      }
+      main {
+        width: min(1300px, 93%);
+        margin: auto;
+      }
+      header,
+      footer,
+      .row,
+      .buttons,
+      .legend,
+      .scale,
+      .stats {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      header,
+      footer {
+        border-bottom: 1px solid var(--line);
+        padding: 20px 0;
+      }
+      header b {
+        font-size: 19px;
+        letter-spacing: -0.6px;
+      }
+      header svg {
+        vertical-align: middle;
+        margin-right: 10px;
+      }
+      header small {
+        margin-left: 18px;
+      }
+      small,
+      .label,
+      footer,
+      #state,
+      .scale,
+      .stats span,
+      .legend,
+      code {
+        font: 12px var(--mono);
+        color: var(--muted);
+        letter-spacing: 0.025em;
+      }
+      #state {
+        color: var(--green);
+      }
+      #state.warn,
+      #info.warn {
+        color: #ffca7f;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(360px, 1fr);
+        gap: 4vw;
+        padding: 24px 0;
+        align-items: center;
+      }
+      canvas {
+        display: block;
+        max-width: 100%;
+        width: min(75vh, 710px);
+        margin: auto;
+      }
+      .graph {
+        margin: 0 auto;
+        width: 86%;
+      }
+      .ramp {
+        background: linear-gradient(
+          to right,
+          #303f81,
+          #3677ce,
+          #51c9ee,
+          #38dfa2,
+          #5dd353,
+          #e8dd55,
+          #ff8936,
+          #ff3f57,
+          #ea52e3,
+          #fff4fe
+        );
+        height: 7px;
+        border-radius: 4px;
+        margin: 9px 0 6px;
+      }
+      .legend {
+        margin-top: 12px;
+        font-size: 11px;
+      }
+      .hatch {
+        width: 13px;
+        height: 10px;
+        display: inline-block;
+        background: repeating-linear-gradient(135deg, #593f24 0 2px, #c19155 2px 3px);
+        margin-right: 5px;
+      }
+      h1 {
+        font-size: clamp(38px, 4vw, 62px);
+        line-height: 1;
+        letter-spacing: -0.065em;
+        margin: 11px 0 10px;
+      }
+      h1 span {
+        color: var(--green);
+      }
+      p {
+        line-height: 1.55;
+        color: #b5c8dd;
+        margin: 12px 0;
+      }
+      button,
+      select {
+        cursor: pointer;
+        border-radius: 7px;
+        color: var(--ink);
+        background: #132538;
+        border: 1px solid #31485d;
+        padding: 10px 13px;
+        font: 600 14px system-ui;
+        max-width: 100%;
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--green);
+      }
+      button:disabled,
+      select:disabled {
+        opacity: 0.46;
+        cursor: default;
+      }
+      #watch {
+        color: #092721;
+        background: var(--green);
+        border-color: var(--green);
+      }
+      .buttons {
+        margin: 10px 0;
+        flex-wrap: nowrap;
+      }
+      .buttons > * {
+        flex: 1;
+      }
+      .buttons select {
+        flex: 1.6;
+        min-width: 0;
+      }
+      .buttons button {
+        min-width: max-content;
+      }
+      .stats {
+        border-block: 1px solid var(--line);
+        margin: 21px 0;
+        padding: 15px 0;
+      }
+      .stats b {
+        display: block;
+        color: var(--ink);
+        font: 500 clamp(21px, 2.4vw, 32px) system-ui;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.045em;
+      }
+      #sweeps {
+        display: flex;
+        gap: 7px;
+        flex-wrap: wrap;
+        min-height: 37px;
+        margin: 13px 0;
+      }
+      #sweeps button {
+        padding: 7px 12px;
+        font: 13px var(--mono);
+      }
+      button[aria-pressed="true"] {
+        border-color: var(--green);
+        color: var(--green);
+        background: #133933;
+      }
+      #parts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3px;
+        margin: 11px 0;
+        min-height: 20px;
+      }
+      #parts i {
+        height: 18px;
+        width: 6px;
+        background: var(--green);
+        border-radius: 1px;
+      }
+      #parts i.gap {
+        background: #ffaf50;
+      }
+      #info {
+        min-height: 44px;
+        font-size: 14px;
+      }
+      #date {
+        color: #d0dfed;
+        line-height: 1.6;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        border-bottom: 0;
+        line-height: 1.5;
+      }
+      a {
+        color: #bbd7f5;
+      }
+      code {
+        font-size: 11px;
+      }
+      @media (max-width: 870px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+          padding: 10px 0;
+          gap: 24px;
+        }
+        .graph {
+          width: 93%;
+        }
+        canvas {
+          width: min(98vw, 570px);
+        }
+        header small {
+          display: none;
+        }
+        header {
+          padding: 12px 0;
+        }
+        .buttons {
+          gap: 6px;
+        }
+        button,
+        select {
+          font-size: 13px;
+          padding: 10px;
+        }
+        aside {
+          display: flex;
+          flex-direction: column;
+        }
+        .buttons {
+          margin: 5px 0;
+        }
+        #state {
+          font-size: 10px;
+        }
+        h1 {
+          font-size: 38px;
+        }
+        .stats {
+          margin: 10px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <b
+          ><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="#83f2d4" aria-hidden="true">
+            <circle cx="16" cy="16" r="14" />
+            <circle cx="16" cy="16" r="8" />
+            <path d="M16 16L28 8A14 14 0 0 0 16 2Z" fill="#83f2d4" /></svg
+          >Emergent <small>NEXRAD &nbsp; / &nbsp; LEVEL II</small></b
+        >
+        <div id="state" role="status">Connecting to Emergent…</div>
+      </header>
+      <div class="layout">
+        <section>
+          <canvas
+            id="scope"
+            width="900"
+            height="900"
+            aria-label="Reflectivity by azimuth and distance from the radar, north at the top"
+          ></canvas>
+          <div class="graph">
+            <div class="scale"><span>REFLECTIVITY · dBZ</span><span id="angle"></span></div>
+            <div class="ramp"></div>
+            <div class="scale">
+              <span>−20</span><span>−10</span><span>0</span><span>10</span><span>20</span><span>30</span
+              ><span>40</span><span>50</span><span>60</span><span>70</span>
+            </div>
+            <div class="legend">
+              <span><i class="hatch"></i>Unobserved sector</span><span>Dark · no plotted return</span>
+            </div>
+          </div>
+        </section>
+        <aside>
+          <div id="date" class="label">NOAA / UNIDATA</div>
+          <h1 id="title">Radar <span>in motion</span></h1>
+          <p>
+            Watch a volume arrive one piece at a time. Select a sweep to see the radar at a different
+            elevation.
+          </p>
+          <div class="buttons">
+            <select id="site" aria-label="Radar station">
+              <option value="KRTX">KRTX · Portland</option>
+              <option value="KATX">KATX · Seattle</option>
+              <option value="KTLX">KTLX · Oklahoma City</option>
+              <option value="KBOX">KBOX · Boston</option>
+              <option value="KLOT">KLOT · Chicago</option>
+              <option value="KAMX">KAMX · Miami</option>
+              <option value="KHGX">KHGX · Houston</option>
+              <option value="KFTG">KFTG · Denver</option>
+            </select>
+            <button id="watch">Watch live</button>
+          </div>
+          <div class="buttons">
+            <button id="replay">Replay Oregon</button><button id="gap">Skip one sector</button>
+          </div>
+          <div class="stats">
+            <span>CHUNKS<b id="chunks">0</b></span
+            ><span>RAYS<b id="rays">0</b></span
+            ><span>PEAK dBZ<b id="peak">·</b></span>
+          </div>
+          <div class="row"><small>SWEEP NUMBER</small><small id="coverage"></small></div>
+          <div id="sweeps"></div>
+          <div class="row"><small>RADAR PARTS</small><small id="phase">Waiting</small></div>
+          <div id="parts"></div>
+          <p id="info" aria-live="polite">Choose live data or a six-part recording from Oregon.</p>
+          <code id="stream"></code>
+        </aside>
+      </div>
+      <footer>
+        <span>Educational display only. Never use it for weather decisions or alerts.</span
+        ><a href="https://registry.opendata.aws/noaa-nexrad/" rel="noopener noreferrer" target="_blank"
+          >NOAA NEXRAD Level II ↗</a
+        >
+      </footer>
+    </main>
+    <script>
+      const el = (id) => document.getElementById(id),
+        canvas = el("scope"),
+        g = canvas.getContext("2d");
+      const colors = [
+        "303f81",
+        "3677ce",
+        "51c9ee",
+        "38dfa2",
+        "5dd353",
+        "e8dd55",
+        "ff8936",
+        "ff3f57",
+        "ea52e3",
+        "fff4fe",
+      ].map((hex) => hex.match(/../g).map((v) => parseInt(v, 16)));
+      function rgb(code) {
+        if (!code) return [8, 24, 39];
+        const value = Math.max(0, Math.min(9, (code - 11) / 10)),
+          i = Math.min(8, Math.floor(value));
+        return colors[i].map((v, j) => Math.round(v + (colors[i + 1][j] - v) * (value - i)));
+      }
+      const palette = Array.from({ length: 102 }, (_, n) => rgb(n));
+      const side = 900,
+        center = 450,
+        radius = 390,
+        pi = Math.PI;
+      const distances = new Uint16Array(side * side),
+        bearings = new Uint16Array(side * side);
+      for (let y = 0, i = 0; y < side; y++)
+        for (let x = 0; x < side; x++, i++) {
+          const dx = x - center,
+            dy = y - center;
+          distances[i] = Math.floor((Math.sqrt(dx * dx + dy * dy) * 160) / radius);
+          bearings[i] = Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720);
+        }
+      const layers = new Map();
+      let selected = 0,
+        parts = 1,
+        rays = 0,
+        peak = 0,
+        chunks = 0,
+        stream = "",
+        index = -1,
+        damage = "",
+        finished = false;
+      let connected = false,
+        request = null,
+        following = false,
+        stamp = "";
+      function status(msg, warn = false) {
+        el("state").textContent = msg;
+        el("state").classList.toggle("warn", warn);
+      }
+      function note(msg, warn = false) {
+        el("info").textContent = msg;
+        el("info").classList.toggle("warn", warn);
+      }
+      function markGap(msg) {
+        damage = msg;
+        note(msg, true);
+        status("Incomplete", true);
+      }
+      function controls() {
+        el("watch").textContent = request || following ? "Stop" : "Watch live";
+        el("watch").disabled = !connected && !request && !following;
+        for (const name of ["site", "replay", "gap"])
+          el(name).disabled = !connected || !!request || following;
+      }
+      function draw() {
+        const layer = layers.get(selected),
+          img = g.createImageData(side, side);
+        for (let i = 0; i < distances.length; i++) {
+          if (distances[i] >= 160) continue;
+          const row = layer?.grid[bearings[i]],
+            color = row
+              ? palette[row[distances[i]]]
+              : ((i % side) + Math.floor(i / side)) % 15 < 2
+                ? [105, 78, 50]
+                : [36, 32, 32];
+          const p = i * 4;
+          img.data[p] = color[0];
+          img.data[p + 1] = color[1];
+          img.data[p + 2] = color[2];
+          img.data[p + 3] = 255;
+        }
+        g.putImageData(img, 0, 0);
+        g.save();
+        g.translate(center, center);
+        g.font = "16px monospace";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        for (let i = 0; i < 360; i += 2) {
+          g.save();
+          g.rotate((i * pi) / 180);
+          g.beginPath();
+          g.moveTo(0, -radius);
+          g.lineTo(0, -radius - (i % 30 === 0 ? 14 : i % 10 === 0 ? 9 : 4));
+          g.strokeStyle = "#93b6c2aa";
+          g.stroke();
+          if (i % 30 === 0) {
+            g.beginPath();
+            g.moveTo(0, 0);
+            g.lineTo(0, -radius);
+            g.strokeStyle = "#b1dae430";
+            g.stroke();
+            g.translate(0, -radius - 32);
+            g.rotate((-i * pi) / 180);
+            g.fillStyle = "#b1cedf";
+            g.fillText({ 0: "N", 90: "E", 180: "S", 270: "W" }[i] || i + "°", 0, 0);
+          }
+          g.restore();
+        }
+        for (const km of [40, 80, 120, 160]) {
+          const r = (radius * km) / 160;
+          g.beginPath();
+          g.arc(0, 0, r, 0, 2 * pi);
+          g.strokeStyle = "#daffff55";
+          g.stroke();
+          g.fillStyle = "#05131dd9";
+          g.fillRect(-34, -r - 9, 68, 19);
+          g.fillStyle = "#c0dae5";
+          g.fillText(km + " km", 0, -r);
+        }
+        g.beginPath();
+        g.arc(0, 0, 5, 0, pi * 2);
+        g.fillStyle = "#ffffff";
+        g.fill();
+        g.restore();
+        el("coverage").textContent = layer
+          ? Math.round(layer.grid.filter(Boolean).length / 7.2) + "% azimuth"
+          : "";
+        el("angle").textContent = layer ? "Mean elevation " + (layer.sum / layer.count).toFixed(2) + "°" : "";
+        for (const btn of el("sweeps").children)
+          btn.setAttribute("aria-pressed", String(Number(btn.textContent) === selected));
+      }
+      function append([azimuth, width, sweep, elevation, codes]) {
+        if (!layers.has(sweep)) {
+          layers.set(sweep, { grid: new Array(720), count: 0, sum: 0 });
+          const btn = document.createElement("button");
+          btn.textContent = sweep;
+          btn.onclick = () => {
+            selected = sweep;
+            draw();
+          };
+          el("sweeps").append(btn);
+          if (!selected) selected = sweep;
+        }
+        const layer = layers.get(sweep),
+          row = Uint8Array.from(atob(codes), (v) => v.charCodeAt(0));
+        layer.sum += elevation;
+        layer.count++;
+        rays++;
+        peak = Math.max(peak, ...row);
+        const first = Math.round(azimuth * 2 - width);
+        for (let i = 0; i < Math.round(width * 2); i++) layer.grid[(first + i + 720) % 720] = row;
+      }
+      function reset(id) {
+        stream = id;
+        layers.clear();
+        selected = 0;
+        parts = 1;
+        rays = 0;
+        peak = 0;
+        chunks = 0;
+        index = -1;
+        damage = "";
+        finished = false;
+        el("parts").replaceChildren();
+        el("sweeps").replaceChildren();
+        el("stream").textContent = id;
+        el("phase").textContent = "Receiving";
+        el("title").textContent = "Opening scan";
+        el("date").textContent = "Awaiting header";
+        note("Waiting for radar data…");
+        status("Receiving");
+        draw();
+      }
+      function part(number, missing) {
+        const bar = document.createElement("i");
+        bar.title = "Part " + number + (missing ? " missing" : "");
+        if (missing) bar.className = "gap";
+        el("parts").append(bar);
+      }
+      function frame(f) {
+        if (stream !== f.stream) reset(f.stream);
+        if (f.kind === "gap") {
+          markGap("The subscriber missed frame " + f.expected + ".");
+          return;
+        }
+        if (f.kind === "timeout") {
+          finished = true;
+          markGap("No frames for 90 seconds.");
+          el("phase").textContent = "Timed out";
+          return;
+        }
+        if (f.index !== index + 1) markGap("Missing stream frames before index " + f.index + ".");
+        index = f.index;
+        if (f.kind === "chunk") {
+          chunks++;
+          const d = f.data;
+          if (d.site) {
+            stamp = d.stamp;
+            const title = el("title");
+            title.textContent = d.site + " ";
+            const suffix = document.createElement("span");
+            suffix.textContent = d.recorded ? "Replay" : "#" + d.volume;
+            title.append(suffix);
+            el("date").textContent = d.stamp.replace(
+              /(....)(..)(..)-(..)(..)(..)/,
+              "$1-$2-$3 · $4:$5:$6 UTC",
+            );
+            if (!damage)
+              note(
+                d.recorded
+                  ? "Recorded first sweep · Oregon."
+                  : "Following the station volume. New parts may take several seconds.",
+              );
+          } else {
+            for (let n = parts + 1; n < d.part; n++) {
+              part(n, true);
+              markGap("Radar part " + n + " missing. The hatched sector has no data.");
+            }
+            part(d.part, false);
+            parts = d.part;
+            for (const ray of d.rays) append(ray);
+            draw();
+          }
+        }
+        if (f.kind === "end") {
+          finished = true;
+          if (f.error) markGap(f.error === "interrupted" ? "Scan interrupted before completion." : f.error);
+          el("phase").textContent = damage ? "Incomplete" : "End received";
+          if (!damage) {
+            status("Complete");
+            note("End frame received. All observed frame and part numbers were consecutive.");
+          }
+        }
+        el("chunks").textContent = chunks;
+        el("rays").textContent = rays.toLocaleString("en");
+        el("peak").textContent = peak ? peak - 31 : "·";
+      }
+      const events = new EventSource("http://127.0.0.1:8831/events");
+      events.onopen = () => {
+        connected = true;
+        status("● Emergent connected");
+        controls();
+      };
+      events.onerror = () => {
+        connected = false;
+        status("SSE reconnecting", true);
+        if (stream && !finished) markGap("Browser disconnected mid-scan.");
+        controls();
+      };
+      events.onmessage = (msg) => frame(JSON.parse(msg.data).payload);
+      let poll;
+      async function scan(site, after = "") {
+        const current = new AbortController();
+        request = current;
+        controls();
+        status(after ? "Checking for next scan…" : "Opening scan…");
+        try {
+          const response = await fetch("/scan/" + site + "?after=" + encodeURIComponent(after), {
+            method: "POST",
+            signal: current.signal,
+          });
+          if (!response.ok) throw Error(await response.text());
+          if (response.status === 204) status("Waiting for next scan");
+          else {
+            // The HTTP response and terminal SSE event use separate connections.
+            const id = await response.text();
+            const deadline = performance.now() + 4000;
+            while (current === request && (stream !== id || !finished) && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            if (current !== request) return;
+            if (stream !== id || !finished) {
+              markGap("No end frame received. Check the stream.");
+              following = false;
+            }
+          }
+          if (following) poll = setTimeout(() => scan(site, stamp), 15000);
+        } catch (err) {
+          if (current !== request) return;
+          following = false;
+          status("Scan stopped", true);
+          note(err.message, true);
+        } finally {
+          if (current === request) {
+            request = null;
+            controls();
+          }
+        }
+      }
+      el("watch").onclick = () => {
+        if (request || following) {
+          following = false;
+          clearTimeout(poll);
+          request?.abort();
+          request = null;
+          controls();
+          status("Stopped");
+          return;
+        }
+        following = true;
+        scan(el("site").value);
+      };
+      el("replay").onclick = () => scan("replay");
+      el("gap").onclick = () => scan("gap");
+      draw();
+      controls();
+    </script>
+  </body>
+</html>
