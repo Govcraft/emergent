@@ -335,9 +335,13 @@ Pipelines demonstrating fan-in, fan-out, stateful transformation, and real-time 
 
 | Example | What It Demonstrates |
 |---------|---------------------|
+| [WikiPulse](config/advanced-examples/wikipulse/) | Watch Wikipedia edits by language as a Python source streams revisions to a browser through the SSE sink |
 | [system-monitor](config/advanced-examples/system-monitor/) | Six metric sources fan into a stateful Python handler, fan out to an SSE dashboard and console |
 | [game-of-life](config/advanced-examples/game-of-life/) | Conway's Game of Life as a pub-sub pipeline -- gliders emerge from four rules applied to a message stream |
 | [reaction-diffusion](config/advanced-examples/reaction-diffusion/) | Gray-Scott Turing patterns computed by a parallel Rust handler, streamed to a browser canvas via SSE |
+
+![WikiPulse showing the size and direction of Wikipedia edits](docs/images/wikipulse.png)
+*Each trail represents one revision. Larger changes reach deeper rings.*
 
 ![System Monitor Dashboard](docs/images/system-monitor.png)
 *Six metric sources fan into a stateful handler, fan out to a live SSE dashboard*

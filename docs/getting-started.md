@@ -426,6 +426,7 @@ The [0.16.0 upgrade guide](releases/0.16.0.md) covers request deadlines,
 publish counters and rate limits.
 
 **Explore the examples:**
+- [WikiPulse](../config/advanced-examples/wikipulse/) displays Wikipedia edits in a browser through the SSE sink.
 - [Examples Guide](examples.md) -- Zero-code pipelines (including the full Slack bot) and advanced patterns (fan-in, fan-out, stateful handlers, real-time visualization)
 
 **Learn the architecture:**
