@@ -197,13 +197,14 @@
       </div>
       <div class="path">
         <small>BURST DETECTION</small><strong>Audience → Once → Join</strong><p>
-          Every four seconds, the detector compares two 10-second windows. It looks for at least five accounts
-          and at least twice the previous count. Each account counts once per post per window, even if it
-          likes, reposts and replies.
+          Each batch moves two 10-second windows forward. A post breaks out when at least five distinct
+          accounts react in the latest window and that count is at least twice the previous one. An account
+          counts once per window, even if it likes, reposts and replies.
         </p>
         <p>
-          Emergent picks up to two candidates per scan, suppresses repeat alerts for two minutes and pairs
-          each burst with a public preview. A missing preview leaves the numbers intact.
+          Emergent flags every post as it crosses the threshold, suppresses repeat alerts for the same post
+          for two minutes and pairs each burst with a public preview. A missing preview leaves the numbers
+          intact.
         </p>
       </div>
       <div class="path">

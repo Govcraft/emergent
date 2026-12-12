@@ -63,29 +63,77 @@ export function counts({ frames }: Batch, lights?: Light[]) {
 }
 
 export const windowMs = 10000;
-type Reaction = { at: number; uri: string; did: string };
+
+type Reactions = { at: number; items: { uri: string; did: string }[] };
+
+// Reference counts keep an account in the window until its last reaction leaves.
+class ReactionWindow {
+  private chunks: Reactions[] = [];
+  private accounts = new Map<string, Map<string, number>>();
+
+  count(uri: string) {
+    return this.accounts.get(uri)?.size ?? 0;
+  }
+
+  push(chunk: Reactions, changed: Set<string>) {
+    if (!chunk.items.length) return;
+    this.chunks.push(chunk);
+    for (const { uri, did } of chunk.items) {
+      let actors = this.accounts.get(uri);
+      if (!actors) this.accounts.set(uri, actors = new Map());
+      actors.set(did, (actors.get(did) ?? 0) + 1);
+      changed.add(uri);
+    }
+  }
+
+  expire(cutoff: number, changed: Set<string>, next?: ReactionWindow) {
+    while (this.chunks.length && this.chunks[0].at <= cutoff) {
+      const chunk = this.chunks.shift()!;
+      for (const { uri, did } of chunk.items) {
+        const actors = this.accounts.get(uri)!;
+        const remaining = actors.get(did)! - 1;
+        if (remaining) actors.set(did, remaining);
+        else actors.delete(did);
+        if (!actors.size) this.accounts.delete(uri);
+        changed.add(uri);
+      }
+      next?.push(chunk, changed);
+    }
+  }
+}
+
 export class Audience {
-  private events: Reaction[] = [];
   private start?: number;
-  private last = 0;
+  private current = new ReactionWindow();
+  private previous = new ReactionWindow();
+  private above = new Set<string>();
+  private changed = new Set<string>();
+
   add(batch: Batch, at: number) {
     this.start ??= at;
+    const items: Reactions["items"] = [];
     for (const frame of batch.frames) {
       const item = action(frame);
-      if (item?.uri && postPattern.test(item.uri)) this.events.push({ at, uri: item.uri, did: item.did });
+      if (item?.uri && postPattern.test(item.uri)) items.push({ uri: item.uri, did: item.did });
     }
-    if (at - this.last < 4000) return [];
-    this.last = at;
-    this.events = this.events.filter((e) => e.at > at - 2 * windowMs);
+    // Evaluate once per chunk, after all arrivals and both boundaries have moved.
+    this.current.expire(at - windowMs, this.changed, this.previous);
+    this.previous.expire(at - 2 * windowMs, this.changed);
+    this.current.push({ at, items }, this.changed);
     if (at - this.start < 2 * windowMs) return [];
-    const groups = new Map<string, { before: Set<string>; during: Set<string> }>();
-    for (const e of this.events) {
-      let group = groups.get(e.uri);
-      if (!group) groups.set(e.uri, group = { before: new Set(), during: new Set() });
-      (e.at > at - windowMs ? group.during : group.before).add(e.did);
+
+    const hits = [];
+    for (const uri of this.changed) {
+      const before = this.previous.count(uri);
+      const during = this.current.count(uri);
+      if (during < 5 || during < 2 * before) {
+        this.above.delete(uri);
+      } else if (!this.above.has(uri)) {
+        this.above.add(uri);
+        hits.push({ uri, before, during });
+      }
     }
-    return [...groups].map(([uri, g]) => ({ uri, before: g.before.size, during: g.during.size }))
-      .filter((g) => g.during >= 5 && g.during >= 2 * g.before)
-      .sort((a, b) => (b.during - b.before) - (a.during - a.before)).slice(0, 2);
+    this.changed.clear();
+    return hits;
   }
 }

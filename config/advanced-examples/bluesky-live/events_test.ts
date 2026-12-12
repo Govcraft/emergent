@@ -73,3 +73,46 @@ Deno.test("stored frames must cover the full next window in the same stream", ()
   assertEquals(follow(rows.filter((r) => r.timestamp_ms !== 20500), hit), null);
   assertEquals(follow([row(5, 25000, []), row(6, 30100, [])], hit), 0);
 });
+
+Deno.test("the crossing chunk fires once and a drop below the threshold re-arms the post", () => {
+  const a = new Audience();
+  a.add({ frames: [] }, 0);
+  assertEquals(a.add({ frames: accounts(4) }, 20000), []);
+  assertEquals(a.add({ frames: [event("fifth")] }, 20080), [{ uri, before: 0, during: 5 }]);
+  assertEquals(a.add({ frames: [event("sixth")] }, 20160), []);
+  assertEquals(a.add({ frames: [event("seventh")] }, 25000), []);
+  // Four reactions move to the prior window. Three remain, so eight are now required.
+  assertEquals(a.add({ frames: [] }, 30000), []);
+  assertEquals(a.add({ frames: accounts(5) }, 30040), [{ uri, before: 4, during: 8 }]);
+});
+
+Deno.test("an expiring baseline can trigger a crossing without another reaction to that post", () => {
+  const a = new Audience();
+  a.add({ frames: [] }, 0);
+  a.add({ frames: [event("first")] }, 80);
+  a.add({ frames: accounts(2) }, 10000);
+  assertEquals(a.add({ frames: accounts(5) }, 20000), []);
+  assertEquals(a.add({ frames: [event("other", "like", uri + "2")] }, 20080), [
+    { uri, before: 2, during: 5 },
+  ]);
+});
+
+Deno.test("moving an older reaction leaves the same account's newer reaction in the current window", () => {
+  const a = new Audience();
+  a.add({ frames: [] }, 0);
+  a.add({ frames: [event("did:plc:0")] }, 10080);
+  a.add({ frames: accounts(4) }, 20000);
+  assertEquals(a.add({ frames: [event("fifth")] }, 20080), [{ uri, before: 1, during: 5 }]);
+});
+
+Deno.test("warm-up retains qualifying posts and emits every simultaneous crossing", () => {
+  const a = new Audience();
+  const targets = [uri, uri + "2", uri + "3"];
+  const frames = targets.flatMap((target) => accounts(5).map((f) => event(f.did!, "like", target)));
+  a.add({ frames: [] }, 0);
+  assertEquals(a.add({ frames }, 19920), []);
+  assertEquals(a.add({ frames: [] }, 20000), targets.map((uri) => ({ uri, before: 0, during: 5 })));
+  assertEquals(a.add({ frames }, 20080), []);
+  assertEquals(a.add({ frames: [] }, 40080), []);
+  assertEquals(a.add({ frames: accounts(5) }, 40160), [{ uri, before: 0, during: 5 }]);
+});

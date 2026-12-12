@@ -103,11 +103,13 @@ only one account in that window.
    `/sky` endpoint reads the last 20 seconds of these batches to populate the field. The second handler groups
    likes, reposts and direct replies by their target post. It counts each account once per post per interval,
    even if it reacts in several ways.
-3. Every four seconds the detector compares two consecutive ten-second intervals using local chunk timestamps.
-   A post qualifies with at least five accounts and at least twice its previous count. The two largest
-   qualifying increases produce `sky.surge`. A new stream or gap resets the observation window. This is a
-   sample of bursts, not a ranking of all Bluesky posts. Automated accounts can contribute. Edits and
-   deletions do not reverse observed activity.
+3. After 20 seconds of warm-up, the example's `Audience` detector compares two sliding ten-second windows on
+   every chunk. It updates only posts whose reactions arrived, moved between windows or expired. A post
+   crosses the threshold when at least five distinct accounts reacted in the latest window and that count is
+   at least twice the previous count. Every crossing produces `sky.surge`, even when several posts cross in
+   one chunk. The post must fall below the threshold before it can trigger again. Windows use local chunk
+   timestamps and reset on a new stream or gap. Automated accounts can contribute. Edits and deletions do not
+   reverse observed activity.
 4. The `once-handler` forwards only the first alert per post in two minutes as `sky.breakout`. One subscriber
    fetches a public text preview and post totals. The `join-handler` matches the preview to the counts by
    alert ID and publishes `sky.story`. Missing or labeled posts omit the excerpt. A stalled preview results in
