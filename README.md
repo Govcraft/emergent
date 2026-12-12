@@ -335,11 +335,15 @@ Pipelines demonstrating fan-in, fan-out, stateful transformation, and real-time 
 
 | Example | What It Demonstrates |
 |---------|---------------------|
+| [Weather radar](config/advanced-examples/radar/) | Draw live NOAA radar scans as chunks arrive, replay a recorded sweep and see a missing sector |
 | [Parcel sorter](config/advanced-examples/parcel-sorter/) | Run three conveyor belts to see duplicate filtering, delay warnings and timed joins in action |
 | [WikiPulse](config/advanced-examples/wikipulse/) | Watch Wikipedia edits by language as a Python source streams revisions to a browser through the SSE sink |
 | [system-monitor](config/advanced-examples/system-monitor/) | Six metric sources fan into a stateful Python handler, fan out to an SSE dashboard and console |
 | [game-of-life](config/advanced-examples/game-of-life/) | Conway's Game of Life as a pub-sub pipeline -- gliders emerge from four rules applied to a message stream |
 | [reaction-diffusion](config/advanced-examples/reaction-diffusion/) | Gray-Scott Turing patterns computed by a parallel Rust handler, streamed to a browser canvas via SSE |
+
+![A striped wedge marks missing radar coverage in the Oregon replay](docs/images/radar.png)
+*A missing sector stays visible even when the stream ends successfully.*
 
 ![WikiPulse showing the size and direction of Wikipedia edits](docs/images/wikipulse.png)
 *Each trail represents one revision. Larger changes reach deeper rings.*

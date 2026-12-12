@@ -46,6 +46,13 @@ the source's ordinary status topics need declaring. The broker sees each frame
 as a regular message. Existing subscription patterns, publisher identity and
 declaration checks apply.
 
+## See the difference between a missing part and a missing frame
+
+The [weather radar example](../config/advanced-examples/radar/) draws
+sectors as they arrive. Its **Skip one sector** replay omits an upstream
+radar part before publication. The SDK can still deliver every frame in
+order. The display checks both sequences and marks the missing coverage.
+
 ## Read the frames
 
 A Source or Handler opens a stream on one topic. The publisher creates a
