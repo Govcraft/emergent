@@ -31,7 +31,17 @@ shut down the engine.
 |---|---|
 | **Replay Oregon** | The first 120 rays appear before the scan ends. Six pieces fill the circle with 720 rays. The chunk counter includes one header. |
 | **Skip one sector** | Part 4 never arrives. The 600 remaining rays cover about 83% of the circle. The striped wedge marks missing coverage. |
-| **Watch live** | Pick a station. Available pieces arrive first. The source polls for more every ten seconds and the browser checks for the next volume after the current one ends. Select a sweep number to change elevation. |
+| **Watch live** | Pick a station. Available pieces arrive first. The source polls for more every ten seconds and the browser checks for the next volume after the current one ends. The display advances automatically when the first ray of each new sweep arrives. |
+
+In automatic mode each incoming ray replaces the previous ray at that
+bearing, including bins with no return. Dim sectors show the previous
+sweep until new data reaches them. They can come from a different elevation
+and do not count toward the current sweep's coverage. The last sweep of a
+complete volume can carry over to the next live volume at the same station.
+
+Select a sweep number to show only that elevation while other sweeps arrive.
+**Follow live** jumps to the latest sweep and resumes automatic advancement.
+Each new volume starts in automatic mode. The Oregon replay contains one sweep.
 
 Each sweep samples a different pass of the beam. North is up. Rings mark
 40 km steps in slant range. The display keeps the strongest finite
@@ -52,8 +62,8 @@ The coverage percentage applies to the selected sweep.
    ID, frame index, event kind and payload as `radar.frame` events because
    the marketplace SSE sink forwards payloads without SDK stream metadata.
 3. [The browser](index.html) paints arriving sectors, checks indices again
-   after SSE delivery and flags incomplete scans. It never fills a missing
-   sector from an earlier scan.
+   after SSE delivery and flags incomplete scans. A detected gap or interruption hides
+   the previous sweep so missing sectors remain visible.
 
 There are two independent sequences. **Skip one sector** leaves out an
 upstream radar part before publication. The SDK frame indices remain

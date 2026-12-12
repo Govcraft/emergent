@@ -196,6 +196,7 @@
         min-height: 37px;
         margin: 13px 0;
       }
+      #follow,
       #sweeps button {
         padding: 7px 12px;
         font: 13px var(--mono);
@@ -313,7 +314,9 @@
               ><span>40</span><span>50</span><span>60</span><span>70</span>
             </div>
             <div class="legend">
-              <span><i class="hatch"></i>Unobserved sector</span><span>Dark · no plotted return</span>
+              <span><i class="hatch"></i>Unobserved sector</span>
+              <span id="held" hidden>Dim · previous sweep</span>
+              <span>Dark · no plotted return</span>
             </div>
           </div>
         </section>
@@ -321,8 +324,8 @@
           <div id="date" class="label">NOAA / UNIDATA</div>
           <h1 id="title">Radar <span>in motion</span></h1>
           <p>
-            Watch a volume arrive one piece at a time. Select a sweep to see the radar at a different
-            elevation.
+            Each new ray replaces the previous sweep at the same bearing. Select a sweep number to inspect
+            that elevation alone.
           </p>
           <div class="buttons">
             <select id="site" aria-label="Radar station">
@@ -345,7 +348,11 @@
             ><span>RAYS<b id="rays">0</b></span
             ><span>PEAK dBZ<b id="peak">·</b></span>
           </div>
-          <div class="row"><small>SWEEP NUMBER</small><small id="coverage"></small></div>
+          <div class="row">
+            <small id="sweep-mode">SWEEP · AUTO</small>
+            <button id="follow" hidden>Follow live</button>
+            <small id="coverage"></small>
+          </div>
           <div id="sweeps"></div>
           <div class="row"><small>RADAR PARTS</small><small id="phase">Waiting</small></div>
           <div id="parts"></div>
@@ -383,6 +390,9 @@
         return colors[i].map((v, j) => Math.round(v + (colors[i + 1][j] - v) * (value - i)));
       }
       const palette = Array.from({ length: 102 }, (_, n) => rgb(n));
+      const dimPalette = palette.map((color) =>
+        color.map((v, i) => Math.round(v * 0.6 + palette[0][i] * 0.4)),
+      );
       const side = 900,
         center = 450,
         radius = 390,
@@ -397,7 +407,12 @@
           bearings[i] = Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720);
         }
       const layers = new Map();
-      let selected = 0,
+      // Keep the prior sweep separate so old rays never count toward current coverage.
+      let previousGrid = null,
+        previousVolume = null,
+        liveSite = null,
+        latestSweep = null,
+        pinnedSweep = null,
         parts = 1,
         rays = 0,
         peak = 0,
@@ -421,6 +436,7 @@
       function markGap(msg) {
         damage = msg;
         note(msg, true);
+        draw();
         status("Incomplete", true);
       }
       function controls() {
@@ -429,23 +445,37 @@
         for (const name of ["site", "replay", "gap"])
           el(name).disabled = !connected || !!request || following;
       }
+      el("follow").onclick = () => {
+        pinnedSweep = null;
+        draw();
+      };
       function draw() {
+        const selected = pinnedSweep ?? latestSweep;
         const layer = layers.get(selected),
+          fallback = pinnedSweep === null && !damage ? previousGrid : null,
           img = g.createImageData(side, side);
+        let showingPrevious = false;
         for (let i = 0; i < distances.length; i++) {
           if (distances[i] >= 160) continue;
-          const row = layer?.grid[bearings[i]],
-            color = row
-              ? palette[row[distances[i]]]
-              : ((i % side) + Math.floor(i / side)) % 15 < 2
-                ? [105, 78, 50]
-                : [36, 32, 32];
+          const bearing = bearings[i],
+            row = layer?.grid[bearing];
+          let color;
+          if (row) {
+            // A new ray replaces the entire old row, including bins with no return.
+            color = palette[row[distances[i]]];
+          } else if (fallback?.[bearing]) {
+            color = dimPalette[fallback[bearing][distances[i]]];
+            showingPrevious = true;
+          } else {
+            color = ((i % side) + Math.floor(i / side)) % 15 < 2 ? [105, 78, 50] : [36, 32, 32];
+          }
           const p = i * 4;
           img.data[p] = color[0];
           img.data[p + 1] = color[1];
           img.data[p + 2] = color[2];
           img.data[p + 3] = 255;
         }
+        el("held").hidden = !showingPrevious;
         g.putImageData(img, 0, 0);
         g.save();
         g.translate(center, center);
@@ -489,6 +519,8 @@
         g.fillStyle = "#ffffff";
         g.fill();
         g.restore();
+        el("sweep-mode").textContent = pinnedSweep === null ? "SWEEP · AUTO" : "SWEEP · PINNED";
+        el("follow").hidden = pinnedSweep === null;
         el("coverage").textContent = layer
           ? Math.round(layer.grid.filter(Boolean).length / 7.2) + "% azimuth"
           : "";
@@ -498,15 +530,16 @@
       }
       function append([azimuth, width, sweep, elevation, codes]) {
         if (!layers.has(sweep)) {
+          if (latestSweep !== null) previousGrid = layers.get(latestSweep).grid;
+          latestSweep = sweep;
           layers.set(sweep, { grid: new Array(720), count: 0, sum: 0 });
           const btn = document.createElement("button");
           btn.textContent = sweep;
           btn.onclick = () => {
-            selected = sweep;
+            pinnedSweep = sweep;
             draw();
           };
           el("sweeps").append(btn);
-          if (!selected) selected = sweep;
         }
         const layer = layers.get(sweep),
           row = Uint8Array.from(atob(codes), (v) => v.charCodeAt(0));
@@ -519,8 +552,13 @@
       }
       function reset(id) {
         stream = id;
+        previousVolume =
+          liveSite && finished && !damage ? { site: liveSite, grid: layers.get(latestSweep)?.grid } : null;
+        previousGrid = null;
+        liveSite = null;
         layers.clear();
-        selected = 0;
+        latestSweep = null;
+        pinnedSweep = null;
         parts = 1;
         rays = 0;
         peak = 0;
@@ -536,7 +574,8 @@
         el("date").textContent = "Awaiting header";
         note("Waiting for radar data…");
         status("Receiving");
-        draw();
+        // Wait for the station header before deciding whether the last volume applies.
+        if (!previousVolume) draw();
       }
       function part(number, missing) {
         const bar = document.createElement("i");
@@ -562,6 +601,10 @@
           chunks++;
           const d = f.data;
           if (d.site) {
+            liveSite = d.recorded ? null : d.site;
+            previousGrid = liveSite === previousVolume?.site ? previousVolume.grid : null;
+            previousVolume = null;
+            draw();
             stamp = d.stamp;
             const title = el("title");
             title.textContent = d.site + " ";
