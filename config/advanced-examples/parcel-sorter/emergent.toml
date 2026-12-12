@@ -1,0 +1,58 @@
+# From the repository root, start this topology and open http://127.0.0.1:8820/
+[engine]
+name = "parcel-sorter"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "scanners"
+path = "uv"
+args = [
+  "run", "--no-project", "--python", ">=3.12", "--with", "emergent-client==0.16.0",
+  "--with", "aiohttp>=3.12,<4", "config/advanced-examples/parcel-sorter/scanners.py"
+]
+publishes = ["parcel.opened", "scan.read"]
+
+[[handlers]]
+name = "first-scan"
+path = "~/.local/share/emergent/primitives/bin/once-handler"
+args = [
+  "-s", "scan.read", "--key", ".parcel", "--key", ".station", "--ttl-ms", "60000",
+  "--publish-as", "scan.accepted", "--duplicate-as", "scan.duplicate"
+]
+subscribes = ["scan.read"]
+publishes = ["scan.accepted", "scan.duplicate", "handler.error"]
+
+[[handlers]]
+name = "delay-warning"
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = [
+  "--arm-on", "parcel.opened", "--cancel-on", "parcel.ready",
+  "--key", ".parcel", "--delay-ms", "4000",
+  "--publish-as", "parcel.delayed", "--changed-as", "deadline.changed", "--late-as", "deadline.late"
+]
+subscribes = ["parcel.opened", "parcel.ready"]
+publishes = ["parcel.delayed", "deadline.changed", "deadline.late", "handler.error"]
+
+[[handlers]]
+name = "inspection"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "--arm-on", "parcel.opened", "--expect-items-field", ".stations",
+  "-s", "scan.accepted", "--key", ".parcel", "--item-key", ".station",
+  "--timeout-ms", "8000", "--closed-ttl-ms", "60000",
+  "--publish-as", "parcel.ready", "--timeout-as", "parcel.held",
+  "--late-as", "scan.late", "--conflict-as", "scan.conflict"
+]
+subscribes = ["parcel.opened", "scan.accepted"]
+publishes = ["parcel.ready", "parcel.held", "scan.late", "scan.conflict", "handler.error"]
+
+[[sinks]]
+name = "board"
+path = "~/.local/share/emergent/primitives/bin/sse-sink"
+args = ["--port", "8821", "--allow-origin", "http://127.0.0.1:8820"]
+subscribes = [
+  "parcel.opened", "scan.accepted", "scan.duplicate", "deadline.changed", "deadline.late",
+  "parcel.delayed", "parcel.ready", "parcel.held", "scan.late", "scan.conflict", "handler.error"
+]

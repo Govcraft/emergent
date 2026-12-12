@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," /><title>Parcel sorter · Emergent</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f4f1e9;
+      color: #182822;
+      font:
+        16px system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 1160px;
+      margin: auto;
+      padding: 3vw;
+    }
+    header,
+    .row,
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header {
+      border-bottom: 2px solid;
+      padding-bottom: 14px;
+    }
+    header,
+    small,
+    .readout,
+    .gate,
+    .tag,
+    code {
+      font:
+        12px ui-monospace,
+        monospace;
+      letter-spacing: 0.035em;
+    }
+    h1 {
+      font-size: clamp(36px, 5vw, 62px);
+      letter-spacing: -0.06em;
+      line-height: 1;
+      margin: 27px 0 12px;
+    }
+    p {
+      margin: 0 0 22px;
+      line-height: 1.5;
+      max-width: 670px;
+    }
+    button {
+      border-radius: 6px;
+      border: 1px solid #9fa59e;
+      color: inherit;
+      background: #fffdf9;
+      font-weight: 600;
+      padding: 9px 14px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #dfefdb;
+    }
+    button:disabled {
+      cursor: default;
+      opacity: 0.45;
+    }
+    #run {
+      background: #124737;
+      color: white;
+      font-size: 16px;
+      padding: 14px 22px;
+    }
+    article {
+      padding: 19px 22px;
+      background: #122720;
+      color: #edfff1;
+      border-bottom: 1px solid #506359;
+    }
+    article:first-child {
+      border-radius: 12px 12px 0 0;
+    }
+    article:last-child {
+      border-radius: 0 0 12px 12px;
+    }
+    .tag {
+      color: #9ebcac;
+      margin-right: 10px;
+    }
+    .readout {
+      color: #c8d6cb;
+    }
+    .status {
+      color: #b5f3af;
+      font-weight: 700;
+    }
+    article[data-stage="delayed"] .status {
+      color: #ffce61;
+    }
+    article[data-stage="held"] .status {
+      color: #ff9b82;
+    }
+    .track {
+      position: relative;
+      margin: 30px 0 10px;
+      height: 42px;
+      border: 4px solid #77837e;
+      border-radius: 25px;
+      box-shadow:
+        0 5px #060e0c,
+        inset 0 0 9px #050f0b;
+      background: repeating-linear-gradient(90deg, #34423d 0 13px, #1f2c28 13px 15px, #495952 15px 17px);
+    }
+    article[data-stage="moving"] .track {
+      animation: roll 0.65s linear infinite;
+    }
+    @keyframes roll {
+      to {
+        background-position: 34px 0;
+      }
+    }
+    .gate {
+      position: absolute;
+      left: var(--x);
+      top: -21px;
+      transform: translateX(-50%);
+      color: #c8d6cb;
+      text-align: center;
+      text-transform: uppercase;
+    }
+    .gate:after {
+      content: "";
+      display: block;
+      margin: 3px auto;
+      width: 18px;
+      height: 41px;
+      border: 1px solid #cadaeb7a;
+      background: #a0c6ff26;
+      border-radius: 3px;
+    }
+    .gate.on {
+      color: #76ffbc;
+    }
+    .gate.on:after {
+      background: #71ffb338;
+      border-color: #74ffb9;
+      box-shadow: 0 0 12px #66ffb550;
+    }
+    svg {
+      width: 57px;
+      position: absolute;
+      left: 5%;
+      bottom: 0;
+      transform: translateX(-50%);
+      transition: left 0.66s cubic-bezier(0.22, 0.65, 0.4, 1);
+      filter: drop-shadow(0 4px 3px #0009);
+    }
+    article button {
+      font-size: 12px;
+      color: #cce0d5;
+      background: transparent;
+      border-color: #597568;
+      padding: 5px 9px;
+    }
+    article button:hover {
+      color: #142c21;
+    }
+    article .actions {
+      display: flex;
+      gap: 8px;
+    }
+    .detail {
+      font-size: 13px;
+      color: #b6c8bc;
+    }
+    footer {
+      margin: 18px 0;
+      font-size: 14px;
+    }
+    #trace {
+      padding: 0;
+      list-style: none;
+      margin: 0;
+      font-size: 14px;
+    }
+    li {
+      display: flex;
+      gap: 16px;
+      padding: 8px 0;
+      border-top: 1px solid #cacec6;
+    }
+    li code {
+      min-width: 138px;
+      color: #044c3b;
+    }
+    #live {
+      color: #166343;
+    }
+    @media (max-width: 670px) {
+      article {
+        padding: 16px 12px;
+      }
+      .row {
+        gap: 7px;
+      }
+      .readout {
+        width: 100%;
+      }
+      .track {
+        margin-top: 38px;
+      }
+      svg {
+        width: 38px;
+      }
+      .gate {
+        font-size: 10px;
+      }
+      #run {
+        margin-bottom: 12px;
+      }
+      li {
+        gap: 6px;
+        font-size: 12px;
+      }
+      li code {
+        min-width: 106px;
+        font-size: 10px;
+      }
+      .detail {
+        font-size: 12px;
+      }
+      header {
+        padding-top: 12px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      article[data-stage="moving"] .track {
+        animation: none;
+      }
+      svg {
+        transition: none;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <b>EMERGENT &nbsp; / &nbsp; SORTING HALL 01</b><span id="live" role="status">Connecting…</span>
+    </header>
+    <div class="row">
+      <div>
+        <h1>Three parcels. One deadline.</h1>
+        <p>
+          Run the belts together. A duplicate label can't replace a seal. A warning at 4 seconds gives you 4
+          more seconds to rescue a parcel before it goes on hold.
+        </p>
+      </div>
+      <button disabled id="run">Run all three →</button>
+    </div>
+    <section id="lanes"></section>
+    <footer><b>Handler events</b><small>once-handler · timer-handler · join-handler</small></footer>
+    <ol id="trace">
+      <li>Waiting for the first parcel.</li>
+    </ol>
+  </main>
+  <template id="lane">
+    <article>
+      <div class="row">
+        <div><span class="tag"></span><strong></strong></div>
+        <div class="readout"><span class="count">0 / 3</span> &nbsp; <span class="status">Idle</span></div>
+      </div>
+      <div class="track">
+        <span class="gate" style="--x: 22%">Label</span><span class="gate" style="--x: 46%">Weight</span
+        ><span class="gate" style="--x: 70%">Seal</span>
+        <svg viewBox="0 0 60 56" aria-label="Parcel" role="img">
+          <path fill="#d78a46" d="M4 16L38 20V54L4 48Z" />
+          <path fill="#ab5a31" d="M38 20L56 10V44L38 54Z" />
+          <path fill="#ffcd81" d="M4 16L24 5L56 10L38 20Z" />
+          <path fill="#f6dfaa" d="M17 18L37 7L45 8L25 19V29L17 28Z" />
+          <path fill="#fff8e9" d="M9 32L29 35V46L9 43Z" />
+          <path stroke="#211b12" stroke-width="7" stroke-dasharray="1 1 2 1 1 2" d="M12 38L27 40" />
+        </svg>
+      </div>
+      <div class="row">
+        <span class="detail"></span>
+        <div class="actions"><button disabled>Rescan label</button><button disabled>Send seal</button></div>
+      </div>
+    </article>
+  </template>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      run = $("#run"),
+      trace = $("#trace"),
+      live = $("#live");
+    const stations = ["label", "weight", "seal"];
+    const plans = [
+      ["Repeat scan", "Two label reads, then weight and seal.", 2900],
+      ["Slow scanner", "Seal arrives after the warning at 6 seconds.", 6000],
+      ["Silent scanner", "Send a seal before 8 seconds or let the join expire.", null],
+    ];
+    let connected = false,
+      busy = false;
+    const lanes = plans.map(([title, description, seal], i) => {
+      const el = $("#lane").content.firstElementChild.cloneNode(true);
+      el.querySelector("strong").textContent = title;
+      el.querySelector(".tag").textContent = "0" + (i + 1);
+      el.querySelector(".detail").textContent = description;
+      $("#lanes").append(el);
+      const lane = { el, seal, i, description, seen: new Set() };
+      const [again, send] = el.querySelectorAll("button");
+      again.onclick = () => post(lane, "label");
+      send.onclick = () => post(lane, "seal");
+      return lane;
+    });
+    function controls() {
+      run.disabled = !connected || busy;
+      for (const l of lanes)
+        for (const button of l.el.querySelectorAll("button")) button.disabled = !connected || !l.active;
+    }
+    function stage(l, name, text, x) {
+      l.el.dataset.stage = name;
+      l.el.querySelector(".status").textContent = text;
+      if (x) l.el.querySelector("svg").style.left = x + "%";
+    }
+    async function post(l, action) {
+      const id = l.id;
+      try {
+        const r = await fetch("/" + id + "/" + action, { method: "POST" });
+        if (!r.ok) throw Error("HTTP " + r.status);
+      } catch (e) {
+        if (l.id === id) l.el.querySelector(".detail").textContent = "Input failed · " + e.message;
+      }
+    }
+    run.onclick = () => {
+      busy = true;
+      trace.replaceChildren();
+      for (const l of lanes) {
+        l.id = crypto.randomUUID().replaceAll("-", "");
+        l.seen.clear();
+        l.active = false;
+        l.el.querySelector(".detail").textContent = l.description;
+        l.el.querySelector(".count").textContent = "0 / 3";
+        l.el.querySelectorAll(".gate").forEach((g) => g.classList.remove("on"));
+        stage(l, "waiting", "Waiting for engine", 5);
+        post(l, "open");
+        const id = l.id;
+        const schedule = (ms, name) =>
+          setTimeout(() => {
+            if (l.id === id) post(l, name);
+          }, ms);
+        schedule(700, "label");
+        if (l.i === 0) schedule(1250, "label");
+        schedule(1900, "weight");
+        if (l.seal) schedule(l.seal, "seal");
+        setTimeout(() => {
+          if (l.id === id) {
+            l.active = false;
+            controls();
+          }
+        }, 55000);
+      }
+      controls();
+      setTimeout(() => {
+        busy = false;
+        controls();
+      }, 9000);
+    };
+    const feed = new EventSource("http://127.0.0.1:8821/events");
+    feed.onopen = () => {
+      connected = true;
+      live.textContent = "● Live · Emergent";
+      controls();
+    };
+    feed.onerror = () => {
+      connected = false;
+      live.textContent = "Reconnecting · events may be missing";
+      controls();
+    };
+    feed.onmessage = (event) => {
+      const { type, payload: d } = JSON.parse(event.data);
+      const l = lanes.find((row) => row.id === d.parcel);
+      if (!l) {
+        if (type === "handler.error") live.textContent = "Handler error · check engine logs";
+        return;
+      }
+      const note = l.el.querySelector(".detail");
+      let detail = d.timer?.event || d.station || "";
+      switch (type) {
+        case "parcel.opened":
+          l.active = true;
+          controls();
+          stage(l, "moving", "Scanning");
+          break;
+        case "scan.accepted":
+          l.seen.add(d.station);
+          l.el.querySelectorAll(".gate")[stations.indexOf(d.station)].classList.add("on");
+          l.el.querySelector(".count").textContent = l.seen.size + " / 3";
+          if (l.el.dataset.stage === "moving")
+            l.el.querySelector("svg").style.left = 22 + 24 * stations.indexOf(d.station) + "%";
+          break;
+        case "scan.duplicate":
+          note.textContent = "Duplicate " + d.station + " filtered. The count stays the same.";
+          break;
+        case "parcel.delayed":
+          stage(l, "delayed", "Delay warning", 58);
+          note.textContent = "Waiting for the last scan.";
+          break;
+        case "parcel.ready":
+          stage(l, "ready", "Dispatched", 95);
+          detail = d.join.received + " scans matched";
+          note.textContent = "All three stations matched.";
+          break;
+        case "parcel.held":
+          stage(l, "held", "On hold", 82);
+          detail = "Missing " + d.join.missing.join(", ");
+          note.textContent = detail + ". A late scan cannot reopen the join.";
+          break;
+        case "scan.late":
+          note.textContent = "Late " + d.station + " recorded. The parcel remains on hold.";
+          break;
+      }
+      const row = document.createElement("li");
+      for (const [tag, text] of [
+        ["small", "0" + (l.i + 1)],
+        ["code", type],
+        ["span", detail],
+      ]) {
+        const part = document.createElement(tag);
+        part.textContent = text;
+        row.append(part);
+      }
+      trace.prepend(row);
+      if (trace.children.length > 50) trace.lastChild.remove();
+    };
+  </script>
+</html>

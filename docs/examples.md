@@ -187,6 +187,17 @@ The sink reports missing lines separately from test failures. Follow the
 
 ---
 
+### Parcel sorter
+
+[Open the sorting hall](../config/advanced-examples/parcel-sorter/) to see
+how `once-handler`, `timer-handler` and `join-handler` handle duplicate,
+delayed and missing scans. The browser sends the inputs and displays real
+handler decisions from the SSE sink.
+
+![The parcel sorter with two delayed parcels](images/parcel-sorter.png)
+
+---
+
 ### WikiPulse
 
 [Run WikiPulse](../config/advanced-examples/wikipulse/) to watch article
