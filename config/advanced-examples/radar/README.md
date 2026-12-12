@@ -43,17 +43,24 @@ the station name marks the start of the volume.
 The line is a display cursor. It turns clockwise at 10 rpm even while
 the station is quiet. It reveals each new observation the next time it
 crosses that bearing, in stream order. A turn of the line does not imply
-a new sweep from the station. When no rays are queued, the image and ray
-time hold steady until fresh measurements arrive. The cursor keeps moving.
+a new sweep from the station. While the queue is empty, the cursor keeps
+moving and older returns keep fading. The ray count and observation time
+hold steady until fresh measurements arrive.
 A backlog of earlier sweeps can put the display well behind the live feed.
 
 In automatic mode each incoming ray replaces the previous ray at that
-bearing, including bins with no return. Dim sectors show the previous
-sweep until new data reaches them. They can come from a different elevation
-and do not count toward the current sweep's coverage. The last sweep of a
-complete volume can carry over to the next live volume at the same station.
+bearing, including bins with no return. A freshly drawn ray starts at full
+brightness. Its contrast fades to 60% over six seconds and stays there
+until a new reading replaces it. Only new measurements brighten a sector.
+The fade affects the display only. It leaves reflectivity and coverage intact.
 
-Select a sweep number to show only that elevation while other sweeps arrive.
+Sectors carried forward from the previous sweep can come from a different
+elevation and do not count toward the current sweep's coverage. The last
+sweep of a complete volume can carry over to the next live volume at the
+same station.
+
+Select a sweep number to inspect that elevation at full brightness while
+other sweeps arrive.
 **Follow live** jumps to the latest sweep and resumes automatic advancement.
 Each new volume starts in automatic mode. The Oregon replay contains one sweep.
 
