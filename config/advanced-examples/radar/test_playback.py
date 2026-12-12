@@ -57,13 +57,13 @@ class PlaybackTests(unittest.TestCase):
 
         self.advance(0)
         fresh = [232, 221, 85]
-        dim = [142, 142, 67]
+        dim = [75, 83, 53]
         self.assertEqual(pixel(325), fresh)
         self.advance(1500)
-        self.assertEqual(pixel(325), [210, 201, 80])
+        self.assertEqual(pixel(325), [193, 187, 77])
         self.assertEqual(pixel(575), fresh)
         self.advance(1500)
-        self.assertEqual(pixel(325), [187, 182, 76])
+        self.assertEqual(pixel(325), [154, 152, 69])
         self.advance(3000)
         self.assertEqual(pixel(325), dim)
         self.assertNotEqual(pixel(575), dim)

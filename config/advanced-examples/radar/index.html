@@ -410,11 +410,11 @@
         return colors[i].map((v, j) => Math.round(v + (colors[i + 1][j] - v) * (value - i)));
       }
       const palette = Array.from({ length: 102 }, (_, n) => rgb(n));
-      // Fade toward the no-return color, keeping the old sweep's 60% contrast floor.
+      // Fade toward the no-return color, retaining 30% contrast after one turn.
       const revolutionMs = 6000;
       const fadeSteps = 100;
       const shades = Array.from({ length: fadeSteps + 1 }, (_, step) => {
-        const mix = (0.4 * step) / fadeSteps;
+        const mix = (0.7 * step) / fadeSteps;
         return palette.map((color) => color.map((v, i) => Math.round(v * (1 - mix) + palette[0][i] * mix)));
       });
       const side = 900,

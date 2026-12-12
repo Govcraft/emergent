@@ -50,7 +50,7 @@ A backlog of earlier sweeps can put the display well behind the live feed.
 
 In automatic mode each incoming ray replaces the previous ray at that
 bearing, including bins with no return. A freshly drawn ray starts at full
-brightness. Its contrast fades to 60% over six seconds and stays there
+brightness. Its contrast fades to 30% over six seconds and stays there
 until a new reading replaces it. Only new measurements brighten a sector.
 The fade affects the display only. It leaves reflectivity and coverage intact.
 
