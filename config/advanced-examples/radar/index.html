@@ -334,7 +334,7 @@
             </div>
             <div class="legend">
               <span><i class="hatch"></i>Unobserved sector</span>
-              <span id="held" hidden>Dim · previous sweep</span>
+              <span id="held" hidden>Fainter · older readings</span>
               <span>Dark · no plotted return</span>
             </div>
           </div>
@@ -343,8 +343,8 @@
           <div id="date" class="label">NOAA / UNIDATA</div>
           <h1 id="title">Radar <span>in motion</span></h1>
           <p>
-            The line makes one turn every six seconds. It paints new readings as it crosses them. Dim areas
-            show the previous sweep.
+            The line makes one turn every six seconds. New readings light up as it passes, then fade over one
+            turn. Pin a sweep to see it at full brightness.
           </p>
           <div class="buttons">
             <select id="site" aria-label="Radar station">
@@ -410,9 +410,13 @@
         return colors[i].map((v, j) => Math.round(v + (colors[i + 1][j] - v) * (value - i)));
       }
       const palette = Array.from({ length: 102 }, (_, n) => rgb(n));
-      const dimPalette = palette.map((color) =>
-        color.map((v, i) => Math.round(v * 0.6 + palette[0][i] * 0.4)),
-      );
+      // Fade toward the no-return color, retaining 30% contrast after one turn.
+      const revolutionMs = 6000;
+      const fadeSteps = 100;
+      const shades = Array.from({ length: fadeSteps + 1 }, (_, step) => {
+        const mix = (0.7 * step) / fadeSteps;
+        return palette.map((color) => color.map((v, i) => Math.round(v * (1 - mix) + palette[0][i] * mix)));
+      });
       const side = 900,
         center = 450,
         radius = 390,
@@ -420,7 +424,8 @@
       const distances = new Uint16Array(side * side),
         pixels = Array.from({ length: 720 }, () => []),
         image = g.createImageData(side, side),
-        dirty = new Set();
+        rendered = new Array(720),
+        renderedShade = new Int16Array(720).fill(-1);
       for (let y = 0, i = 0; y < side; y++)
         for (let x = 0; x < side; x++, i++) {
           const dx = x - center,
@@ -429,8 +434,7 @@
           if (distances[i] < 160) pixels[Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720)].push(i);
         }
       const layers = new Map();
-      let beam = null,
-        fullRedraw = true;
+      let beam = null;
       // Keep the prior sweep separate so old rays never count toward current coverage.
       let previousGrid = null,
         previousVolume = null,
@@ -472,7 +476,7 @@
         pinnedSweep = null;
         draw();
       };
-      // Cache the fixed dial and recalculate only bearings changed by the beam.
+      // Keep the dial at full brightness as the returns fade underneath.
       function makeDial() {
         const dial = document.createElement("canvas");
         dial.width = dial.height = side;
@@ -553,25 +557,26 @@
         cursor.style.visibility = pinnedSweep === null && beam !== null ? "visible" : "hidden";
         if (beam !== null) cursor.style.transform = "rotate(" + beam + "deg)";
       }
-      function draw(full = true) {
-        const selected = pinnedSweep ?? latestSweep;
-        const layer = layers.get(selected),
+      function paint() {
+        const layer = layers.get(pinnedSweep ?? latestSweep),
           fallback = pinnedSweep === null && !damage ? previousGrid : null;
-        let showingPrevious = false;
+        let changed = false;
         for (let b = 0; b < pixels.length; b++) {
-          const row = layer?.grid[b],
-            old = fallback?.[b];
-          if (!row && old) showingPrevious = true;
-          if (!full && !fullRedraw && !dirty.has(b)) continue;
+          const ray = layer?.grid[b] ?? fallback?.[b];
+          const age = ray && pinnedSweep === null ? Math.max(0, lastTick - ray.paintedAt) : 0;
+          const step = Math.min(fadeSteps, Math.floor((age * fadeSteps) / revolutionMs));
+          if (rendered[b] === ray && renderedShade[b] === step) continue;
+          rendered[b] = ray;
+          renderedShade[b] = step;
+          changed = true;
+          const colors = shades[step];
           // A new ray replaces the entire old row, including bins with no return.
           for (const i of pixels[b]) {
-            const color = row
-              ? palette[row[distances[i]]]
-              : old
-                ? dimPalette[old[distances[i]]]
-                : ((i % side) + Math.floor(i / side)) % 15 < 2
-                  ? [105, 78, 50]
-                  : [36, 32, 32];
+            const color = ray
+              ? colors[ray.row[distances[i]]]
+              : ((i % side) + Math.floor(i / side)) % 15 < 2
+                ? [105, 78, 50]
+                : [36, 32, 32];
             const p = i * 4;
             image.data[p] = color[0];
             image.data[p + 1] = color[1];
@@ -579,12 +584,17 @@
             image.data[p + 3] = 255;
           }
         }
-        dirty.clear();
-        fullRedraw = false;
-        el("held").hidden = !showingPrevious;
-        g.putImageData(image, 0, 0);
-        g.drawImage(dial, 0, 0);
+        if (changed) {
+          g.putImageData(image, 0, 0);
+          g.drawImage(dial, 0, 0);
+        }
         updateCursor();
+      }
+      function draw() {
+        paint();
+        const selected = pinnedSweep ?? latestSweep;
+        const layer = layers.get(selected);
+        el("held").hidden = pinnedSweep !== null || (!layer && !previousGrid);
         el("rays").textContent = rays.toLocaleString("en");
         el("peak").textContent = peak ? peak - 31 : "·";
         el("sweep-mode").textContent = pinnedSweep === null ? "SWEEP · AUTO" : "SWEEP · PINNED";
@@ -596,10 +606,9 @@
         for (const btn of el("sweeps").children)
           btn.setAttribute("aria-pressed", String(Number(btn.textContent) === selected));
       }
-      function append([azimuth, width, sweep, elevation, codes]) {
+      function append([azimuth, width, sweep, elevation, codes], paintedAt) {
         if (!layers.has(sweep)) {
           if (latestSweep !== null) previousGrid = layers.get(latestSweep).grid;
-          fullRedraw = true;
           latestSweep = sweep;
           layers.set(sweep, { grid: new Array(720), count: 0, sum: 0 });
           const btn = document.createElement("button");
@@ -617,11 +626,11 @@
         rays++;
         peak = Math.max(peak, ...row);
         const first = Math.round(azimuth * 2 - width);
+        const ray = { row, paintedAt };
 
         for (let i = 0; i < Math.round(width * 2); i++) {
           const bearing = (first + i + 720) % 720;
-          layer.grid[bearing] = row;
-          dirty.add(bearing);
+          layer.grid[bearing] = ray;
         }
       }
       function reset(id) {
@@ -749,11 +758,10 @@
         animation = queuedRays = 0;
         beam = null;
         el("buffer").textContent = "";
-        draw(false);
+        draw();
       }
       // A display revolution takes six seconds regardless of network timing,
       // radar resolution or elevation. Only actual observations change the grid.
-      const revolutionMs = 6000;
       function play(now) {
         let travel = (Math.max(0, now - lastTick) * 360) / revolutionMs;
         lastTick = now;
@@ -773,7 +781,8 @@
             if (distance > travel) break;
             travel -= distance;
             beam = edge;
-            append(ray);
+            // Account for crossings between frames, including a throttled tab.
+            append(ray, now - (travel * revolutionMs) / 360);
             lastRay = ray;
             item.offset++;
             queuedRays--;
@@ -783,12 +792,12 @@
         }
         if (beam !== null) beam = (beam + travel) % 360;
         if (lastRay && rays) {
-          draw(false);
+          draw();
           el("clock").textContent =
             lastRay[5] == null
               ? "Recorded sweep"
               : "Ray " + new Date(lastRay[5]).toISOString().slice(11, 19) + " UTC";
-        } else updateCursor();
+        } else paint();
         if (pending.length || (beam !== null && (following || !finished))) {
           el("buffer").textContent = queuedRays.toLocaleString("en") + " rays queued";
           if (!damage && connected) {
