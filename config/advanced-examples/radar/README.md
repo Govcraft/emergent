@@ -31,7 +31,7 @@ shut down the engine.
 |---|---|
 | **Replay Oregon** | The first 120 rays appear before the scan ends. Six pieces fill the circle with 720 rays. The chunk counter includes one header. |
 | **Skip one sector** | Part 4 never arrives. The 600 remaining rays cover about 83% of the circle. The striped wedge marks missing coverage. |
-| **Watch live** | Pick a station. Available pieces arrive first. Watch the beam speed up to catch up, then settle into the radar’s cadence. Sweeps and volumes advance automatically. |
+| **Watch live** | Pick a station. Available pieces arrive first. The display turns once every six seconds. Sweeps and volumes advance automatically. |
 
 ## Read the live display
 
@@ -40,13 +40,12 @@ as the beam paints those measurements. The UTC time beside the beam
 statistics is the observation time of the newest ray drawn. The time above
 the station name marks the start of the volume.
 
-The public feed delivers batches. To bridge the time between deliveries,
-the browser aims to keep 8 to 16 seconds of observations queued. That adds
-to the delay already present in the feed. The counter shows queued scan
-time, not total latency. **Catching up** compresses the backlog. At **1×**
-the beam moves at the average acquisition rate of the current part. If the
-queue runs low, playback slows. When it empties, the beam disappears and
-the display waits for real observations. It resumes automatically on arrival.
+The line is a display cursor. It turns clockwise at 10 rpm even while
+the station is quiet. It reveals each new observation the next time it
+crosses that bearing, in stream order. A turn of the line does not imply
+a new sweep from the station. When no rays are queued, the image and ray
+time hold steady until fresh measurements arrive. The cursor keeps moving.
+A backlog of earlier sweeps can put the display well behind the live feed.
 
 In automatic mode each incoming ray replaces the previous ray at that
 bearing, including bins with no return. Dim sectors show the previous
