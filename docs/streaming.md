@@ -49,8 +49,7 @@ declaration checks apply.
 ## See the difference between a missing part and a missing frame
 
 The [weather radar example](../config/advanced-examples/radar/) counts
-chunks on arrival and plays the rays they contain at the station’s pace
-after catching up. Its **Skip one sector** replay omits an upstream
+chunks on arrival and draws each ray as the rotating line crosses its bearing. Its **Skip one sector** replay omits an upstream
 radar part before publication. The SDK can still deliver every frame in
 order. The display checks both sequences and marks the missing coverage.
 

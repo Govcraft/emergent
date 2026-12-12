@@ -24,18 +24,14 @@ class PlaybackTests(unittest.TestCase):
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script(
-                "window.EventSource = class {constructor(){window.feed=this}}"
+                """window.EventSource = class {constructor(){window.feed=this}};
+                   window.requestAnimationFrame = (fn) => {window.tick=fn;return 1};"""
             )
             page.goto((HERE / "index.html").resolve().as_uri())
             page.evaluate("feed.onopen()")
-            # A part spanning UTC midnight still has a 40 ms gap between rays.
-            self.assertEqual(
-                page.evaluate("rayInterval([[0,0,0,0,0,86399980],[0,0,0,0,0,20]])"), 40
-            )
-            self.assertEqual(
-                page.evaluate("[2000, 9000, 15000, 22500].map(playbackSpeed)"),
-                [0.5, 1, 1, 2],
-            )
+
+            def advance(ms):
+                return page.evaluate("(ms) => {tick(lastTick + ms); return beam}", ms)
 
             def send(index, kind, data=None):
                 payload = {
@@ -56,18 +52,27 @@ class PlaybackTests(unittest.TestCase):
                 {"site": "KRTX", "stamp": "20261212-003359", "recorded": True},
             )
             send(2, "chunk", first)
-            page.wait_for_function("rays > 0 && rays < 120", timeout=3000)
-            page.wait_for_function("rays === 120 && beam === null", timeout=3000)
+            start = advance(0)
+            self.assertAlmostEqual(advance(500), start + 30)
+            self.assertTrue(0 < page.evaluate("rays") < 120)
+            self.assertAlmostEqual(advance(600), start + 66)
+            self.assertEqual(page.evaluate("rays"), 120)
             self.assertEqual(
                 page.locator("#state").inner_text(), "Waiting for radar data"
             )
-
+            # An empty queue changes neither angular speed nor measurements.
+            self.assertAlmostEqual(advance(1000), start + 126)
+            self.assertEqual(page.evaluate("rays"), 120)
             send(3, "chunk", second)
             send(4, "end")
-            page.wait_for_function("rays > 120 && rays < 240", timeout=3000)
+            # The next sector was already passed. Wait for the next crossing.
+            self.assertAlmostEqual(advance(3900), start)
+            self.assertEqual(page.evaluate("rays"), 120)
+            self.assertAlmostEqual(advance(1500), start + 90)
+            self.assertTrue(120 < page.evaluate("rays") < 240)
             self.assertEqual(page.locator("#chunks").inner_text(), "3")
             self.assertEqual(page.locator("#phase").inner_text(), "Receiving")
-            page.wait_for_function("finished", timeout=3000)
+            self.assertIsNone(advance(600))
             self.assertEqual(page.locator("#rays").inner_text(), "240")
             self.assertEqual(page.locator("#state").inner_text(), "Complete")
             self.assertEqual(errors, [])

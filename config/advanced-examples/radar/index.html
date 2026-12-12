@@ -91,6 +91,15 @@
         width: min(75vh, 710px);
         margin: auto;
       }
+      .display {
+        position: relative;
+      }
+      #cursor {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        visibility: hidden;
+      }
       .graph {
         margin: 0 auto;
         width: 86%;
@@ -307,12 +316,15 @@
       </header>
       <div class="layout">
         <section>
-          <canvas
-            id="scope"
-            width="900"
-            height="900"
-            aria-label="Reflectivity by azimuth and distance from the radar, north at the top"
-          ></canvas>
+          <div class="display">
+            <canvas
+              id="scope"
+              width="900"
+              height="900"
+              aria-label="Reflectivity by azimuth and distance from the radar, north at the top"
+            ></canvas>
+            <canvas id="cursor" width="900" height="900" aria-hidden="true"></canvas>
+          </div>
           <div class="graph">
             <div class="scale"><span>REFLECTIVITY · dBZ</span><span id="angle"></span></div>
             <div class="ramp"></div>
@@ -331,8 +343,8 @@
           <div id="date" class="label">NOAA / UNIDATA</div>
           <h1 id="title">Radar <span>in motion</span></h1>
           <p>
-            The beam tracks the newest ray drawn. Each pass can scan a different elevation. Dim areas show the
-            previous pass until the beam reaches them.
+            The line makes one turn every six seconds. It paints new readings as it crosses them. Dim areas
+            show the previous sweep.
           </p>
           <div class="buttons">
             <select id="site" aria-label="Radar station">
@@ -511,10 +523,12 @@
         return dial;
       }
       const dial = makeDial();
-      function drawBeam(angle) {
+      const cursor = el("cursor");
+      function drawBeam() {
+        const g = cursor.getContext("2d");
         g.save();
         g.translate(center, center);
-        g.rotate(((angle - 90) * pi) / 180);
+        g.rotate(-pi / 2);
         const glow = g.createConicGradient(0, 0, 0);
         glow.addColorStop(0, "#83f2d400");
         glow.addColorStop(0.94, "#83f2d400");
@@ -533,6 +547,11 @@
         g.shadowBlur = 6;
         g.stroke();
         g.restore();
+      }
+      drawBeam();
+      function updateCursor() {
+        cursor.style.visibility = pinnedSweep === null && beam !== null ? "visible" : "hidden";
+        if (beam !== null) cursor.style.transform = "rotate(" + beam + "deg)";
       }
       function draw(full = true) {
         const selected = pinnedSweep ?? latestSweep;
@@ -565,7 +584,7 @@
         el("held").hidden = !showingPrevious;
         g.putImageData(image, 0, 0);
         g.drawImage(dial, 0, 0);
-        if (pinnedSweep === null && beam !== null) drawBeam(beam);
+        updateCursor();
         el("rays").textContent = rays.toLocaleString("en");
         el("peak").textContent = peak ? peak - 31 : "·";
         el("sweep-mode").textContent = pinnedSweep === null ? "SWEEP · AUTO" : "SWEEP · PINNED";
@@ -598,7 +617,7 @@
         rays++;
         peak = Math.max(peak, ...row);
         const first = Math.round(azimuth * 2 - width);
-        beam = azimuth + width / 2;
+
         for (let i = 0; i < Math.round(width * 2); i++) {
           const bearing = (first + i + 720) % 720;
           layer.grid[bearing] = row;
@@ -617,7 +636,6 @@
         parts = 1;
         rays = 0;
         peak = 0;
-        beam = null;
         index = -1;
         damage = "";
         finished = false;
@@ -675,7 +693,7 @@
               note(
                 d.recorded
                   ? "Recorded first sweep · Oregon."
-                  : "Chunks arrive in bursts. Watch the ray time advance between deliveries. Select a sweep to inspect one pass.",
+                  : "The line keeps turning between deliveries. The ray time advances only with new data. Select a sweep to inspect it.",
               );
           } else {
             for (let n = parts + 1; n < d.part; n++) {
@@ -700,17 +718,10 @@
       // Keep transport state separate so discovery can run across volume boundaries.
       const pending = [];
       let incoming = null,
-        queuedMs = 0,
+        queuedRays = 0,
         lastTick = 0,
-        credit = 0,
         animation = 0,
         stopped = false;
-      function rayInterval(rows) {
-        // Recorded Oregon parts cover 900 ms of playback. Live timestamps wrap at midnight.
-        if (rows[0]?.[5] == null) return 900 / rows.length;
-        const span = (rows.at(-1)[5] - rows[0][5] + 86400000) % 86400000;
-        return rows.length > 1 ? Math.max(10, Math.min(120, span / (rows.length - 1))) : 45;
-      }
       function receive(f) {
         if (stopped) return;
         if (incoming?.id !== f.stream) {
@@ -725,9 +736,8 @@
         if (f.kind === "end" || f.kind === "timeout") incoming.done = true;
         if (stream === f.stream) el("chunks").textContent = incoming.chunks;
         const rows = f.data?.rays ?? [];
-        const interval = rows.length ? rayInterval(rows) : 0;
-        pending.push({ f, rows, interval, offset: 0, source: incoming });
-        queuedMs += interval * rows.length;
+        pending.push({ f, rows, started: false, offset: 0, source: incoming });
+        queuedRays += rows.length;
         if (!animation) {
           lastTick = performance.now();
           animation = requestAnimationFrame(play);
@@ -736,62 +746,59 @@
       function clearPlayback() {
         cancelAnimationFrame(animation);
         pending.length = 0;
-        animation = queuedMs = credit = 0;
+        animation = queuedRays = 0;
         beam = null;
         el("buffer").textContent = "";
         draw(false);
       }
-      function playbackSpeed(bufferMs) {
-        // Most parts cover 4–7 seconds. A band around two parts keeps the
-        // beam at acquisition speed through ordinary bursts.
-        if (bufferMs < 8000) return Math.max(0.5, bufferMs / 8000);
-        if (bufferMs > 16000) return Math.min(16, 1 + (bufferMs - 16000) / 6500);
-        return 1;
-      }
+      // A display revolution takes six seconds regardless of network timing,
+      // radar resolution or elevation. Only actual observations change the grid.
+      const revolutionMs = 6000;
       function play(now) {
-        const speed = liveSite ? playbackSpeed(queuedMs) : 1;
-        credit += Math.min(100, Math.max(0, now - lastTick)) * speed;
+        let travel = (Math.max(0, now - lastTick) * 360) / revolutionMs;
         lastTick = now;
         let lastRay;
         while (pending.length) {
           const item = pending[0];
-          if (item.offset === 0) {
+          if (!item.started) {
+            item.started = true;
             frame(item.f);
             el("chunks").textContent = item.source.chunks;
           }
-          if (item.rows.length) {
-            while (item.offset < item.rows.length && (credit >= item.interval || item.offset === 0)) {
-              lastRay = item.rows[item.offset++];
-              append(lastRay);
-              credit -= item.interval;
-              queuedMs -= item.interval;
-            }
-            if (item.offset < item.rows.length) break;
+          while (item.offset < item.rows.length) {
+            const ray = item.rows[item.offset];
+            const edge = (ray[0] + ray[1] / 2) % 360;
+            if (beam === null) beam = edge;
+            const distance = (edge - beam + 360) % 360;
+            if (distance > travel) break;
+            travel -= distance;
+            beam = edge;
+            append(ray);
+            lastRay = ray;
+            item.offset++;
+            queuedRays--;
           }
+          if (item.offset < item.rows.length) break;
           pending.shift();
         }
+        if (beam !== null) beam = (beam + travel) % 360;
         if (lastRay && rays) {
           draw(false);
           el("clock").textContent =
             lastRay[5] == null
               ? "Recorded sweep"
               : "Ray " + new Date(lastRay[5]).toISOString().slice(11, 19) + " UTC";
-        }
-        if (pending.length) {
-          if (liveSite) el("buffer").textContent = (queuedMs / 1000).toFixed(1) + " s of scans queued";
-          if (!damage && connected)
-            status(
-              !liveSite
-                ? "Replay"
-                : speed > 1.6
-                  ? "Catching up · " + speed.toFixed(1) + "×"
-                  : "Live · " + speed.toFixed(1) + "×",
-            );
+        } else updateCursor();
+        if (pending.length || (beam !== null && (following || !finished))) {
+          el("buffer").textContent = queuedRays.toLocaleString("en") + " rays queued";
+          if (!damage && connected) {
+            if (pending.length) status(liveSite ? "Live · 10 rpm" : "Replay");
+            else status(finished ? "Waiting for next scan" : "Waiting for radar data");
+          }
           animation = requestAnimationFrame(play);
         } else {
           clearPlayback();
-          if (!damage && connected && (!finished || following))
-            status(finished ? "Waiting for next scan" : "Waiting for radar data");
+          if (!damage && connected && !finished) status("Waiting for radar data");
           controls();
         }
       }
