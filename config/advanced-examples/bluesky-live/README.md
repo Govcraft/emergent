@@ -136,9 +136,11 @@ returning posts. It uses existing breakout previews and makes no additional post
 6. The same SSE connection carries the live stream, joined cards and follow-up results. Late viewers get up to
    one minute of recent cards from the local page server.
 7. The `live-totals` handler uses the short post key to match each `sky.preview` to subsequent `sky.activity`
-   chunks. It publishes one cumulative `sky.tally` per changed breakout per chunk. The SSE sink shares those
-   estimates with every viewer. Revisions keep older history from overwriting live updates. The handler
-   expires each baseline after 90 seconds.
+   chunks. Each chunk that changes totals produces one `sky.tally` with an `updates` array of
+   `{ id, star, totals }` entries. Even a burst affecting hundreds of posts costs one publish. The SSE sink
+   shares the batch with every viewer and the map uses it to resize stars. Revisions keep older history from
+   overwriting live updates. Baselines expire after 90 seconds. If the handler fails, Emergent restarts it and
+   it rebuilds its in-memory estimates as previews and refreshed snapshots arrive.
 8. When the focused snapshot is over 31 seconds old, the viewer requests a refresh. The local source resolves
    the saved breakout ID in the event store and publishes `sky.focused`. Requests from multiple viewers
    coalesce for 30 seconds. The preview handler publishes `sky.totals` to the SSE sink and the live totals

@@ -59,6 +59,15 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual(s.total, 61)
         self.assertGreater(s.appearance(11100)[0], size)
 
+    def test_tally_batch_applies_every_star_and_ignores_stale_revisions(self):
+        a = self.atlas
+        base = {"asOf": 1000, "like": 10, "reply": 1, "repost": 0}
+        keys = ["a" * 16, "b" * 16, "c" * 16]
+        a.enrich({"star": keys[0], "totals": {**base, "revision": 2, "like": 20}}, 1300)
+        updates = [{"star": k, "totals": {**base, "revision": 1}} for k in keys]
+        a.enrich({"updates": updates}, 1400)
+        self.assertEqual([a.stars[k].total for k in keys], [21, 11, 11])
+
     def test_gravity_pulls_related_posts_then_releases_them(self):
         a = self.atlas
         one, two, other = "a" * 16, "b" * 16, "c" * 16

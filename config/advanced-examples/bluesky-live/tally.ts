@@ -1,4 +1,4 @@
-import { createMessage, EmergentHandler } from "@govcraft/emergent";
+import { createMessage, EmergentHandler, type EmergentMessage } from "@govcraft/emergent";
 import type { Light } from "./events.ts";
 import type { snapshot } from "./preview.ts";
 
@@ -17,6 +17,15 @@ export class Tallies {
     const current = this.posts.get(id);
     if (current && current.totals.asOf >= totals.asOf) return;
     this.posts.set(id, { id, star, totals });
+  }
+
+  onActivity(message: EmergentMessage) {
+    const { stream, stream_id, index } = message.metadata ?? {};
+    if (stream !== "chunk" || typeof stream_id !== "string" || typeof index !== "number") return;
+    const { lights } = message.payloadAs<{ lights: Light[] }>();
+    const updates = this.advance(stream_id, index, message.timestampMs, lights);
+    // Fan-out by post can exhaust the connection's publish budget in a single chunk.
+    if (updates.length) return createMessage("sky.tally").causedBy(message.id).payload({ updates }).build();
   }
 
   advance(stream: string, index: number, at: number, lights: Light[]) {
@@ -64,11 +73,7 @@ if (import.meta.main) {
       tallies.reset(message.payloadAs<Estimate>());
       continue;
     }
-    const { stream, stream_id, index } = message.metadata ?? {};
-    if (stream !== "chunk" || typeof stream_id !== "string" || typeof index !== "number") continue;
-    const { lights } = message.payloadAs<{ lights: Light[] }>();
-    for (const update of tallies.advance(stream_id, index, message.timestampMs, lights)) {
-      await handler.publishAck(createMessage("sky.tally").causedBy(message.id).payload(update));
-    }
+    const batch = tallies.onActivity(message);
+    if (batch) await handler.publishAck(batch);
   }
 }

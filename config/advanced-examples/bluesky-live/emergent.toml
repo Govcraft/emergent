@@ -114,6 +114,7 @@ publishes = ["sky.checked"]
 
 [[handlers]]
 name = "live-totals"
+restart = "on-failure"
 path = "deno"
 args = [
   "run", "--config", "config/advanced-examples/bluesky-live/deno.json",

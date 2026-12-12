@@ -105,7 +105,8 @@ function rememberTotals(id, totals) {
 function collect({ type, payload, timestamp }) {
   if (type === "sky.map") return universe.layout(payload);
   if (type === "sky.totals" || type === "sky.tally") {
-    rememberTotals(payload.id, payload.totals);
+    // API snapshots and older entries from /recent contain a single estimate.
+    for (const { id, totals } of payload.updates ?? [payload]) rememberTotals(id, totals);
     return;
   }
   if (type === "sky.checked") {

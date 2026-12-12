@@ -248,6 +248,10 @@ class Atlas:
                 self.describe(hashlib.sha256(uri.encode()).hexdigest()[:16], text, at)
 
     def enrich(self, event, at):
+        for update in event.get("updates", (event,)):
+            self.enrich_star(update, at)
+
+    def enrich_star(self, event, at):
         key = event.get("star")
         if not key:
             return

@@ -1,5 +1,6 @@
 import type { Light } from "./events.ts";
-import { assertEquals } from "@std/assert";
+import { createMessage } from "@govcraft/emergent";
+import { assert, assertEquals } from "@std/assert";
 import { Tallies } from "./tally.ts";
 
 const snapshot = {
@@ -41,4 +42,24 @@ Deno.test("stale posts expire and pinned posts resume from fresh totals", () => 
   assertEquals(t.advance("s", 1, 92000, [["like", "a"]]), []);
   t.reset({ ...snapshot, totals: { ...snapshot.totals, asOf: 93000 } });
   assertEquals(t.advance("s", 2, 94000, [["like", "a"]])[0].totals.like, 11);
+});
+
+Deno.test("a busy chunk produces one acknowledged batch with every changed post", () => {
+  const t = new Tallies();
+  const lights: Light[] = Array.from({ length: 200 }, (_, i) => ["like", String(i)]);
+  const chunk = (index: number, lights: Light[]) =>
+    createMessage("sky.activity").metadata({ stream: "chunk", stream_id: "s", index }).payload({ lights })
+      .build();
+  const msg = chunk(1, lights);
+  for (const [, star] of lights) {
+    t.reset({ id: star, star, totals: { ...snapshot.totals, asOf: msg.timestampMs - 1 } });
+  }
+  const batch = t.onActivity(msg);
+  assert(batch);
+  assertEquals(batch.messageType, "sky.tally");
+  assertEquals(batch.causationId, msg.id);
+  const { updates } = batch.payloadAs<{ updates: (typeof snapshot)[] }>();
+  assertEquals(updates.map((u) => [u.star, u.totals.like]), lights.map(([, star]) => [star, 11]));
+  assertEquals(t.onActivity(msg), undefined);
+  assertEquals(t.onActivity(chunk(2, [["like", "untracked"]])), undefined);
 });
