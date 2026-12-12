@@ -427,12 +427,6 @@ dialog p {
   article:last-child {
     display: none;
   }
-  footer {
-    gap: 16px;
-  }
-  footer span:first-of-type {
-    display: none;
-  }
   .sectionTitle p {
     max-width: 400px;
   }
@@ -574,13 +568,7 @@ dialog p {
   .excerpt {
     font-size: 14px;
   }
-  footer {
-    font-size: 10px;
-  }
-  footer strong {
-    font-size: 13px;
-  }
-  footer span:nth-of-type(3) {
+  footer > span:nth-of-type(3) {
     display: none;
   }
 }
@@ -639,5 +627,57 @@ dialog p {
   .snapshot {
     padding: 10px;
     font-size: 11px;
+  }
+}
+
+.buildStory {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: #96daff;
+  font: 500 14px system-ui;
+}
+footer .buildStory {
+  white-space: nowrap;
+}
+.buildStory:hover, .buildStory:focus-visible {
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+@media (max-width: 1020px) {
+  footer {
+    gap: 14px;
+  }
+  footer > span:first-of-type {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  footer {
+    font-size: 10px;
+  }
+  footer strong {
+    font-size: 13px;
+  }
+}
+@media (max-width: 580px) {
+  footer {
+    height: 68px;
+    flex-wrap: wrap;
+    align-content: start;
+    gap: 0 14px;
+  }
+  footer strong {
+    order: -2;
+  }
+  footer .buildStory {
+    order: -1;
+    margin-left: auto;
+    font-size: 13px;
+  }
+  footer > span:nth-of-type(2) {
+    flex-basis: 50%;
   }
 }
