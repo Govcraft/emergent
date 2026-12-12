@@ -1,5 +1,6 @@
 import { createMessage, runSource } from "@govcraft/emergent";
 import { openStore } from "./store.ts";
+const origin = Deno.env.get("STARFIELD_ORIGIN") ?? "http://127.0.0.1:8860";
 const files = new Map([
   ["/galaxy.js", "galaxy.js"],
   ["/stars.css", "stars.css"],
@@ -19,7 +20,7 @@ await runSource(undefined, async (source, signal) => {
     // Resolve the URI locally and coalesce requests from concurrent viewers.
     if (path === "/focus" && req.method === "POST") {
       const ref = req.headers.get("X-Breakout");
-      if (req.headers.get("origin") !== "http://127.0.0.1:8860" || !ref || !/^msg_[a-z0-9]{26}$/.test(ref)) {
+      if (req.headers.get("origin") !== origin || !ref || !/^msg_[a-z0-9]{26}$/.test(ref)) {
         return new Response(null, { status: 403 });
       }
       const now = Date.now();

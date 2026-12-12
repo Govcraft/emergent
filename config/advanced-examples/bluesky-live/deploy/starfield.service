@@ -1,0 +1,35 @@
+[Unit]
+Description=Emergent Bluesky Starfield
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=starfield
+Group=starfield
+WorkingDirectory=/opt/starfield
+Environment=PATH=/opt/starfield/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/starfield
+Environment=XDG_RUNTIME_DIR=/run/starfield
+Environment=STARFIELD_ORIGIN=https://starfield.govcraft.ai
+Environment=RUST_LOG=warn,acton_reactive=off
+Environment=UV_OFFLINE=1
+Environment=HF_HUB_OFFLINE=1
+Environment=DENO_NO_UPDATE_CHECK=1
+RuntimeDirectory=starfield
+RuntimeDirectoryMode=0700
+StateDirectory=starfield
+StateDirectoryMode=0750
+UMask=0077
+ExecStart=/opt/starfield/bin/emergent --config config/advanced-examples/bluesky-live/emergent.toml --log-stdout
+Restart=always
+RestartSec=8
+TimeoutStopSec=30
+LimitNOFILE=8192
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

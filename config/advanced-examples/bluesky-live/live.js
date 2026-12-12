@@ -260,7 +260,8 @@ async function recent() {
     if (res.ok) (await res.json()).forEach(collect);
   } catch { /* New alerts arrive independently via SSE. */ }
 }
-const feed = new EventSource("http://127.0.0.1:8861/events");
+const published = location.protocol === "https:";
+const feed = new EventSource(published ? "/events" : "http://127.0.0.1:8861/events");
 feed.onopen = () => {
   connected = true;
   rates.length = 0;
@@ -334,6 +335,8 @@ el("privacy").onclick = () => {
   el("hide").ariaLabel = el("hide").title = hidden ? "Show post text" : "Hide post text";
   for (const s of [...slots, feature]) if (s.hit) label(s);
 };
+// Keep public excerpts hidden on the first paint of a hosted demo.
+if (published) el("privacy").click();
 el("hold").onclick = () => {
   hold = !hold;
   el("hold").textContent = hold ? "Resume" : "Hold posts";

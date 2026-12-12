@@ -182,3 +182,25 @@ deno test
 deno lint
 deno fmt --check
 ```
+
+## Serving the demo over HTTPS
+
+The [deployment files](deploy/) are for a dedicated Debian 13 container. The engine and its children run under
+the unprivileged `starfield` account. The HTTPS proxy sends traffic to nginx in the container. nginx forwards
+`/events` to the SSE sink without buffering and the other demo requests to the page source. Both processes
+stay on loopback. Leave the engine management API and the sink health endpoint private.
+
+- Set the host name in `deploy/nginx.conf` and the corresponding HTTPS origin in `deploy/starfield.service`.
+  The origin is checked for `POST /focus`. Browsers use a same-origin event stream over HTTPS and start with
+  excerpts hidden. This is a display preference. The stream still carries public excerpts and authors.
+- Preserve the example's repository path under `/opt/starfield`. Install Emergent, Deno and uv in
+  `/opt/starfield/bin`, with the six required primitives in `/opt/starfield/primitives/bin`. Link that
+  primitives directory at `/var/lib/starfield/.local/share/emergent/primitives`. Keep the installation
+  read-only to the service user. Cache the Deno dependencies and prepare the model as that user before
+  starting the service. The unit runs uv and the model offline.
+- Install the systemd units and enable both `starfield.service` and `starfield-history.timer`. The history job
+  is specific to the demo. Once a minute it trims SQLite events older than 15 minutes and truncates the
+  redundant JSONL event logs. Only use it with this isolated, disposable event store.
+- Serve the configured nginx vhost behind a TLS proxy that preserves the host header and streams SSE. The
+  default configuration limits simultaneous streams to 100. Check sustained delivery and the available
+  bandwidth before increasing that limit.
