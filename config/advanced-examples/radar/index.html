@@ -189,6 +189,13 @@
         font-variant-numeric: tabular-nums;
         letter-spacing: -0.045em;
       }
+      #timing {
+        margin: -6px 0 15px;
+        font-variant-numeric: tabular-nums;
+      }
+      #clock {
+        color: var(--green);
+      }
       #sweeps {
         display: flex;
         gap: 7px;
@@ -324,8 +331,8 @@
           <div id="date" class="label">NOAA / UNIDATA</div>
           <h1 id="title">Radar <span>in motion</span></h1>
           <p>
-            Each new ray replaces the previous sweep at the same bearing. Select a sweep number to inspect
-            that elevation alone.
+            The beam tracks the newest ray drawn. Each pass can scan a different elevation. Dim areas show the
+            previous pass until the beam reaches them.
           </p>
           <div class="buttons">
             <select id="site" aria-label="Radar station">
@@ -344,10 +351,11 @@
             <button id="replay">Replay Oregon</button><button id="gap">Skip one sector</button>
           </div>
           <div class="stats">
-            <span>CHUNKS<b id="chunks">0</b></span
-            ><span>RAYS<b id="rays">0</b></span
+            <span>CHUNKS IN<b id="chunks">0</b></span
+            ><span>RAYS DRAWN<b id="rays">0</b></span
             ><span>PEAK dBZ<b id="peak">·</b></span>
           </div>
+          <div class="row" id="timing"><small id="clock"></small><small id="buffer"></small></div>
           <div class="row">
             <small id="sweep-mode">SWEEP · AUTO</small>
             <button id="follow" hidden>Follow live</button>
@@ -398,15 +406,19 @@
         radius = 390,
         pi = Math.PI;
       const distances = new Uint16Array(side * side),
-        bearings = new Uint16Array(side * side);
+        pixels = Array.from({ length: 720 }, () => []),
+        image = g.createImageData(side, side),
+        dirty = new Set();
       for (let y = 0, i = 0; y < side; y++)
         for (let x = 0; x < side; x++, i++) {
           const dx = x - center,
             dy = y - center;
           distances[i] = Math.floor((Math.sqrt(dx * dx + dy * dy) * 160) / radius);
-          bearings[i] = Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720);
+          if (distances[i] < 160) pixels[Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720)].push(i);
         }
       const layers = new Map();
+      let beam = null,
+        fullRedraw = true;
       // Keep the prior sweep separate so old rays never count toward current coverage.
       let previousGrid = null,
         previousVolume = null,
@@ -416,7 +428,6 @@
         parts = 1,
         rays = 0,
         peak = 0,
-        chunks = 0,
         stream = "",
         index = -1,
         damage = "",
@@ -426,7 +437,7 @@
         following = false,
         stamp = "";
       function status(msg, warn = false) {
-        el("state").textContent = msg;
+        if (el("state").textContent !== msg) el("state").textContent = msg;
         el("state").classList.toggle("warn", warn);
       }
       function note(msg, warn = false) {
@@ -440,43 +451,20 @@
         status("Incomplete", true);
       }
       function controls() {
-        el("watch").textContent = request || following ? "Stop" : "Watch live";
-        el("watch").disabled = !connected && !request && !following;
-        for (const name of ["site", "replay", "gap"])
-          el(name).disabled = !connected || !!request || following;
+        const busy = !!request || following || pending.length > 0;
+        el("watch").textContent = busy ? "Stop" : "Watch live";
+        el("watch").disabled = !connected && !busy;
+        for (const name of ["site", "replay", "gap"]) el(name).disabled = !connected || busy;
       }
       el("follow").onclick = () => {
         pinnedSweep = null;
         draw();
       };
-      function draw() {
-        const selected = pinnedSweep ?? latestSweep;
-        const layer = layers.get(selected),
-          fallback = pinnedSweep === null && !damage ? previousGrid : null,
-          img = g.createImageData(side, side);
-        let showingPrevious = false;
-        for (let i = 0; i < distances.length; i++) {
-          if (distances[i] >= 160) continue;
-          const bearing = bearings[i],
-            row = layer?.grid[bearing];
-          let color;
-          if (row) {
-            // A new ray replaces the entire old row, including bins with no return.
-            color = palette[row[distances[i]]];
-          } else if (fallback?.[bearing]) {
-            color = dimPalette[fallback[bearing][distances[i]]];
-            showingPrevious = true;
-          } else {
-            color = ((i % side) + Math.floor(i / side)) % 15 < 2 ? [105, 78, 50] : [36, 32, 32];
-          }
-          const p = i * 4;
-          img.data[p] = color[0];
-          img.data[p + 1] = color[1];
-          img.data[p + 2] = color[2];
-          img.data[p + 3] = 255;
-        }
-        el("held").hidden = !showingPrevious;
-        g.putImageData(img, 0, 0);
+      // Cache the fixed dial and recalculate only bearings changed by the beam.
+      function makeDial() {
+        const dial = document.createElement("canvas");
+        dial.width = dial.height = side;
+        const g = dial.getContext("2d");
         g.save();
         g.translate(center, center);
         g.font = "16px monospace";
@@ -519,6 +507,67 @@
         g.fillStyle = "#ffffff";
         g.fill();
         g.restore();
+
+        return dial;
+      }
+      const dial = makeDial();
+      function drawBeam(angle) {
+        g.save();
+        g.translate(center, center);
+        g.rotate(((angle - 90) * pi) / 180);
+        const glow = g.createConicGradient(0, 0, 0);
+        glow.addColorStop(0, "#83f2d400");
+        glow.addColorStop(0.94, "#83f2d400");
+        glow.addColorStop(1, "#83f2d454");
+        g.fillStyle = glow;
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.arc(0, 0, radius, -0.12 * pi, 0);
+        g.fill();
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.lineTo(radius + 9, 0);
+        g.strokeStyle = "#b8ffeb";
+        g.lineWidth = 2;
+        g.shadowColor = "#57ffce";
+        g.shadowBlur = 6;
+        g.stroke();
+        g.restore();
+      }
+      function draw(full = true) {
+        const selected = pinnedSweep ?? latestSweep;
+        const layer = layers.get(selected),
+          fallback = pinnedSweep === null && !damage ? previousGrid : null;
+        let showingPrevious = false;
+        for (let b = 0; b < pixels.length; b++) {
+          const row = layer?.grid[b],
+            old = fallback?.[b];
+          if (!row && old) showingPrevious = true;
+          if (!full && !fullRedraw && !dirty.has(b)) continue;
+          // A new ray replaces the entire old row, including bins with no return.
+          for (const i of pixels[b]) {
+            const color = row
+              ? palette[row[distances[i]]]
+              : old
+                ? dimPalette[old[distances[i]]]
+                : ((i % side) + Math.floor(i / side)) % 15 < 2
+                  ? [105, 78, 50]
+                  : [36, 32, 32];
+            const p = i * 4;
+            image.data[p] = color[0];
+            image.data[p + 1] = color[1];
+            image.data[p + 2] = color[2];
+            image.data[p + 3] = 255;
+          }
+        }
+        dirty.clear();
+        fullRedraw = false;
+        el("held").hidden = !showingPrevious;
+        g.putImageData(image, 0, 0);
+        g.drawImage(dial, 0, 0);
+        if (pinnedSweep === null && beam !== null) drawBeam(beam);
+        el("rays").textContent = rays.toLocaleString("en");
+        el("peak").textContent = peak ? peak - 31 : "·";
         el("sweep-mode").textContent = pinnedSweep === null ? "SWEEP · AUTO" : "SWEEP · PINNED";
         el("follow").hidden = pinnedSweep === null;
         el("coverage").textContent = layer
@@ -531,6 +580,7 @@
       function append([azimuth, width, sweep, elevation, codes]) {
         if (!layers.has(sweep)) {
           if (latestSweep !== null) previousGrid = layers.get(latestSweep).grid;
+          fullRedraw = true;
           latestSweep = sweep;
           layers.set(sweep, { grid: new Array(720), count: 0, sum: 0 });
           const btn = document.createElement("button");
@@ -548,7 +598,12 @@
         rays++;
         peak = Math.max(peak, ...row);
         const first = Math.round(azimuth * 2 - width);
-        for (let i = 0; i < Math.round(width * 2); i++) layer.grid[(first + i + 720) % 720] = row;
+        beam = azimuth + width / 2;
+        for (let i = 0; i < Math.round(width * 2); i++) {
+          const bearing = (first + i + 720) % 720;
+          layer.grid[bearing] = row;
+          dirty.add(bearing);
+        }
       }
       function reset(id) {
         stream = id;
@@ -562,7 +617,7 @@
         parts = 1;
         rays = 0;
         peak = 0;
-        chunks = 0;
+        beam = null;
         index = -1;
         damage = "";
         finished = false;
@@ -575,6 +630,8 @@
         note("Waiting for radar data…");
         status("Receiving");
         // Wait for the station header before deciding whether the last volume applies.
+        el("clock").textContent = "";
+        el("buffer").textContent = "";
         if (!previousVolume) draw();
       }
       function part(number, missing) {
@@ -598,14 +655,13 @@
         if (f.index !== index + 1) markGap("Missing stream frames before index " + f.index + ".");
         index = f.index;
         if (f.kind === "chunk") {
-          chunks++;
           const d = f.data;
           if (d.site) {
             liveSite = d.recorded ? null : d.site;
             previousGrid = liveSite === previousVolume?.site ? previousVolume.grid : null;
             previousVolume = null;
             draw();
-            stamp = d.stamp;
+
             const title = el("title");
             title.textContent = d.site + " ";
             const suffix = document.createElement("span");
@@ -619,7 +675,7 @@
               note(
                 d.recorded
                   ? "Recorded first sweep · Oregon."
-                  : "Following the station volume. New parts may take several seconds.",
+                  : "Chunks arrive in bursts. Watch the ray time advance between deliveries. Select a sweep to inspect one pass.",
               );
           } else {
             for (let n = parts + 1; n < d.part; n++) {
@@ -628,8 +684,6 @@
             }
             part(d.part, false);
             parts = d.part;
-            for (const ray of d.rays) append(ray);
-            draw();
           }
         }
         if (f.kind === "end") {
@@ -641,10 +695,107 @@
             note("End frame received. All observed frame and part numbers were consecutive.");
           }
         }
-        el("chunks").textContent = chunks;
-        el("rays").textContent = rays.toLocaleString("en");
-        el("peak").textContent = peak ? peak - 31 : "·";
       }
+      // The HTTP request can finish before the browser has painted the last ray.
+      // Keep transport state separate so discovery can run across volume boundaries.
+      const pending = [];
+      let incoming = null,
+        queuedMs = 0,
+        lastTick = 0,
+        credit = 0,
+        animation = 0,
+        stopped = false;
+      function rayInterval(rows) {
+        // Recorded Oregon parts cover 900 ms of playback. Live timestamps wrap at midnight.
+        if (rows[0]?.[5] == null) return 900 / rows.length;
+        const span = (rows.at(-1)[5] - rows[0][5] + 86400000) % 86400000;
+        return rows.length > 1 ? Math.max(10, Math.min(120, span / (rows.length - 1))) : 45;
+      }
+      function receive(f) {
+        if (stopped) return;
+        if (incoming?.id !== f.stream) {
+          // Limit background tabs to a single volume while animation is suspended.
+          if (document.hidden) clearPlayback();
+          incoming = { id: f.stream, chunks: 0, done: false };
+        }
+        if (f.kind === "chunk") {
+          incoming.chunks++;
+          if (f.data.site) stamp = f.data.stamp;
+        }
+        if (f.kind === "end" || f.kind === "timeout") incoming.done = true;
+        if (stream === f.stream) el("chunks").textContent = incoming.chunks;
+        const rows = f.data?.rays ?? [];
+        const interval = rows.length ? rayInterval(rows) : 0;
+        pending.push({ f, rows, interval, offset: 0, source: incoming });
+        queuedMs += interval * rows.length;
+        if (!animation) {
+          lastTick = performance.now();
+          animation = requestAnimationFrame(play);
+        }
+      }
+      function clearPlayback() {
+        cancelAnimationFrame(animation);
+        pending.length = 0;
+        animation = queuedMs = credit = 0;
+        beam = null;
+        el("buffer").textContent = "";
+        draw(false);
+      }
+      function playbackSpeed(bufferMs) {
+        // Most parts cover 4–7 seconds. A band around two parts keeps the
+        // beam at acquisition speed through ordinary bursts.
+        if (bufferMs < 8000) return Math.max(0.5, bufferMs / 8000);
+        if (bufferMs > 16000) return Math.min(16, 1 + (bufferMs - 16000) / 6500);
+        return 1;
+      }
+      function play(now) {
+        const speed = liveSite ? playbackSpeed(queuedMs) : 1;
+        credit += Math.min(100, Math.max(0, now - lastTick)) * speed;
+        lastTick = now;
+        let lastRay;
+        while (pending.length) {
+          const item = pending[0];
+          if (item.offset === 0) {
+            frame(item.f);
+            el("chunks").textContent = item.source.chunks;
+          }
+          if (item.rows.length) {
+            while (item.offset < item.rows.length && (credit >= item.interval || item.offset === 0)) {
+              lastRay = item.rows[item.offset++];
+              append(lastRay);
+              credit -= item.interval;
+              queuedMs -= item.interval;
+            }
+            if (item.offset < item.rows.length) break;
+          }
+          pending.shift();
+        }
+        if (lastRay && rays) {
+          draw(false);
+          el("clock").textContent =
+            lastRay[5] == null
+              ? "Recorded sweep"
+              : "Ray " + new Date(lastRay[5]).toISOString().slice(11, 19) + " UTC";
+        }
+        if (pending.length) {
+          if (liveSite) el("buffer").textContent = (queuedMs / 1000).toFixed(1) + " s of scans queued";
+          if (!damage && connected)
+            status(
+              !liveSite
+                ? "Replay"
+                : speed > 1.6
+                  ? "Catching up · " + speed.toFixed(1) + "×"
+                  : "Live · " + speed.toFixed(1) + "×",
+            );
+          animation = requestAnimationFrame(play);
+        } else {
+          clearPlayback();
+          if (!damage && connected && (!finished || following))
+            status(finished ? "Waiting for next scan" : "Waiting for radar data");
+          controls();
+        }
+      }
+
       const events = new EventSource("http://127.0.0.1:8831/events");
       events.onopen = () => {
         connected = true;
@@ -657,37 +808,42 @@
         if (stream && !finished) markGap("Browser disconnected mid-scan.");
         controls();
       };
-      events.onmessage = (msg) => frame(JSON.parse(msg.data).payload);
+      events.onmessage = (msg) => receive(JSON.parse(msg.data).payload);
       let poll;
       async function scan(site, after = "") {
         const current = new AbortController();
         request = current;
         controls();
-        status(after ? "Checking for next scan…" : "Opening scan…");
+        stopped = false;
+        if (!after) status("Opening scan…");
         try {
           const response = await fetch("/scan/" + site + "?after=" + encodeURIComponent(after), {
             method: "POST",
             signal: current.signal,
           });
           if (!response.ok) throw Error(await response.text());
-          if (response.status === 204) status("Waiting for next scan");
-          else {
+          if (response.status !== 204) {
             // The HTTP response and terminal SSE event use separate connections.
             const id = await response.text();
             const deadline = performance.now() + 4000;
-            while (current === request && (stream !== id || !finished) && performance.now() < deadline) {
+            while (
+              current === request &&
+              (incoming?.id !== id || !incoming.done) &&
+              performance.now() < deadline
+            ) {
               await new Promise((resolve) => setTimeout(resolve, 50));
             }
             if (current !== request) return;
-            if (stream !== id || !finished) {
+            if (incoming?.id !== id || !incoming.done) {
               markGap("No end frame received. Check the stream.");
               following = false;
             }
           }
-          if (following) poll = setTimeout(() => scan(site, stamp), 15000);
+          if (following) poll = setTimeout(() => scan(site, stamp), 1500);
         } catch (err) {
           if (current !== request) return;
           following = false;
+          clearPlayback();
           status("Scan stopped", true);
           note(err.message, true);
         } finally {
@@ -698,13 +854,16 @@
         }
       }
       el("watch").onclick = () => {
-        if (request || following) {
+        if (request || following || pending.length) {
+          stopped = true;
+          clearPlayback();
           following = false;
           clearTimeout(poll);
           request?.abort();
           request = null;
           controls();
           status("Stopped");
+          note("Playback stopped. Choose a station or replay to start again.");
           return;
         }
         following = true;
