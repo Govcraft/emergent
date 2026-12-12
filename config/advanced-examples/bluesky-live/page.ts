@@ -5,6 +5,7 @@ const files = new Map([
   ["/galaxy.js", "galaxy.js"],
   ["/stars.css", "stars.css"],
   ["/", "index.html"],
+  ["/starfield.svg", "deploy/starfield.svg"],
   ["/style.css", "style.css"],
   ["/live.js", "live.js"],
   [
@@ -84,6 +85,8 @@ await runSource(undefined, async (source, signal) => {
     if (!file) return new Response(null, { status: 404 });
     const type = file.endsWith(".html")
       ? "text/html"
+      : file.endsWith(".svg")
+      ? "image/svg+xml"
       : file.endsWith(".css")
       ? "text/css"
       : "text/javascript";

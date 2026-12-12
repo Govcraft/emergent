@@ -186,9 +186,10 @@ deno fmt --check
 ## Serving the demo over HTTPS
 
 The [deployment files](deploy/) are for a dedicated Debian 13 container. The engine and its children run under
-the unprivileged `starfield` account. The HTTPS proxy sends traffic to nginx in the container. nginx forwards
-`/events` to the SSE sink without buffering and the other demo requests to the page source. Both processes
-stay on loopback. Leave the engine management API and the sink health endpoint private.
+the unprivileged `starfield` account. The HTTPS proxy sends traffic to nginx in the container. nginx serves
+the static page and assets, forwards `/events` to the SSE sink without buffering and sends only `/sky`,
+`/recent` and `/focus` to the page source. Both processes stay on loopback. Leave the engine management API
+and the sink health endpoint private.
 
 - Set the host name in `deploy/nginx.conf` and the corresponding HTTPS origin in `deploy/starfield.service`.
   The origin is checked for `POST /focus`. Browsers use a same-origin event stream over HTTPS and start with
@@ -204,3 +205,18 @@ stay on loopback. Leave the engine management API and the sink health endpoint p
 - Serve the configured nginx vhost behind a TLS proxy that preserves the host header and streams SSE. The
   default configuration limits simultaneous streams to 100. Check sustained delivery and the available
   bandwidth before increasing that limit.
+
+### Search, sharing and analytics
+
+[Starfield](https://starfield.govcraft.ai/) has one canonical URL. The topic map and flow are views of the
+same page. The HTML includes Open Graph, X card and WebApplication metadata. The 1200 × 630 JPEG in `deploy/`
+shows an actual breakout with the post and author omitted. When hosting a copy, replace the URLs in
+`index.html`, `deploy/robots.txt` and `deploy/sitemap.xml` with your own. Keep the four live endpoints out of
+search results.
+
+The public nginx configuration uses `http_sub_module` to insert the Pulse tracker only on the homepage. Local
+Deno runs load no tracker. Pulse respects Do Not Track, excludes queries and fragments, and counts pageviews
+and clicks on controls marked with `data-umami-event`. No post text, post identifiers or live feed events are
+attached. For another host, remove the `sub_filter` and tracker CSP entries or replace the domain, tracker URL
+and website ID with your own. Check the public HTML and image after deploying, then open the topic map and
+verify one `view-topic-map` event in Pulse.
