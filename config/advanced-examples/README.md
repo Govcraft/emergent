@@ -10,7 +10,7 @@ The sink reports gaps, idle timeouts and failed runs. See the
 
 ## Bluesky Live
 
-[Watch Bluesky posts light up a starfield](bluesky-live/), explore the topic map or follow the
+[Open Starfield](https://starfield.govcraft.ai/) or [run it locally](bluesky-live/). Explore the topic map or follow the
 flow of posts, replies, reposts and likes. Emergent groups posts with a local multilingual model,
 spots bursts and checks whether attention holds for another ten seconds.
 

@@ -6,6 +6,13 @@ A report generator can publish rows while it is still computing the next page.
 
 The publisher and subscriber helpers are available in all four SDKs from 0.16.0.
 
+[Watch Starfield](https://starfield.govcraft.ai/) to see streams in a browser.
+The [Bluesky example](../config/advanced-examples/bluesky-live/) uses
+`websocket-handler --chunk-ms 80` to group incoming frames. Separate handlers
+map posts by topic and detect bursts of attention. The `sse-sink` delivers
+map updates and individual alerts over the same browser connection.
+Both streaming primitives are available from marketplace v0.14.0.
+
 ## Choose a delivery pattern
 
 | What the receiver needs | What to use |

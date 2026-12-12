@@ -4,6 +4,10 @@ Emergent ships with two sets of examples: **zero-code pipelines** built entirely
 
 ---
 
+[Open Starfield](https://starfield.govcraft.ai/) to watch a live Bluesky feed with no setup.
+[Follow a burst through the pipeline](../config/advanced-examples/bluesky-live/#follow-one-burst-through-the-topology)
+to see how Emergent measures what happens in the next ten seconds.
+
 For a first SDK example, [watch a test run in progress](streaming.md).
 [Validate the topology](configuration.md#validation) before startup.
 [Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,
@@ -189,12 +193,16 @@ The sink reports missing lines separately from test failures. Follow the
 
 ### Bluesky Live
 
-[Run Bluesky Live](../config/advanced-examples/bluesky-live/) to see
-a star for each post. Likes brighten stars, replies orbit them and reposts
-send out rings. Switch to Flow to see aggregate activity. A separate
-detector finds posts gaining attention. The once, join and timer handlers
-suppress duplicate alerts, match public previews and trigger a follow-up
-against the recorded stream.
+[Watch Starfield](https://starfield.govcraft.ai/) or [run it locally](../config/advanced-examples/bluesky-live/).
+Each post gets a star. Replies orbit the star and reposts send out rings.
+Switch to **Topic map** to explore related posts or **Flow** to compare
+the volume of likes, replies, reposts and new posts.
+
+When five or more distinct accounts react in ten seconds and the count
+at least doubles from the previous ten seconds, the detector flags the post.
+The once, join and timer handlers suppress duplicate alerts, match public
+previews and trigger a follow-up against the recorded stream.
+[Read how the ten-second check works](https://www.rodriguez.today/articles/starfield-next-ten-seconds).
 
 ![Bluesky Starfield with post text hidden](images/bluesky-starfield.png)
 

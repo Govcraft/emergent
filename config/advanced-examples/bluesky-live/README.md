@@ -4,6 +4,9 @@ Watch a public social feed light up a sky of posts. When a post gets a sudden bu
 checks whether people keep reacting ten seconds later. Emergent computes one topic map and one set of
 follow-up results for all viewers.
 
+[Open Starfield](https://starfield.govcraft.ai/) ·
+[Read the story](https://www.rodriguez.today/articles/starfield-next-ten-seconds)
+
 ![A burst of attention in Bluesky Starfield with post text hidden](../../../docs/images/bluesky-starfield.png)
 
 ## Start the demo
@@ -14,30 +17,13 @@ uv installs the declared dependencies and the handler caches about 507 MiB of mo
 [Model2Vec's multilingual Potion model](https://huggingface.co/minishlab/potion-multilingual-128M). Use the
 same user and cache directory when starting the demo. Text analysis runs locally.
 
+WebSocket chunking and SSE stream forwarding require marketplace primitives
+[v0.14.0](https://github.com/Govcraft/emergent-primitives/releases/tag/v0.14.0) or later. The `--force` flag
+replaces existing copies of these six binaries.
+
 ```sh
+emergent marketplace install --force exec-handler once-handler timer-handler join-handler websocket-handler sse-sink
 uv run --script config/advanced-examples/bluesky-live/atlas.py --prepare
-emergent marketplace install exec-handler once-handler timer-handler join-handler
-```
-
-This example needs WebSocket chunking and SSE stream support. Marketplace 0.13.1 predates those features. If
-you don't already have the streaming binaries, the following commands install a tested source revision over
-the two local binaries.
-
-```sh
-(
-  set -e
-  src=$(mktemp -d)
-  dest="$HOME/.local/share/emergent/primitives/bin"
-  git clone https://github.com/Govcraft/emergent-primitives.git "$src"
-  git -C "$src" checkout --detach f5d783fc105675afe151ca3298023f989260a43b
-  for name in websocket-handler sse-sink; do
-    (
-      \cd "$src/primitives/$name"
-      deno compile --allow-env --allow-read --allow-write --allow-net --output "$src/$name" main.ts
-      install -m 755 "$src/$name" "$dest/$name"
-    )
-  done
-)
 ```
 
 Validate the configuration and run the engine.
