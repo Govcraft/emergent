@@ -1,5 +1,8 @@
 # Wait for results, detect silence and limit duplicates
 
+[Try the interactive parcel sorter](../../config/advanced-examples/parcel-sorter/)
+to test all three handlers from a browser.
+
 Use the three durable handlers in emergent-primitives 0.13.0 when a decision
 depends on earlier messages. Each instance owns its state and publishes
 ordinary Emergent events.

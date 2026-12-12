@@ -8,6 +8,11 @@ A Python handler streams cargo-nextest output to a TypeScript console sink.
 The sink reports gaps, idle timeouts and failed runs. See the
 [setup and run guide](../../docs/streaming.md#try-it-with-a-live-test-run).
 
+## Parcel sorter
+
+[Run three simulated conveyor belts](parcel-sorter/) against real marketplace
+handlers. Repeat a scan, rescue a delayed parcel or watch the join expire.
+
 ## WikiPulse
 
 Watch live Wikipedia revisions spiral inward from language codes. A Python
