@@ -22,7 +22,7 @@ publishes = ["ocean.opened"]
 name = "ocean"
 path = "~/.local/share/emergent/primitives/bin/sse-sink"
 args = ["--port", "8841", "--allow-origin", "http://127.0.0.1:8840", "--stream-timeout-ms", "20000"]
-subscribes = ["ocean.depth"]
+subscribes = ["ocean.depth", "ocean.replay"]
 
 # coinbase has its own connection, stream IDs, order books and recovery loop.
 [[handlers]]
@@ -111,3 +111,25 @@ args = [
 ]
 subscribes = ["kraken.connected"]
 publishes = ["kraken.send", "exec.error"]
+
+[[handlers]]
+name = "ocean-detector"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/liquidity-ocean/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/liquidity-ocean/detector.ts"
+]
+subscribes = ["ocean.depth"]
+publishes = ["ocean.wall"]
+
+[[handlers]]
+name = "ocean-replay"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/liquidity-ocean/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/liquidity-ocean/replay.ts"
+]
+subscribes = ["ocean.wall"]
+publishes = ["ocean.replay"]

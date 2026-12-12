@@ -1,10 +1,12 @@
 import { oceanSurface } from "./surface.js";
+import { replayPlayer } from "./player.js";
 const el = (id) => document.getElementById(id);
 const sea = oceanSurface(el("sea"), el("spray"));
 const venues = ["coinbase", "kraken"], names = { coinbase: "Coinbase", kraken: "Kraken" };
 const chosen = new Set(venues), books = new Map(), streams = new Map();
 const comma = new Intl.NumberFormat("en-US");
 const cash = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+const sol = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 3 });
 const compact = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -22,10 +24,12 @@ let asset = "BTC",
   tapeMotion;
 const stats = [];
 let fresh = false;
+const player = replayPlayer(() => asset, chosen, compact, cash, names);
 const feed = new EventSource("http://127.0.0.1:8841/events");
 feed.onopen = () => connected = true;
 feed.onerror = () => {
   connected = false;
+  player.disconnected();
   books.clear();
   streams.clear();
 };
@@ -35,7 +39,10 @@ function discard(id) {
   streams.delete(id);
 }
 feed.onmessage = ({ data }) => {
-  const { stream, payload } = JSON.parse(data);
+  const { type, stream, payload } = JSON.parse(data);
+  if (type === "ocean.replay" || (!type && stream && player.pending(stream.id))) {
+    return player.receive(stream, payload);
+  }
   if (!stream) return;
   if (stream.kind !== "chunk") {
     if (stream.kind !== "start") discard(stream.id);
@@ -103,7 +110,7 @@ function clear() {
   tapeMotion?.cancel();
   el("trades").replaceChildren();
   pointer = null;
-  el("tip").hidden = true;
+  el("probe").hidden = el("tip").hidden = true;
   el("price").textContent = el("bids").textContent = el("asks").textContent = "···";
   el("drift").textContent = "";
   el("share").style.width = "50%";
@@ -141,8 +148,8 @@ function update(now) {
   el("share").style.width = (100 * bids / Math.max(1, bids + asks)) + "%";
   el("price").textContent = cash.format(mid);
   const radius = all[0].bps * all[0].bids.length;
-  el("range").textContent = "±" + radius + " bp";
-  el("distance").textContent = "±" + cash.format(mid * radius / 10000) + " from midpoint";
+  el("range").textContent = "±" + cash.format(mid * radius / 10000);
+  el("distance").textContent = (all.length > 1 ? "Approx. price" : "Price") + " per " + asset;
   history.push({ now, mid });
   while (history[0].now < now - 12000) history.shift();
   const delta = mid - history[0].mid;
@@ -170,13 +177,22 @@ function draw(now) {
   }
   if (pointer) {
     const { x, y } = pointer, item = sea.inspect(x, y), tip = el("tip");
-    tip.hidden = !item;
+    const probe = el("probe");
+    probe.hidden = tip.hidden = !item;
     if (item) {
-      const { i, side, book, t } = item, bps = Object.values(book)[0].bps;
+      const { i, side, book, t, px, py, base } = item;
+      probe.style.transform = "translate(" + px + "px," + py + "px)";
+      probe.style.height = Math.max(0, base - py) + "px";
       const lines = [
-        (side ? "Ask" : "Bid") + " · " + (i * bps) + "–" + ((i + 1) * bps) + " bp",
-        ...Object.entries(book).map(([v, m]) => names[v] + "  " + cash.format(m[side ? "asks" : "bids"][i])),
-        (((paused || now) - t) / 1000).toFixed(1) + " s ago",
+        (side ? "Sell orders" : "Buy orders") + " · " + (((paused || now) - t) / 1000).toFixed(1) + " s ago",
+        ...Object.entries(book).map(([v, m]) => {
+          const mid = midpoint(m), width = mid * m.bps / 10000;
+          const low = mid + (side ? i : -i - 1) * width;
+          const fmt = asset === "SOL" ? sol : cash;
+          const dollars = m[side ? "asks" : "bids"][i];
+          return names[v] + "  " + cash.format(dollars) + "\n" + fmt.format(low) + " – " +
+            fmt.format(low + width);
+        }),
       ];
       tip.textContent = lines.join("\n");
       tip.style.left = Math.max(4, Math.min(x + 12, el("sea").clientWidth - tip.offsetWidth - 4)) + "px";
@@ -196,6 +212,7 @@ for (const btn of document.querySelectorAll("nav button")) {
     for (const b of btn.parentNode.children) select(b, b === btn);
     el("pair").textContent = asset + " / USD";
     clear();
+    player.select();
   };
 }
 for (const v of venues) {
@@ -207,8 +224,15 @@ for (const v of venues) {
     } else chosen.add(v);
     select(el(v), chosen.has(v));
     clear();
+    player.select();
   };
 }
+document.addEventListener("pointerdown", (e) => {
+  if (e.target !== el("spray")) {
+    pointer = null;
+    el("probe").hidden = el("tip").hidden = true;
+  }
+});
 function toggle() {
   paused = paused ? 0 : performance.now();
   el("pause").querySelector("path").setAttribute("d", paused ? "M7 5L18 12L7 19Z" : "M8 5v14M16 5v14");
@@ -225,7 +249,8 @@ el("guide").onclick = () => el("help").showModal();
 el("expand").onclick = () =>
   document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
 el("spray").onpointermove = el("spray").onpointerdown = (e) => pointer = { x: e.offsetX, y: e.offsetY };
-el("spray").onpointerleave = () => {
+el("spray").onpointerleave = (e) => {
+  if (e.pointerType === "touch") return;
   pointer = null;
-  el("tip").hidden = true;
+  el("probe").hidden = el("tip").hidden = true;
 };
