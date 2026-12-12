@@ -1,10 +1,10 @@
 # Bluesky Live
 
-Watch a public social feed turn into four moving streams. When a post gets a sudden burst of attention,
-Emergent checks whether people keep reacting ten seconds later. Each browser shares the same upstream
-connection and follow-up results.
+Watch a public social feed light up a sky of posts. When a post gets a sudden burst of attention, Emergent
+checks whether people keep reacting ten seconds later. Each browser shares the same upstream connection and
+follow-up results.
 
-![Bluesky Live with text hidden, showing four streams and three bursts](../../../docs/images/bluesky-live.png)
+![A burst of attention in Bluesky Starfield with post text hidden](../../../docs/images/bluesky-starfield.png)
 
 ## Start the demo
 
@@ -48,15 +48,36 @@ Open [Bluesky Live](http://127.0.0.1:8860/). Use the loopback IP to match the SS
 seconds for the first comparison. To check connectivity, visit [SSE health](http://127.0.0.1:8861/health).
 
 Stop the engine with Ctrl+C when done. The event store retains a day of public events, including raw post
-content and identifiers. A long run can use many gigabytes of disk. The page only requests recent highlights
-and activity counts. It never downloads media. Public excerpts may contain sensitive text. **Hide text**
-conceals handles and excerpts in the display only.
+content and identifiers. A long run can use many gigabytes of disk. The page receives recent highlights,
+activity counts and short post keys. It never downloads media. Public excerpts may contain sensitive text.
+**Hide text** conceals handles and excerpts in the display only.
 
 ## Try it
 
-- Click a lane to highlight posts, replies, reposts or likes. Click again to restore all four. Each moving
-  light represents one observed creation. The browser spreads each incoming batch over a short interval for
-  smooth motion and caps the display at 6,000 simultaneous lights. The five-second rates use the full counts.
+### Starfield
+
+Each star represents a post. Older posts enter when someone reacts to them. Likes brighten a star, direct
+replies orbit it and reposts send out rings. A reply also creates its own star. Positions come from post IDs.
+They have no geographic or social meaning. Stars fade after 23 quiet seconds. The display keeps at most 12,000
+stars, eight satellites and five simultaneous rings per post.
+
+The camera moves toward selected bursts, prioritizing recent posts with readable text. The flare marks the
+featured burst. Use **Next burst** to look around or turn off **Auto focus** to pin a post. Hover over a star
+for its observed activity, or select a highlighted burst to focus on it. The eye button hides public excerpts
+in both views.
+
+The counts beneath the focused star show individual reactions observed over the last 20 seconds. The card
+shows distinct accounts in three separate ten-second windows. Someone who likes and reposts contributes two
+reactions but only one account in that window.
+
+### Flow
+
+![Bluesky Live with text hidden, showing four streams and three bursts](../../../docs/images/bluesky-live.png)
+
+- Select **Flow** or [open it directly](http://127.0.0.1:8860/#flow). Click a lane to highlight posts,
+  replies, reposts or likes. Click again to restore all four. Each moving light represents one observed
+  creation. The browser spreads each incoming batch over a short interval for smooth motion and caps the
+  display at 6,000 simultaneous lights. The five-second rates use the full counts.
 - Under **Did the buzz last?**, find a post marked **Checking** and click **Hold posts**. The cards stay put
   as the next ten seconds of results arrive. The numbers count distinct accounts per interval. If a post goes
   from 2 to 8 to 3, the burst slowed even though the last count still beats the first.
@@ -71,9 +92,12 @@ conceals handles and excerpts in the display only.
    groups incoming frames in 80 ms batches. A disconnect, gap or idle timeout triggers a fresh connection.
    There is no backfill.
 2. Two handlers independently consume `jet.frame`. Traffic classifies new records into four exclusive
-   categories and streams `sky.activity` to the SSE sink. The second handler groups likes, reposts and direct
-   replies by their target post. It counts each account once per post per interval, even if it reacts in
-   several ways.
+   categories and streams `sky.activity` to the SSE sink. Each batch includes the action type and the first 64
+   bits of the SHA-256 hash of the target post URI. A new post uses its own URI. These keys let the browser
+   attach reactions and alerts to the same star without sending reactor identities. On load, the loopback
+   `/sky` endpoint reads the last 20 seconds of these batches to populate the field. The second handler groups
+   likes, reposts and direct replies by their target post. It counts each account once per post per interval,
+   even if it reacts in several ways.
 3. Every four seconds the detector compares two consecutive ten-second intervals using local chunk timestamps.
    A post qualifies with at least five accounts and at least twice its previous count. The two largest
    qualifying increases produce `sky.surge`. A new stream or gap resets the observation window. This is a

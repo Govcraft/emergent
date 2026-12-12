@@ -6,8 +6,9 @@
     <link rel="icon" href="data:,">
     <title>Bluesky Live · Emergent</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="stars.css">
   </head>
-  <body>
+  <body class="stars">
     <header>
       <div class="brand">
         <svg viewBox="0 0 36 32" aria-hidden="true">
@@ -19,6 +20,10 @@
         </svg>
         <h1>Bluesky Live</h1><b id="status" role="status">Connecting</b>
       </div>
+      <nav aria-label="Visualization">
+        <button id="showSky" aria-pressed="true">Starfield</button>
+        <button id="showFlow" aria-pressed="false">Flow</button>
+      </nav>
       <div class="controls">
         <button id="how" aria-label="See the live pipeline">
           <svg viewBox="0 0 24 24">
@@ -37,6 +42,40 @@
       </div>
     </header>
     <main>
+      <section id="universe" aria-label="Bluesky starfield">
+        <canvas
+          id="cosmos"
+          aria-label="Each star represents one post. Brightness increases with likes."
+        ></canvas>
+        <div class="skyRate"><strong id="perSecond">···</strong> actions/s <span id="active"></span></div>
+        <div id="tally" hidden>
+          <div>Reactions to this post · last 20s</div>
+          <span><strong id="like">0</strong> Likes</span><span><strong id="reply">0</strong>
+            Replies</span><span><strong id="repost">0</strong> Reposts</span>
+        </div>
+        <div id="pointer" hidden></div>
+        <div id="focusBox">
+          <div class="locator">
+            <i></i><span id="focusState">Watching for a breakout</span><time id="stamp"></time>
+          </div>
+          <div id="feature"></div>
+          <div class="focusTools">
+            <button id="auto" aria-pressed="true">Auto focus</button>
+            <button id="next">Next burst <span>→</span></button>
+            <button id="hide" aria-label="Hide post text" title="Hide post text" aria-pressed="false">
+              <svg viewBox="0 0 24 24">
+                <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="key">
+          <span><i class="postDot"></i>Post</span><span><i class="likeDot"></i>Likes brighten</span>
+          <span><i class="replyDot"></i>Replies orbit</span><span><i class="repostDot"></i>Reposts
+            ripple</span>
+        </div>
+      </section>
       <section id="space" aria-label="Live stream of public Bluesky activity">
         <canvas id="flow" aria-hidden="true"></canvas>
         <div class="source">
@@ -105,6 +144,16 @@
     <dialog id="info">
       <form method="dialog"><button aria-label="Close">✕</button></form>
       <h2>Inside Emergent</h2>
+      <p>
+        Each star is one post. Older posts appear when they get a reaction. Likes make them brighter, direct
+        replies add orbiting dots and reposts send out rings. Quiet stars fade. Positions are assigned by post
+        ID.
+      </p>
+      <p>
+        A burst lights up when Emergent pairs an alert with a preview. The camera follows selected bursts. The
+        three numbers count distinct accounts reacting in consecutive ten-second windows. Select a highlighted
+        star or use Next burst to explore.
+      </p>
       <p>
         One public Bluesky feed powers two independent paths. The streams keep flowing while Emergent checks
         whether each burst lasts.

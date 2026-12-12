@@ -1,3 +1,4 @@
+import { galaxy } from "./galaxy.js";
 import { flow } from "./flow.js";
 const el = (id) => document.getElementById(id);
 const lanes = [...document.querySelectorAll(".lanes button")];
@@ -6,14 +7,82 @@ let selected = -1, paused = false, hold = false, hidden = false;
 let actions = 0, chunks = 0, last = 0, connected = false, painted = 0, since = 0;
 const rates = [], stories = new Map(), outcomes = new Map();
 const fmt = new Intl.NumberFormat("en-US");
-const slots = Array.from({ length: 3 }, () => {
+function makeCard(container) {
   const card = el("tile").content.firstElementChild.cloneNode(true);
-  el("stories").append(card);
+  el(container).append(card);
   card.querySelector("a").textContent = "Watching for a burst";
   card.querySelector(".excerpt").textContent = "Looking for a post that doubled its audience in ten seconds.";
   for (const n of card.querySelectorAll("strong")) n.textContent = "·";
   return { card };
+}
+const slots = Array.from({ length: 3 }, () => makeCard("stories"));
+const feature = makeCard("feature");
+const title = document.createElement("p");
+title.className = "audience";
+title.textContent = "Distinct accounts per 10 seconds";
+feature.card.querySelector(".series").before(title);
+let stars = location.hash !== "#flow", automatic = true, changed = 0, firstLive = Infinity;
+const universe = galaxy(el("cosmos"), (hit) => {
+  changeAuto(false);
+  show(hit);
 });
+function show(hit) {
+  if (!hit || !hit.star) return;
+  changed = Date.now();
+  feature.hit = hit;
+  hit.viewed = true;
+  label(feature);
+  el("focusState").textContent = "Breakout";
+  el("stamp").textContent = new Date(hit.at).toISOString().slice(11, 19) + " UTC";
+  universe.select(hit, changed);
+  feature.card.animate([{ opacity: .1, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], {
+    duration: 520,
+  });
+}
+function choose(candidates, manual = false) {
+  const now = Date.now();
+  const recent = candidates.filter((c) => c.star && now - c.at < 60000);
+  const options = recent.filter((c) => c.id !== feature.hit?.id && !c.viewed);
+  const fresh = options.filter((c) => now - c.at < 16000);
+  const pool = manual ? options : (feature.hit ? fresh : options);
+  const readable = pool.find((c) => c.post?.text);
+  if (manual && !pool.length) {
+    const i = recent.findIndex((c) => c.id === feature.hit?.id);
+    show(recent[(i + 1) % recent.length]);
+  } else show(readable ?? pool[0]);
+}
+function changeAuto(on) {
+  automatic = on;
+  el("auto").setAttribute("aria-pressed", on);
+  el("auto").textContent = on ? "Auto focus" : "Pinned";
+}
+function sorted() {
+  return [...stories.values()].sort((a, b) => b.at - a.at);
+}
+function view(active) {
+  stars = active;
+  document.body.classList.toggle("stars", active);
+  el("showSky").setAttribute("aria-pressed", active);
+  el("showFlow").setAttribute("aria-pressed", !active);
+  if (!active) sky.clear();
+}
+view(stars);
+el("showSky").onclick = () => view(true);
+el("showFlow").onclick = () => view(false);
+el("next").onclick = () => {
+  if (!paused) choose(sorted(), true);
+};
+el("auto").onclick = () => changeAuto(!automatic);
+el("hide").onclick = () => el("privacy").click();
+async function restore() {
+  try {
+    const response = await fetch("/sky");
+    if (response.ok) {
+      for (const [at, lights] of await response.json()) if (at < firstLive) universe.add(lights, at);
+    }
+  } catch { /* New posts and reactions will populate the view. */ }
+}
+restore();
 function collect({ type, payload, timestamp }) {
   if (type === "sky.checked") {
     outcomes.set(payload.id, { ...payload, timestamp });
@@ -23,7 +92,11 @@ function collect({ type, payload, timestamp }) {
     const counts = parts.find((p) => p.part === "counts");
     if (!counts) return;
     const post = parts.find((p) => p.part === "preview")?.post;
-    if (!stories.has(counts.id)) stories.set(counts.id, { ...counts, post, timestamp });
+    if (!stories.has(counts.id)) {
+      const hit = { ...counts, post, timestamp };
+      stories.set(counts.id, hit);
+      universe.alert(hit);
+    }
   }
 }
 function label(slot) {
@@ -45,7 +118,43 @@ function label(slot) {
 }
 function updateCards() {
   const now = Date.now();
-  const candidates = [...stories.values()].sort((a, b) => b.at - a.at);
+  const candidates = sorted();
+  if (stars && !paused) {
+    if (
+      !feature.hit || (automatic && now - changed > 14000 && !feature.card.matches(":hover, :focus-within"))
+    ) choose(candidates);
+    if (feature.hit && automatic && now - changed > 28000 && !feature.card.matches(":hover, :focus-within")) {
+      universe.select(null, now);
+      feature.hit = undefined;
+      el("focusState").textContent = "Watching for a breakout";
+      el("stamp").textContent = "";
+      const link = feature.card.querySelector("a");
+      link.removeAttribute("href");
+      link.textContent = "Across Bluesky";
+      feature.card.querySelector(".badge").textContent = "";
+      feature.card.querySelector(".excerpt").textContent = "Watching for a sudden rise in reactions.";
+      feature.card.querySelectorAll("strong").forEach((n) => n.textContent = "·");
+      feature.card.querySelectorAll("i").forEach((n) => n.style.width = "0");
+    }
+    el("tally").hidden = !feature.hit;
+    if (feature.hit) {
+      for (const [kind, n] of Object.entries(universe.reactions(feature.hit.star, now))) {
+        const node = el(kind);
+        if (Number(node.textContent) < n) {
+          node.animate([{ textShadow: "0 0 18px currentColor", color: "white" }, { textShadow: "none" }], {
+            duration: 550,
+          });
+        }
+        if (node.textContent !== String(n)) {
+          node.textContent = n;
+          const singular = { like: "Like", reply: "Reply", repost: "Repost" };
+          const plural = { like: "Likes", reply: "Replies", repost: "Reposts" };
+          node.nextSibling.textContent = " " + (n === 1 ? singular : plural)[kind];
+        }
+      }
+    }
+    el("next").disabled = !candidates.some((c) => c.star && c.id !== feature.hit?.id && now - c.at < 60000);
+  }
   if (el("info").open) {
     const recent = candidates.filter((c) => now - c.timestamp < 60000);
     const results = [...outcomes.values()].filter((o) => now - o.timestamp < 60000);
@@ -71,7 +180,7 @@ function updateCards() {
       duration: 340,
     });
   }
-  for (const { card, hit } of slots) {
+  for (const { card, hit } of [...slots, feature]) {
     if (!hit) continue;
     const result = outcomes.get(hit.id);
     const wait = Math.ceil((hit.at + 10750 - now) / 1000);
@@ -120,14 +229,16 @@ feed.onmessage = ({ data }) => {
     return;
   }
   if (evt.stream.kind !== "chunk") return;
-  const { post, reply, repost, like } = evt.payload;
+  const { post, reply, repost, like, lights } = evt.payload;
+  firstLive = Math.min(firstLive, evt.timestamp);
+  if (lights) universe.add(lights, evt.timestamp);
   const counts = [post, reply, repost, like];
   last = performance.now();
   actions += post + reply + repost + like;
   chunks++;
   rates.push({ counts, at: last });
   while (rates.length && last - rates[0].at > 5000) rates.shift();
-  if (!paused && !document.hidden) sky.add(counts, last);
+  if (!paused && !stars && !document.hidden) sky.add(counts, last);
 };
 function stats(now) {
   const live = connected && last > 0 && now - last < 3000;
@@ -145,10 +256,14 @@ function stats(now) {
   el("actions").textContent = fmt.format(actions);
   el("chunks").textContent = fmt.format(chunks);
   el("utc").textContent = new Date().toISOString().slice(11, 19) + " UTC";
+  el("perSecond").textContent = el("total").textContent;
   updateCards();
 }
 function frame(now) {
-  if (!paused) sky.draw(now);
+  if (!paused) {
+    if (stars) universe.draw(Date.now());
+    else sky.draw(now);
+  }
   if (now - painted > 250) {
     stats(now);
     painted = now;
@@ -166,7 +281,9 @@ el("privacy").onclick = () => {
   hidden = !hidden;
   el("privacy").textContent = hidden ? "Show text" : "Hide text";
   el("privacy").setAttribute("aria-pressed", hidden);
-  for (const s of slots) if (s.hit) label(s);
+  el("hide").setAttribute("aria-pressed", hidden);
+  el("hide").ariaLabel = el("hide").title = hidden ? "Show post text" : "Hide post text";
+  for (const s of [...slots, feature]) if (s.hit) label(s);
 };
 el("hold").onclick = () => {
   hold = !hold;
@@ -176,6 +293,7 @@ el("hold").onclick = () => {
 el("pause").onclick = () => {
   paused = !paused;
   if (!paused) sky.clear();
+  el("next").disabled = paused;
   el("pause").querySelector("path").setAttribute("d", paused ? "M7 5L18 12L7 19Z" : "M8 5v14M16 5v14");
   el("pause").ariaLabel = el("pause").title = paused ? "Resume live" : "Pause display";
   stats(performance.now());

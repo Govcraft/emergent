@@ -1,10 +1,17 @@
+import { createHash } from "node:crypto";
 type Ref = { uri?: string };
 export type Frame = {
   did?: string;
-  commit?: { operation: string; collection: string; record?: { reply?: { parent?: Ref }; subject?: Ref } };
+  commit?: {
+    rkey?: string;
+    operation: string;
+    collection: string;
+    record?: { reply?: { parent?: Ref }; subject?: Ref };
+  };
 };
 export type Batch = { frames: Frame[] };
 export type Surge = {
+  star?: string;
   part: "counts";
   id: string;
   uri: string;
@@ -32,11 +39,25 @@ export function action({ did, commit }: Frame) {
   }
 }
 
-export function counts({ frames }: Batch) {
+// Send only a stable short post key, never the reactor or raw record.
+export function postKey(uri: string) {
+  return createHash("sha256").update(uri).digest("hex").slice(0, 16);
+}
+export type Light = [kind: "post" | "like" | "reply" | "repost", key: string];
+export function counts({ frames }: Batch, lights?: Light[]) {
   const totals = { post: 0, reply: 0, repost: 0, like: 0 };
   for (const frame of frames) {
     const item = action(frame);
-    if (item) totals[item.type as keyof typeof totals]++;
+    if (!item) continue;
+    const kind = item.type as keyof typeof totals;
+    totals[kind]++;
+    if (!lights) continue;
+    // A reply is both its own post and a satellite of its direct parent.
+    if ((kind === "post" || kind === "reply") && frame.commit?.rkey) {
+      const uri = "at://" + frame.did + "/app.bsky.feed.post/" + frame.commit.rkey;
+      if (postPattern.test(uri)) lights.push(["post", postKey(uri)]);
+    }
+    if (item.uri && postPattern.test(item.uri)) lights.push([kind, postKey(item.uri)]);
   }
   return totals;
 }
