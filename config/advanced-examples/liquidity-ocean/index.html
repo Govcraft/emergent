@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Liquidity Ocean · Emergent</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="ocean.css">
+  </head>
+  <body>
+    <header>
+      <h1>
+        <svg viewBox="0 0 46 35" class="logo" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round">
+            <path d="M3 18Q11 18 17 8T30 9T43 11" />
+            <path d="M3 25Q11 25 17 15T30 16T43 18" />
+            <path d="M3 32Q11 32 17 22T30 23T43 25" />
+          </g>
+        </svg>Liquidity Ocean
+      </h1>
+      <nav aria-label="USD market">
+        <button aria-pressed="true">BTC</button>
+        <button>ETH</button>
+        <button>SOL</button>
+      </nav>
+      <div class="actions">
+        <button id="guide">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 16v-5m0-4v1" />
+          </svg><span>How to read</span>
+        </button>
+        <button id="pause" title="Pause display" aria-label="Pause display">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3" /></svg>
+        </button>
+        <button id="expand" title="Full screen" aria-label="Full screen">
+          <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <div class="sky"></div>
+      <canvas
+        id="sea"
+        aria-label="Live 3D order book history. Bids on the left and asks on the right."
+      ></canvas>
+      <canvas id="spray" aria-hidden="true"></canvas>
+      <section class="readout">
+        <div class="quote">
+          <div class="line">
+            <strong id="pair">BTC / USD</strong><small id="state" role="status">Connecting</small>
+          </div>
+          <div class="price" id="price">···</div>
+          <div class="label">Average midpoint <span id="drift"></span></div>
+        </div>
+        <div class="balance">
+          <div class="line">
+            <b class="bid">Bid depth</b><span id="range">±12 bp</span><b class="ask">Ask depth</b>
+          </div>
+          <div class="meter"><i id="share"></i></div>
+          <div class="line totals"><span id="bids">···</span><span id="asks">···</span></div>
+        </div>
+        <div class="venues" aria-label="Included exchanges">
+          <button id="coinbase" aria-pressed="true" title="Toggle Coinbase">
+            <i></i>Coinbase <span>Waiting</span>
+          </button>
+          <button id="kraken" aria-pressed="true" title="Toggle Kraken">
+            <i></i>Kraken <span>Waiting</span>
+          </button>
+        </div>
+      </section>
+      <div id="waiting">Connecting to the order books…</div>
+      <div class="axis">
+        <span class="bid">← Bids</span><span id="distance"></span><span class="ask">Asks →</span>
+      </div>
+      <div id="tip" hidden></div>
+    </main>
+    <section class="tape" aria-label="Recent executions">
+      <div class="tag"><svg viewBox="0 0 24 24"><path d="M1 12h5l3-9 5 18 3-9h6" /></svg>Trades</div>
+      <div class="window"><div id="trades"></div></div>
+    </section>
+    <footer>
+      <div><strong>Emergent</strong><span class="dot">/</span> <span>WebSocket → SSE</span></div>
+      <div class="stats">
+        <span><b id="rate">0</b> book updates/s</span><span><b id="batch">0</b> chunks/s</span><span><b
+            id="count"
+          >0</b> frames</span>
+      </div>
+      <time id="time"></time>
+    </footer>
+    <dialog id="help">
+      <form method="dialog"><button aria-label="Close guide">✕</button></form>
+      <h2>Reading the ocean</h2>
+      <p>
+        <b class="bid">Bids</b> are offers to buy. <b class="ask">Asks</b> are offers to sell. Each ridge is a
+        slice of the order book. The nearest edge shows the latest data. Older slices recede for twelve
+        seconds.
+      </p>
+      <p>
+        Height shows resting order value in USD on a smoothed, logarithmic scale. Green and gold emphasize
+        Coinbase depth. Blue and pink emphasize Kraken. Distance from the center measures how far orders sit
+        from each venue’s midpoint. One basis point (bp) is 0.01%. Hover or tap a ridge to inspect a band.
+      </p>
+      <p>
+        Rings mark reported trades. Color shows the aggressive side and larger trades make larger rings. The
+        tape samples the latest executions. Click a venue to isolate the other one.
+      </p>
+      <p>
+        The displayed price averages the selected venues’ best bid and ask midpoints. The change is measured
+        over the visible history. Footer rates cover all pairs and both incoming feeds.
+      </p>
+      <p class="muted">Public, unauthenticated feeds can lag or miss updates. For visualization only.</p>
+    </dialog>
+    <script type="module" src="ocean.js"></script>
+  </body>
+</html>

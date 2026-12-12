@@ -187,6 +187,18 @@ The sink reports missing lines separately from test failures. Follow the
 
 ---
 
+### Liquidity Ocean
+
+[Run Liquidity Ocean](../config/advanced-examples/liquidity-ocean/) to
+watch live bids and asks form two ridges over twelve seconds. WebSocket
+handlers batch Coinbase and Kraken frames into ordered chunks. TypeScript
+handlers track each order book and stream price bands to the SSE sink.
+Pause the surface and hover over a band to compare the two exchanges.
+
+![Liquidity Ocean showing BTC bids and asks on two exchanges](images/liquidity-ocean.png)
+
+---
+
 ### Weather radar
 
 [Run the radar dashboard](../config/advanced-examples/radar/) to watch

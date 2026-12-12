@@ -1,0 +1,493 @@
+:root {
+  color-scheme: dark;
+  --paper: #f1f6fb;
+  --muted: #92a6b9;
+  --bid: #42f2d2;
+  --ask: #ff8768;
+  --bg: #060d17;
+  --border: #ffffff1a;
+  --mono: "IBM Plex Mono",ui-monospace,monospace;
+  --pad: clamp(18px, 3.5vw, 75px);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  background: var(--bg);
+  color: var(--paper);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 550px;
+  font: 15px "IBM Plex Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+h1, header, nav, .line, .actions, button, footer, footer div, .tape, .tag, #trades, .fill, .axis {
+  display: flex;
+  align-items: center;
+}
+button {
+  cursor: pointer;
+  background: none;
+  color: inherit;
+  border: 1px solid transparent;
+  padding: 8px;
+  justify-content: center;
+  border-radius: 7px;
+  font: inherit;
+  gap: 7px;
+}
+button:hover {
+  background: #ffffff0d;
+  color: white;
+}
+button:focus-visible {
+  outline: 2px solid var(--bid);
+}
+header {
+  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+  padding: 0 var(--pad);
+  height: 78px;
+  flex-shrink: 0;
+}
+h1 {
+  font-size: clamp(20px, 1.7vw, 32px);
+  gap: 13px;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+}
+.logo {
+  width: 36px;
+  color: var(--bid);
+}
+nav {
+  background: #101a27;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+nav button {
+  padding: 7px 22px;
+  font: 600 14px var(--mono);
+  color: var(--muted);
+}
+nav button[aria-pressed="true"] {
+  background: #25364a;
+  color: white;
+  box-shadow: 0 2px 6px #0004;
+  border-color: #ffffff10;
+}
+.actions {
+  gap: 7px;
+  color: #c6d4e1;
+  font-size: 14px;
+}
+.actions svg, .tag svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#guide {
+  margin-right: 8px;
+}
+main {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(ellipse 60% 56% at 50% 50%, #132439, #08121f 64%, var(--bg));
+}
+.sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 45% 38% at 10% 65%, #0a918029, transparent),
+    radial-gradient(ellipse 45% 38% at 90% 65%, #e9533024, transparent);
+}
+canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.readout {
+  position: absolute;
+  inset: clamp(22px, 4.4vh, 60px) var(--pad) auto;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.quote .line {
+  gap: 14px;
+}
+strong {
+  font-weight: 600;
+}
+#pair {
+  font: 500 16px var(--mono);
+  letter-spacing: 0.04em;
+}
+small {
+  font: 500 11px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #ffd195;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+small::before, .venues i {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+}
+small.live {
+  color: var(--bid);
+}
+.price {
+  font-size: clamp(34px, 3.85vw, 80px);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.054em;
+  margin: 6px 0;
+}
+.label, #drift {
+  font-size: 13px;
+  color: var(--muted);
+}
+#drift {
+  margin-left: 10px;
+  font-family: var(--mono);
+}
+.balance {
+  width: clamp(240px, 27vw, 520px);
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 6px;
+}
+.balance .line, .axis {
+  justify-content: space-between;
+}
+.balance b, .tag, .axis {
+  font: 500 12px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+#range, #distance {
+  font: 12px var(--mono);
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.bid {
+  color: var(--bid) !important;
+}
+.ask {
+  color: var(--ask) !important;
+}
+.meter {
+  height: 4px;
+  background: var(--ask);
+  margin: 13px 0 8px;
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.meter i {
+  width: 50%;
+  background: var(--bid);
+  border-right: 4px solid var(--bg);
+  transition: width 0.3s;
+}
+.totals {
+  font: 500 20px var(--mono);
+  letter-spacing: -0.045em;
+}
+.venues {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  pointer-events: auto;
+}
+.venues button {
+  padding: 6px;
+  font-size: 14px;
+  display: grid;
+  grid-template-columns: 10px 82px minmax(90px, auto);
+  text-align: left;
+}
+.venues i {
+  color: #566376;
+}
+.venues .active i {
+  color: var(--bid);
+}
+.venues span {
+  text-align: right;
+  font: 14px var(--mono);
+  color: #c9d6e1;
+}
+.venues button[aria-pressed="false"] {
+  opacity: 0.47;
+  text-decoration: line-through;
+}
+.axis {
+  position: absolute;
+  inset: auto var(--pad) 4%;
+  pointer-events: none;
+}
+#waiting {
+  position: absolute;
+  inset: 51% 0 auto;
+  text-align: center;
+  color: var(--muted);
+}
+#tip {
+  position: absolute;
+  background: #08131ff5;
+  border: 1px solid #fff3;
+  border-radius: 8px;
+  padding: 11px 14px;
+  font: 13px/1.8 var(--mono);
+  white-space: pre;
+  pointer-events: none;
+  box-shadow: 0 10px 30px #0006;
+}
+.tape {
+  height: 64px;
+  border-block: 1px solid var(--border);
+  overflow: hidden;
+  background: #09111c;
+}
+.tag {
+  gap: 10px;
+  flex: none;
+  border-right: 1px solid var(--border);
+  height: 100%;
+  padding: 0 24px 0 var(--pad);
+  color: #d9e5f1;
+}
+.tag svg {
+  color: var(--muted);
+}
+#trades {
+  width: max-content;
+  will-change: transform;
+}
+.window {
+  flex: 1;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, #000 94%, transparent);
+}
+.fill {
+  font: 14px var(--mono);
+  padding: 0 22px;
+  gap: 10px;
+  white-space: nowrap;
+  border-right: 1px solid var(--border);
+}
+.fill em {
+  font: 12px "IBM Plex Sans", system-ui;
+  color: var(--muted);
+}
+footer {
+  padding: 0 var(--pad);
+  height: 53px;
+  color: var(--muted);
+  font: 12px var(--mono);
+  justify-content: space-between;
+}
+footer div {
+  gap: 12px;
+}
+footer strong {
+  font: 600 16px "IBM Plex Sans", system-ui;
+  color: #c6d6e6;
+  letter-spacing: -0.03em;
+}
+.stats {
+  gap: 26px;
+}
+.stats b {
+  color: var(--paper);
+  font-weight: 500;
+}
+.dot {
+  opacity: 0.55;
+}
+dialog {
+  background: #0f1d2d;
+  border: 1px solid #ffffff29;
+  color: var(--paper);
+  max-width: min(510px, 95%);
+  border-radius: 16px;
+  padding: 26px 32px;
+  line-height: 1.6;
+}
+dialog::backdrop {
+  background: #050a14be;
+  backdrop-filter: blur(6px);
+}
+dialog button {
+  float: right;
+}
+h2 {
+  margin: 5px 0 14px;
+}
+p {
+  color: #c7d7e7;
+}
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (max-width: 970px) {
+  #guide span, footer div:first-child span {
+    display: none;
+  }
+  #guide {
+    margin: 0;
+  }
+  .venues button {
+    grid-template-columns: 8px 64px auto;
+    font-size: 12px;
+  }
+  .venues span {
+    font-size: 12px;
+  }
+  .balance {
+    width: 215px;
+  }
+  .stats {
+    gap: 13px;
+  }
+}
+@media (max-width: 740px) {
+  header {
+    height: 104px;
+    align-items: flex-start;
+    padding-top: 8px;
+  }
+  nav {
+    top: 57px;
+    width: calc(100% - 2 * var(--pad));
+    padding: 2px;
+  }
+  nav button {
+    flex: 1;
+    padding: 6px;
+  }
+  h1 {
+    font-size: 18px;
+    gap: 7px;
+    margin: 6px 0;
+  }
+  .logo {
+    width: 26px;
+  }
+  .actions {
+    gap: 1px;
+  }
+  .price {
+    font-size: 29px;
+  }
+  #pair {
+    font-size: 13px;
+  }
+  small {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  .quote .line {
+    gap: 8px;
+  }
+  .readout {
+    top: 16px;
+    flex-wrap: wrap;
+  }
+  #drift {
+    display: none;
+  }
+  .label {
+    font-size: 11px;
+  }
+  .venues {
+    gap: 3px;
+    position: absolute;
+    right: 0;
+    top: 0;
+  }
+  .venues button {
+    padding: 3px;
+    grid-template-columns: 6px auto;
+    gap: 2px 6px;
+    font-size: 11px;
+  }
+  .venues span {
+    grid-column: 2;
+    font-size: 11px;
+  }
+  .venues i {
+    width: 5px;
+    height: 5px;
+  }
+  .balance {
+    width: 100%;
+    position: relative;
+    top: 15px;
+    flex-basis: 100%;
+  }
+  .balance b, #range, #distance, .axis, .tag {
+    font-size: 10px;
+  }
+  .meter {
+    margin: 6px 0;
+  }
+  .totals {
+    font-size: 14px;
+  }
+  footer {
+    height: 55px;
+    font-size: 10px;
+  }
+  .stats {
+    display: grid;
+    gap: 2px;
+  }
+  .stats span:last-child {
+    display: none;
+  }
+  footer strong {
+    font-size: 13px;
+  }
+  .tape {
+    height: 48px;
+  }
+  .tag {
+    padding-right: 12px;
+  }
+  .fill {
+    padding: 0 13px;
+    font-size: 12px;
+  }
+  .tag svg {
+    display: none;
+  }
+  body {
+    min-height: 690px;
+  }
+}
