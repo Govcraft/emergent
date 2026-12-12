@@ -8,6 +8,12 @@ A Python handler streams cargo-nextest output to a TypeScript console sink.
 The sink reports gaps, idle timeouts and failed runs. See the
 [setup and run guide](../../docs/streaming.md#try-it-with-a-live-test-run).
 
+## Bluesky Live
+
+[Watch Bluesky activity](bluesky-live/) split into posts, replies,
+reposts and likes. A second subscriber spots bursts and checks whether
+attention holds for another ten seconds.
+
 ## Liquidity Ocean
 
 [Watch live order books](liquidity-ocean/) from Coinbase and Kraken. Two

@@ -187,6 +187,18 @@ The sink reports missing lines separately from test failures. Follow the
 
 ---
 
+### Bluesky Live
+
+[Run Bluesky Live](../config/advanced-examples/bluesky-live/) to see
+four lanes of public activity from a shared WebSocket stream. A separate
+detector finds posts gaining attention. The once, join and timer handlers
+suppress duplicate alerts, match public previews and trigger a follow-up
+against the recorded stream.
+
+![Bluesky Live with post text hidden](images/bluesky-live.png)
+
+---
+
 ### Liquidity Ocean
 
 [Run Liquidity Ocean](../config/advanced-examples/liquidity-ocean/) to
