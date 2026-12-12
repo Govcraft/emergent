@@ -8,6 +8,12 @@ A Python handler streams cargo-nextest output to a TypeScript console sink.
 The sink reports gaps, idle timeouts and failed runs. See the
 [setup and run guide](../../docs/streaming.md#try-it-with-a-live-test-run).
 
+## Liquidity Ocean
+
+[Watch live order books](liquidity-ocean/) from Coinbase and Kraken. Two
+WebSocket handlers stream ordered chunks into a pair of depth handlers.
+The SSE sink delivers the changing ridges and trade activity to your browser.
+
 ## Weather radar
 
 [Stream a live NEXRAD volume](radar/) or replay a recorded Oregon sweep.

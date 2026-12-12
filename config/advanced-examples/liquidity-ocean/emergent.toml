@@ -1,0 +1,113 @@
+# Run from the repository root. Open http://127.0.0.1:8840/
+[engine]
+name = "liquidity-ocean"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+retention_days = 1
+
+[[sources]]
+name = "shore"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/liquidity-ocean/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/liquidity-ocean/shore.ts"
+]
+publishes = ["ocean.opened"]
+
+[[sinks]]
+name = "ocean"
+path = "~/.local/share/emergent/primitives/bin/sse-sink"
+args = ["--port", "8841", "--allow-origin", "http://127.0.0.1:8840", "--stream-timeout-ms", "20000"]
+subscribes = ["ocean.depth"]
+
+# coinbase has its own connection, stream IDs, order books and recovery loop.
+[[handlers]]
+name = "coinbase-feed"
+path = "~/.local/share/emergent/primitives/bin/websocket-handler"
+args = ["--prefix", "coinbase", "--chunk-ms", "50"]
+subscribes = ["coinbase.connect", "coinbase.send", "coinbase.disconnect"]
+publishes = ["coinbase.connected", "coinbase.frame", "coinbase.closed", "coinbase.disconnected", "coinbase.error"]
+
+[[handlers]]
+name = "coinbase-depth"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/liquidity-ocean/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/liquidity-ocean/depth.ts", "coinbase"
+]
+subscribes = ["coinbase.frame"]
+publishes = ["ocean.depth", "coinbase.desynced"]
+
+[[handlers]]
+name = "coinbase-connect"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "ocean.opened", "-s", "coinbase.disconnected", "-s", "coinbase.desynced",
+  "--publish-as", "coinbase.connect", "--", "sh", "-c", "sleep 2 && echo '{\"url\":\"wss://ws-feed.exchange.coinbase.com\"}'"
+]
+subscribes = ["ocean.opened", "coinbase.disconnected", "coinbase.desynced"]
+publishes = ["coinbase.connect", "exec.error"]
+
+[[handlers]]
+name = "coinbase-subscribe"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "coinbase.connected", "--publish-as", "coinbase.send",
+  "--", "echo", '{"type":"subscribe","product_ids":["BTC-USD","ETH-USD","SOL-USD"],"channels":["level2_batch","matches","heartbeat"]}'
+]
+subscribes = ["coinbase.connected"]
+publishes = ["coinbase.send", "exec.error"]
+
+# kraken has its own connection, stream IDs, order books and recovery loop.
+[[handlers]]
+name = "kraken-feed"
+path = "~/.local/share/emergent/primitives/bin/websocket-handler"
+args = ["--prefix", "kraken", "--chunk-ms", "50"]
+subscribes = ["kraken.connect", "kraken.send", "kraken.disconnect"]
+publishes = ["kraken.connected", "kraken.frame", "kraken.closed", "kraken.disconnected", "kraken.error"]
+
+[[handlers]]
+name = "kraken-depth"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/liquidity-ocean/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/liquidity-ocean/depth.ts", "kraken"
+]
+subscribes = ["kraken.frame"]
+publishes = ["ocean.depth", "kraken.desynced"]
+
+[[handlers]]
+name = "kraken-connect"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "ocean.opened", "-s", "kraken.disconnected", "-s", "kraken.desynced",
+  "--publish-as", "kraken.connect", "--", "sh", "-c", "sleep 2 && echo '{\"url\":\"wss://ws.kraken.com/v2\"}'"
+]
+subscribes = ["ocean.opened", "kraken.disconnected", "kraken.desynced"]
+publishes = ["kraken.connect", "exec.error"]
+
+[[handlers]]
+name = "kraken-book"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "kraken.connected", "--publish-as", "kraken.send",
+  "--", "echo", '{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD","ETH/USD","SOL/USD"],"depth":500}}'
+]
+subscribes = ["kraken.connected"]
+publishes = ["kraken.send", "exec.error"]
+
+[[handlers]]
+name = "kraken-trade"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "kraken.connected", "--publish-as", "kraken.send",
+  "--", "echo", '{"method":"subscribe","params":{"channel":"trade","symbol":["BTC/USD","ETH/USD","SOL/USD"],"snapshot":false}}'
+]
+subscribes = ["kraken.connected"]
+publishes = ["kraken.send", "exec.error"]
