@@ -61,7 +61,7 @@ await runSource(undefined, async (source, signal) => {
       try {
         const rows = db.prepare(
           `SELECT message_type,payload_json,timestamp_ms FROM events INDEXED BY idx_events_timestamp
-        WHERE timestamp_ms>? AND message_type IN ('sky.checked','sky.story','sky.partial','sky.totals')
+        WHERE timestamp_ms>? AND message_type IN ('sky.checked','sky.story','sky.partial','sky.totals','sky.tally')
         ORDER BY timestamp_ms,rowid`,
         ).all(Date.now() - 60000);
         return Response.json(

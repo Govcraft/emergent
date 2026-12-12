@@ -1,5 +1,5 @@
 import { createMessage, EmergentHandler } from "@govcraft/emergent";
-import { postPattern, type Surge } from "./events.ts";
+import { postKey, postPattern, type Surge } from "./events.ts";
 type Post = {
   uri: string;
   likeCount?: number;
@@ -44,17 +44,19 @@ if (import.meta.main) {
   using input = await handler.subscribe("sky.breakout", "sky.focused");
   for await (const message of input) {
     const { id, uri } = message.payloadAs<Surge>();
+    const star = postKey(uri);
     const result = await preview(uri).catch(() => undefined);
     if (message.messageType === "sky.focused") {
       if (result) {
         await handler.publishAck(
-          createMessage("sky.totals").causedBy(message.id).payload({ id, totals: result.totals }),
+          createMessage("sky.totals").causedBy(message.id).payload({ id, star, totals: result.totals }),
         );
       }
     } else {
       await handler.publishAck(
         createMessage("sky.preview").causedBy(message.id).payload({
           id,
+          star,
           part: "preview",
           ref: message.id,
           ...result,

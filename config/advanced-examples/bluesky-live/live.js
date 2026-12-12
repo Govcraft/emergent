@@ -85,12 +85,15 @@ async function restore() {
 restore();
 const snapshots = new Map();
 function rememberTotals(id, totals) {
-  if (!totals || snapshots.get(id)?.asOf >= totals.asOf) return;
+  const previous = snapshots.get(id);
+  if (!totals || previous?.asOf > totals.asOf) return;
+  if (previous?.asOf === totals.asOf && (previous.revision ?? 0) >= (totals.revision ?? 0)) return;
+  snapshots.delete(id);
   snapshots.set(id, totals);
   if (snapshots.size > 160) snapshots.delete(snapshots.keys().next().value);
 }
 function collect({ type, payload, timestamp }) {
-  if (type === "sky.totals") {
+  if (type === "sky.totals" || type === "sky.tally") {
     rememberTotals(payload.id, payload.totals);
     return;
   }
@@ -127,6 +130,11 @@ function label(slot) {
     ? hit.during + " accounts reacted in ten seconds after a quiet ten seconds."
     : "Reactions jumped from " + hit.before + " to " + hit.during + " distinct accounts in ten seconds.";
   card.querySelector(".excerpt").textContent = (!hidden && hit.post?.text) || summary;
+}
+function flashCount(node) {
+  node.animate([{ textShadow: "0 0 18px currentColor", color: "white" }, { textShadow: "none" }], {
+    duration: 550,
+  });
 }
 function updateCards() {
   const now = Date.now();
@@ -166,19 +174,17 @@ function updateCards() {
         const reported = totals?.[kind];
         const totalCell = el("all-" + kind);
         const formatted = reported == null ? "–" : fmt.format(reported);
-        if (totalCell.textContent !== formatted) totalCell.textContent = formatted;
-        const node = el(kind);
-        if (Number(node.textContent) < n) {
-          node.animate([{ textShadow: "0 0 18px currentColor", color: "white" }, { textShadow: "none" }], {
-            duration: 550,
-          });
+        if (totalCell.textContent !== formatted) {
+          totalCell.textContent = formatted;
+          if (totalCell.dataset.id === hit.id && totals?.revision) flashCount(totalCell);
         }
+        if (totalCell.dataset.id !== hit.id) totalCell.dataset.id = hit.id;
+        const node = el(kind);
+        if (Number(node.textContent) < n) flashCount(node);
         if (node.textContent !== String(n)) node.textContent = n;
       }
-      const ahead = Object.entries(recent).some(([k, n]) => totals?.[k] != null && n > totals[k]);
       el("asOf").textContent = totals
-        ? "Checked " + new Date(totals.asOf).toISOString().slice(11, 19) + " UTC · " +
-          (ahead ? "Totals may lag" : "Bluesky totals")
+        ? "Live estimate · Bluesky " + new Date(totals.asOf).toISOString().slice(11, 19) + " UTC"
         : "Post totals unavailable";
     }
     el("next").disabled = !candidates.some((c) => c.star && c.id !== feature.hit?.id && now - c.at < 60000);

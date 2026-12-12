@@ -112,8 +112,19 @@ args = [
 subscribes = ["sky.elapsed"]
 publishes = ["sky.checked"]
 
+[[handlers]]
+name = "live-totals"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/tally.ts"
+]
+subscribes = ["sky.preview","sky.totals","sky.activity"]
+publishes = ["sky.tally"]
+
 [[sinks]]
 name = "browser"
 path = "~/.local/share/emergent/primitives/bin/sse-sink"
 args = ["--port","8861","--allow-origin","http://127.0.0.1:8860","--stream-timeout-ms","20000"]
-subscribes = ["sky.activity","sky.story","sky.partial","sky.checked","sky.totals"]
+subscribes = ["sky.activity","sky.story","sky.partial","sky.checked","sky.totals","sky.tally"]

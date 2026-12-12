@@ -66,9 +66,10 @@ featured burst. Use **Next burst** to look around or turn off **Auto focus** to 
 for its observed activity, or select a highlighted burst to focus on it. The eye button hides public excerpts
 in both views.
 
-The **Total** row shows the latest like, reply and repost counts returned by Bluesky for the entire post. The
-timestamp records when the lookup completed. A dash means a count was unavailable. The public API can cache
-its response, so the counts may lag the stream.
+The **Total** row estimates the post's lifetime likes, replies and reposts. Emergent starts with the counts
+reported by Bluesky at the displayed time and adds new reactions from the stream. The next lookup replaces the
+estimate, so totals can move down as well as up. The API can cache results, the stream can miss events, and
+undoing a reaction only affects the next lookup. A dash means a count was unavailable.
 
 **Last 20s** shows individual reactions observed in the stream. These creations can include reactions later
 undone. The numbers overlap with the API totals and should not be added to them. The card shows distinct
@@ -120,10 +121,14 @@ only one account in that window.
    count. Missing coverage yields **Incomplete**, never an invented zero.
 6. The same SSE connection carries the live stream, joined cards and follow-up results. Late viewers get up to
    one minute of recent cards from the local page server.
-7. When the focused snapshot is over 31 seconds old, the viewer requests a refresh. The local source resolves
+7. The `live-totals` handler uses the short post key to match each `sky.preview` to subsequent `sky.activity`
+   chunks. It publishes one cumulative `sky.tally` per changed breakout per chunk. The SSE sink shares those
+   estimates with every viewer. Revisions keep older history from overwriting live updates. The handler
+   expires each baseline after 90 seconds.
+8. When the focused snapshot is over 31 seconds old, the viewer requests a refresh. The local source resolves
    the saved breakout ID in the event store and publishes `sky.focused`. Requests from multiple viewers
-   coalesce for 30 seconds. The preview handler publishes `sky.totals` through the same SSE sink, independent
-   of the burst timer.
+   coalesce for 30 seconds. The preview handler publishes `sky.totals` to the SSE sink and the live totals
+   handler. This resets the estimate to the latest reported values, independent of the burst timer.
 
 The read-only adapter in `store.ts` uses the Emergent 0.16 SQLite schema and the default Linux path
 `$XDG_DATA_HOME/emergent/bluesky-live/events.db` (under `~/.local/share` by default). Adjust it if you change
