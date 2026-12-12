@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /events
+Disallow: /sky
+Disallow: /recent
+Disallow: /focus
+
+Sitemap: https://starfield.govcraft.ai/sitemap.xml

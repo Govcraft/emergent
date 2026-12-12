@@ -1,0 +1,138 @@
+# From the repository root, open http://127.0.0.1:8860/
+[engine]
+name = "bluesky-live"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+retention_days = 1
+
+[[sources]]
+name = "sky-page"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/page.ts"
+]
+publishes = ["sky.opened", "sky.focused"]
+
+[[handlers]]
+name = "connect-jetstream"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "sky.opened", "-s", "jet.disconnected", "-s", "sky.silent",
+  "--publish-as", "jet.connect", "--", "sh", "-c",
+  "sleep 2 && echo '{\"url\":\"wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post&wantedCollections=app.bsky.feed.like&wantedCollections=app.bsky.feed.repost\"}'"
+]
+subscribes = ["sky.opened","jet.disconnected","sky.silent"]
+publishes = ["jet.connect","exec.error"]
+
+[[handlers]]
+name = "jetstream"
+path = "~/.local/share/emergent/primitives/bin/websocket-handler"
+args = ["--prefix", "jet", "--chunk-ms", "80"]
+subscribes = ["jet.connect", "jet.send", "jet.disconnect"]
+publishes = ["jet.connected", "jet.frame", "jet.closed", "jet.disconnected", "jet.error"]
+
+[[handlers]]
+name = "traffic"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/traffic.ts"
+]
+subscribes = ["jet.frame"]
+publishes = ["sky.activity","sky.silent"]
+
+[[handlers]]
+name = "surges"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/surges.ts"
+]
+subscribes = ["jet.frame"]
+publishes = ["sky.surge"]
+
+[[handlers]]
+name = "first-surge"
+path = "~/.local/share/emergent/primitives/bin/once-handler"
+args = [
+  "-s","sky.surge","--key",".uri","--ttl-ms","120000",
+  "--publish-as","sky.breakout"
+]
+subscribes = ["sky.surge"]
+publishes = ["sky.breakout","handler.error"]
+
+[[handlers]]
+name = "post-preview"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/preview.ts"
+]
+subscribes = ["sky.breakout", "sky.focused"]
+publishes = ["sky.preview", "sky.totals"]
+
+# Either order is valid. A slow public API cannot block the traffic stream.
+[[handlers]]
+name = "match-post"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "-s","sky.breakout","-s","sky.preview","--key",".id","--item-key",".part",
+  "--expect","2","--timeout-ms","4500","--publish-as","sky.story",
+  "--timeout-as","sky.partial","--late-as","sky.late"
+]
+subscribes = ["sky.breakout","sky.preview"]
+publishes = ["sky.story","sky.partial","sky.late","handler.error"]
+
+[[handlers]]
+name = "follow-up"
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = [
+  "--arm-on","sky.breakout","--key",".id","--delay-ms","10750",
+  "--on-missed","drop","--publish-as","sky.elapsed"
+]
+subscribes = ["sky.breakout"]
+publishes = ["sky.elapsed","handler.error"]
+
+[[handlers]]
+name = "check-momentum"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/check.ts"
+]
+subscribes = ["sky.elapsed"]
+publishes = ["sky.checked"]
+
+[[handlers]]
+name = "live-totals"
+path = "deno"
+args = [
+  "run", "--config", "config/advanced-examples/bluesky-live/deno.json",
+  "--allow-env", "--allow-read", "--allow-write", "--allow-net",
+  "config/advanced-examples/bluesky-live/tally.ts"
+]
+subscribes = ["sky.preview","sky.totals","sky.activity"]
+publishes = ["sky.tally"]
+
+# Compute the shared semantic map once for all viewers.
+[[handlers]]
+name = "star-atlas"
+path = "uv"
+args = ["run", "--script", "config/advanced-examples/bluesky-live/atlas.py"]
+subscribes = ["jet.frame","sky.activity","sky.breakout","sky.preview","sky.tally","sky.totals"]
+publishes = ["sky.map"]
+
+[[sinks]]
+name = "browser"
+path = "~/.local/share/emergent/primitives/bin/sse-sink"
+args = ["--port","8861","--allow-origin","http://127.0.0.1:8860","--stream-timeout-ms","20000"]
+subscribes = ["sky.activity","sky.story","sky.partial","sky.checked","sky.totals","sky.tally","sky.map"]

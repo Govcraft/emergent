@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Starfield | Live Bluesky Activity Map by Emergent</title>
+    <meta
+      name="description"
+      content="Watch Bluesky posts light up as people like, reply and repost. Explore the live topic map and follow breakout posts to see which ones keep gaining attention."
+    >
+    <link rel="canonical" href="https://starfield.govcraft.ai/">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <meta name="theme-color" content="#060b14">
+    <link rel="icon" href="/starfield.svg" type="image/svg+xml">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Govcraft">
+    <meta property="og:title" content="Starfield | Watch Bluesky light up in real time">
+    <meta
+      property="og:description"
+      content="Each star is a Bluesky post. Catch a breakout, explore related posts and see whether the buzz lasts."
+    >
+    <meta property="og:url" content="https://starfield.govcraft.ai/">
+    <meta property="og:image" content="https://starfield.govcraft.ai/starfield-card.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta
+      property="og:image:alt"
+      content="A Bluesky post shines blue amid orbiting replies in Emergent’s live Starfield visualization."
+    >
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Starfield | Watch Bluesky light up in real time">
+    <meta
+      name="twitter:description"
+      content="Each star is a Bluesky post. Catch a breakout, explore related posts and see whether the buzz lasts."
+    >
+    <meta name="twitter:image" content="https://starfield.govcraft.ai/starfield-card.jpg">
+    <meta
+      name="twitter:image:alt"
+      content="A Bluesky post shines blue amid orbiting replies in Emergent’s live Starfield visualization."
+    >
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Starfield",
+        "url": "https://starfield.govcraft.ai/",
+        "image": "https://starfield.govcraft.ai/starfield-card.jpg",
+        "description": "An interactive map of public Bluesky activity. Emergent groups posts by topic and highlights sudden bursts of likes, replies and reposts.",
+        "applicationCategory": "SocialNetworkingApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript",
+        "isAccessibleForFree": true,
+        "inLanguage": "en",
+        "publisher": { "@type": "Organization", "name": "Govcraft", "url": "https://govcraft.ai/" }
+      }
+    </script>
+    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="stars.css">
+  </head>
+  <body class="stars">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 36 32" aria-hidden="true">
+          <path
+            fill="currentColor"
+            stroke="none"
+            d="M18 15C14 8 6 1 2 2C0 2 1 12 3 15Q5 18 12 17C0 19 10 32 15 28Q18 25 18 21Q19 26 22 28C27 32 36 19 24 17Q31 18 33 15C35 11 36 2 34 2C30 1 22 8 18 15Z"
+          />
+        </svg>
+        <h1>Bluesky Live<span class="sr-only"> with Starfield by Emergent</span></h1><b
+          id="status"
+          role="status"
+        >Connecting</b>
+      </div>
+      <nav aria-label="Visualization">
+        <button id="showSky" data-umami-event="view-starfield" aria-pressed="true">Starfield</button>
+        <button id="showMap" data-umami-event="view-topic-map" aria-pressed="false">Topic map</button>
+        <button id="showFlow" data-umami-event="view-flow" aria-pressed="false">Flow</button>
+      </nav>
+      <div class="controls">
+        <button id="how" data-umami-event="inside-emergent" aria-label="See the live pipeline">
+          <svg viewBox="0 0 24 24">
+            <path d="M7 12h3q2 0 2-2V7q0-2 2-2h3M10 12q2 0 2 2v3q0 2 2 2h3" />
+            <circle cx="4" cy="12" r="2.5" />
+            <circle cx="20" cy="5" r="2.5" />
+            <circle cx="20" cy="19" r="2.5" />
+          </svg><span>Inside Emergent</span>
+        </button>
+        <button id="pause" data-umami-event="toggle-pause" aria-label="Pause display" title="Pause display">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3" /></svg>
+        </button>
+        <button id="full" data-umami-event="toggle-fullscreen" aria-label="Full screen" title="Full screen">
+          <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
+        </button>
+      </div>
+    </header>
+    <noscript>
+      <p>
+        Starfield shows live activity on Bluesky. Each post appears as a star that grows as people react.
+        Enable JavaScript to explore the topic map and follow breakout posts.
+      </p>
+    </noscript>
+    <main>
+      <section id="universe" aria-label="Bluesky starfield">
+        <canvas
+          id="cosmos"
+          aria-label="Each star is one post. Larger stars have more reactions. Brighter stars are more active."
+        ></canvas>
+        <div class="skyRate" data-nosnippet>
+          <strong id="perSecond">···</strong> actions/s <span id="active"></span>
+        </div>
+        <div id="mapNote">Larger stars have more reactions. Brighter stars are gaining them faster.</div>
+        <div id="tally" data-nosnippet hidden>
+          <table aria-label="Reactions to this post">
+            <thead>
+              <tr>
+                <th scope="col">This post</th>
+                <th scope="col">Likes</th>
+                <th scope="col">Replies</th>
+                <th scope="col">Reposts</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="totals">
+                <th scope="row">Total</th>
+                <td id="all-like">–</td>
+                <td id="all-reply">–</td>
+                <td id="all-repost">–</td>
+              </tr>
+              <tr class="recent">
+                <th scope="row">Last 20s</th>
+                <td id="like">0</td>
+                <td id="reply">0</td>
+                <td id="repost">0</td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="asOf"></div>
+        </div>
+        <div id="pointer" data-nosnippet hidden></div>
+        <div id="focusBox">
+          <div class="locator" data-nosnippet>
+            <i></i><span id="focusState">Watching for a breakout</span><time
+              id="stamp"
+              data-nosnippet
+            ></time>
+          </div>
+          <div id="feature" data-nosnippet></div>
+          <div class="focusTools">
+            <button id="auto" data-umami-event="toggle-auto-focus" aria-pressed="true">Auto focus</button>
+            <button id="next" data-umami-event="next-burst">Next burst <span>→</span></button>
+            <button id="hide" aria-label="Hide post text" title="Hide post text" aria-pressed="false">
+              <svg viewBox="0 0 24 24">
+                <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="key">
+          <span><i class="riseDot"></i>Rising</span><span><i class="postDot"></i>Steady</span><span><i
+              class="coolDot"
+            ></i>Cooling</span>
+          <span><i class="replyDot"></i>Replies orbit</span><span><i class="repostDot"></i>Reposts
+            ripple</span>
+        </div>
+      </section>
+      <section id="space" aria-label="Live stream of public Bluesky activity">
+        <canvas id="flow" aria-hidden="true"></canvas>
+        <div class="source">
+          <span>Across Bluesky</span><strong id="total">···</strong><div>actions per second</div>
+        </div>
+        <div class="lanes">
+          <button style="--tone: #65ceff" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M14 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8M9 12 19 2l3 3-10 10-4 1Z" />
+            </svg><span>Posts</span><b>0</b>
+          </button>
+          <button style="--tone: #bc98ff" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M9 4 2 11l7 7v-4c7 0 10 2 13 6-1-9-5-12-13-12Z" /></svg><span
+            >Replies</span><b>0</b>
+          </button>
+          <button style="--tone: #4eedc4" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <path d="M2 12V9a3 3 0 0 1 3-3h14l-4-4m4 4-4 4m7 2v3a3 3 0 0 1-3 3H5l4 4m-4-4 4-4" />
+            </svg><span>Reposts</span><b>0</b>
+          </button>
+          <button style="--tone: #ff829f" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M12 21 3 12C-3 4 7 0 12 7c5-7 15-3 9 5Z" /></svg><span
+            >Likes</span><b>0</b>
+          </button>
+        </div>
+        <div class="legend">
+          <i></i>Each light is one action<span>·</span>Rates average the last 5 seconds
+        </div>
+      </section>
+      <section class="deck">
+        <div class="sectionTitle">
+          <div>
+            <h2>Did the buzz last?</h2>
+            <p>Each card counts accounts that liked, reposted or replied in three 10-second windows.</p>
+          </div>
+          <div class="toggles">
+            <button id="privacy" aria-pressed="false">Hide text</button>
+            <button id="hold" data-umami-event="toggle-hold" aria-pressed="false">Hold posts</button>
+          </div>
+        </div>
+        <div id="stories" data-nosnippet></div>
+        <template id="tile">
+          <article>
+            <div class="byline">
+              <a
+                target="_blank"
+                rel="noopener noreferrer nofollow ugc"
+                data-umami-event="open-bluesky"
+              ></a><span class="badge"></span>
+            </div>
+            <p dir="auto" class="excerpt"></p>
+            <div class="series">
+              <div><label>Before</label><strong></strong><i></i></div>
+              <div><label>Burst</label><strong></strong><i></i></div>
+              <div><label>Next 10s</label><strong></strong><i></i></div>
+            </div>
+          </article>
+        </template>
+      </section>
+    </main>
+    <footer>
+      <strong><svg viewBox="0 0 26 22">
+          <path d="m2 7 11-5 11 5-11 5ZM2 12l11 5 11-5M2 17l11 5 11-5" />
+        </svg>Emergent</strong>
+      <span>Bluesky Jetstream</span>
+      <span data-nosnippet><b id="actions">0</b> actions seen</span>
+      <span data-nosnippet><b id="chunks">0</b> chunks</span>
+      <time id="utc"></time>
+      <a
+        class="buildStory"
+        href="https://www.rodriguez.today/articles/starfield-next-ten-seconds"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-umami-event="read-starfield-article"
+        data-umami-event-location="footer"
+      >How I built Starfield <span aria-hidden="true">↗</span></a>
+    </footer>
+    <dialog id="info">
+      <form method="dialog"><button aria-label="Close">✕</button></form>
+      <h2>Inside Emergent</h2>
+      <a
+        class="buildStory"
+        href="https://www.rodriguez.today/articles/starfield-next-ten-seconds"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-umami-event="read-starfield-article"
+        data-umami-event-location="dialog"
+      >I Turned Bluesky Into a Night Sky <span aria-hidden="true">↗</span></a>
+      <p>
+        Starfield turns live Bluesky activity into a map. Each star is one post. Size reflects cumulative
+        reactions, using Bluesky totals when available and locally observed counts otherwise. Brightness
+        follows the last five seconds of reactions. Orange means the pace rose from the previous five seconds,
+        blue means it fell and white means it held steady. Replies orbit and reposts send out rings.
+      </p>
+      <p>
+        A burst lights up when Emergent pairs an alert with a preview. The camera follows selected bursts.
+        Total starts with Bluesky’s counts and adds new reactions as they arrive. Fresh counts from Bluesky
+        replace the estimate and can correct it downward. Last 20s counts only recent reactions. The card
+        counts distinct accounts in consecutive ten-second windows. Select a highlighted star or use Next
+        burst to explore.
+      </p>
+      <p>
+        One public Bluesky feed powers all three views. The streams keep flowing while Emergent checks whether
+        each burst lasts.
+      </p>
+      <div class="snapshot">
+        <small>Last 60 seconds</small>
+        <div><b id="found">0</b>Bursts</div>
+        <div><b id="measured">0</b>Checked</div>
+        <div><b id="growing">0</b>Grew</div>
+        <div><b id="cooling">0</b>Slowed</div>
+      </div>
+      <div class="path">
+        <small id="activity">LIVE ACTIVITY</small><strong>WebSocket → Traffic → SSE</strong><p>
+          Incoming events travel in batches. Each light represents a new post, reply, repost or like. Select a
+          lane to highlight it. The rate covers the past five seconds.
+        </p>
+      </div>
+      <div class="path">
+        <small>TOPIC MAP</small><strong>Post text → Local model → Shared map</strong>
+        <p>
+          Emergent groups posts into 12 topics. Within each group, similar posts tend to be closer. Lines show
+          which posts a breakout is pulling toward it. The pull fades after 20 seconds. Select a flaring star
+          to follow it.
+        </p>
+        <p>
+          Topic labels are estimates. Posts without a clear match stay in the Starfield background. Their
+          positions have no topic meaning.
+        </p>
+      </div>
+      <div class="path">
+        <small>BURST DETECTION</small><strong>Audience → Once → Join</strong><p>
+          Each batch moves two 10-second windows forward. A post breaks out when at least five distinct
+          accounts react in the latest window and that count is at least twice the previous one. An account
+          counts once per window, even if it likes, reposts and replies.
+        </p>
+        <p>
+          Emergent flags every post as it crosses the threshold, suppresses repeat alerts for the same post
+          for two minutes and pairs each burst with a public preview. A missing preview leaves the numbers
+          intact.
+        </p>
+      </div>
+      <div class="path">
+        <small>FOLLOW-UP</small><strong>Timer → Recorded events → Result</strong><p>
+          After ten more seconds, another handler reads that interval from the event store. A complete
+          recording shows whether the audience grew, held steady or slowed. A missing chunk means the result
+          is incomplete.
+        </p>
+      </div>
+      <p class="notice">
+        These are observed events, including possible bots. Counts exclude deletes and edits. Public posts may
+        contain sensitive material. Hide text to keep the numbers visible without excerpts.
+      </p>
+    </dialog>
+    <script type="module" src="live.js"></script>
+  </body>
+</html>

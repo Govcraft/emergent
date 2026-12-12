@@ -4,6 +4,19 @@ Compose AI-powered automations from CLI tools -- no framework required.
 
 Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a jq transformation -- becomes a composable building block. Wire them together in a TOML file. Emergent handles process lifecycle, message routing, and graceful shutdown. No Python framework. No boilerplate servers. No lock-in.
 
+## [Watch Starfield live](https://starfield.govcraft.ai/)
+
+A post catches fire on Bluesky. Do people still care ten seconds later?
+
+Each star is a real post. Replies orbit it and reposts send out rings.
+Emergent spots a burst, counts how many people react over the next ten seconds
+and shares the result with every viewer. Switch to **Topic map** to see where
+related posts cluster.
+
+[![Starfield showing a burst of reactions to a Bluesky post with the text hidden](docs/images/bluesky-starfield.png)](https://starfield.govcraft.ai/)
+
+[Run it locally](config/advanced-examples/bluesky-live/) · [Follow a burst through the pipeline](config/advanced-examples/bluesky-live/#follow-one-burst-through-the-topology) · [Read the story](https://www.rodriguez.today/articles/starfield-next-ten-seconds)
+
 ## New in 0.16.0
 
 **Watch results arrive.** A Source or Handler can stream parts of one result
@@ -272,9 +285,9 @@ version lives under `v<version>/`.
 | [`once-handler`](docs/primitives/durable-handlers.md) | Handler | Forward the first occurrence of a key within a retention window |
 | `jev-handler` | Handler | Ask TypeSafe System One (Jev) typed questions about each payload, publish calibrated answers |
 | `stream-runner` | Handler | Emit a JSON collection one item at a time with ack-based flow control |
-| `websocket-handler` | Handler | Bidirectional WebSocket bridge |
+| `websocket-handler` | Handler | Bidirectional WebSocket bridge with optional frame batching |
 | `exec-sink` | Sink | Pipe event payloads through any executable (fire-and-forget) |
-| `sse-sink` | Sink | Push events to browsers via Server-Sent Events |
+| `sse-sink` | Sink | Send events, stream chunks and gap reports to browsers via Server-Sent Events |
 | `topology-viewer` | Sink | Real-time D3.js pipeline visualization |
 
 ## Zero-Code Pipeline Examples
@@ -337,6 +350,7 @@ Pipelines demonstrating fan-in, fan-out, stateful transformation, and real-time 
 |---------|---------------------|
 | [Liquidity Ocean](config/advanced-examples/liquidity-ocean/) | Replay the moment a large order shrinks while two live order books keep moving |
 | [Weather radar](config/advanced-examples/radar/) | Draw live NOAA radar scans as chunks arrive, replay a recorded sweep and see a missing sector |
+| [Starfield](config/advanced-examples/bluesky-live/) | Detect bursts on Bluesky, map posts by topic and check which bursts last |
 | [Parcel sorter](config/advanced-examples/parcel-sorter/) | Run three conveyor belts to see duplicate filtering, delay warnings and timed joins in action |
 | [WikiPulse](config/advanced-examples/wikipulse/) | Watch Wikipedia edits by language as a Python source streams revisions to a browser through the SSE sink |
 | [system-monitor](config/advanced-examples/system-monitor/) | Six metric sources fan into a stateful Python handler, fan out to an SSE dashboard and console |
