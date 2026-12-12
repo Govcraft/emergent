@@ -28,14 +28,29 @@ export type Frame = {
 export const bins = 48;
 const step: Record<string, number> = { BTC: 0.25, ETH: 0.5, SOL: 1 };
 
+// Exact prices let a detector distinguish a withdrawn level from a moving band.
+const floor = 50_000;
+export type LevelQuote = [Side, number, number];
 class Book {
+  private reductions = new Map<string, LevelQuote>();
   bid = new Map<number, number>();
   ask = new Map<number, number>();
   ready = false;
   constructor(readonly asset: string) {}
+  snapshot() {
+    this.bid.clear();
+    this.ask.clear();
+    this.reductions.clear();
+    this.ready = true;
+  }
   set(side: Side, price: number, qty: number) {
     if (!(price > 0) || !(qty >= 0) || !Number.isFinite(price * qty)) {
       throw new Error("Invalid book level");
+    }
+    const key = side + price;
+    if ((this[side].get(price) ?? 0) * price >= floor || this.reductions.has(key)) {
+      if (price * qty < floor) this.reductions.set(key, [side, price, Math.round(qty * price)]);
+      else this.reductions.delete(key);
     }
     if (qty === 0) this[side].delete(price);
     else this[side].set(price, qty);
@@ -59,11 +74,19 @@ class Book {
     const mid = (bid + ask) / 2;
     const bps = step[this.asset];
     const width = mid * bps / 10000;
-    const depth = (levels: Map<number, number>) => {
+    // Include a final explicit update below the floor. Falling outside the
+    // displayed range or being trimmed by Kraken must never imply a removal.
+    const levels: LevelQuote[] = [...this.reductions.values()].filter(([, p]) =>
+      Math.abs(p - mid) < bins * width
+    );
+    this.reductions.clear();
+    const depth = (side: Side) => {
       const amounts = Array<number>(bins).fill(0);
-      for (const [price, qty] of levels) {
+      for (const [price, qty] of this[side]) {
         const i = Math.floor(Math.abs(price - mid) / width);
-        if (i < bins) amounts[i] += qty * price;
+        if (i >= bins) continue;
+        amounts[i] += qty * price;
+        if (qty * price >= floor) levels.push([side, price, Math.round(qty * price)]);
       }
       return amounts.map(Math.round);
     };
@@ -72,8 +95,9 @@ class Book {
       bid,
       ask,
       bps,
-      bids: depth(this.bid),
-      asks: depth(this.ask),
+      bids: depth("bid"),
+      asks: depth("ask"),
+      levels,
     };
   }
 }
@@ -113,11 +137,9 @@ export class Market {
         ) continue;
         const book = get(f.product_id);
         if (f.type === "snapshot") {
-          book.bid.clear();
-          book.ask.clear();
+          book.snapshot();
           for (const [p, q] of f.bids!) book.set("bid", +p, +q);
           for (const [p, q] of f.asks!) book.set("ask", +p, +q);
-          book.ready = true;
         } else if (f.type === "l2update") {
           if (!book.ready) throw new Error("Missing Coinbase snapshot");
           for (const [side, p, q] of f.changes!) {
@@ -138,9 +160,7 @@ export class Market {
             continue;
           }
           if (f.type === "snapshot") {
-            book.bid.clear();
-            book.ask.clear();
-            book.ready = true;
+            book.snapshot();
           }
           if (!book.ready) throw new Error("Missing Kraken snapshot");
           for (const side of ["bid", "ask"] as const) {

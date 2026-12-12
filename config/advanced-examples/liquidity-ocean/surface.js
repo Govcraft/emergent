@@ -99,25 +99,86 @@ function slice(book) {
   }
   return sides;
 }
-export function oceanSurface(canvas, overlay) {
+const tickFormats = [0, 1, 2, 3].map((d) =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: d,
+    maximumFractionDigits: d,
+  })
+);
+
+// Use exactly the projected x coordinate of each labelled front-row vertex.
+export function axisTicks(book) {
+  const markets = Object.values(book);
+  const mid = markets.reduce((sum, m) => sum + (m.ask + m.bid) / 2, 0) / markets.length;
+  const width = mid * markets[0].bps / 10000;
+  return [-48, -24, 0, 24, 48].map((n) => ({
+    index: n === 0 ? null : (n > 0 ? N : 0) + Math.abs(n) - 1,
+    price: mid + Math.sign(n) * (Math.abs(n) - .5) * width,
+  }));
+}
+function priceAxis(ctx, book, w, h, y, vertices, offset, replay) {
+  const ticks = axisTicks(book);
+  const short = w < 490;
+  const digits = ticks[2].price > 10000 ? 0 : ticks[2].price > 100 ? 1 : 3;
+  ctx.save();
+  ctx.font = (short ? 10 : replay ? 11 : 12) + "px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.strokeStyle = "#9db8cf5c";
+  ctx.beginPath();
+  ctx.moveTo(.035 * w, y);
+  ctx.lineTo(.965 * w, y);
+  ctx.stroke();
+  for (const [i, tick] of ticks.entries()) {
+    if (short && i % 2) continue;
+    const j = offset + (tick.index ?? 0) * 8;
+    const x = tick.index === null ? w / 2 : vertices[j] * w;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, y + 5);
+    ctx.stroke();
+    if (tick.index !== null) {
+      ctx.save();
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, vertices[j + 1] * h);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = i < 2 ? teal : i > 2 ? coral : "#edf5ff";
+    const text = tickFormats[digits].format(tick.price);
+    const margin = ctx.measureText(text).width / 2 + 5;
+    ctx.fillText(text, bound(x, margin, w - margin), y + 18);
+  }
+  ctx.restore();
+}
+export function oceanSurface(canvas, overlay, replay = false) {
   const render = renderer(canvas);
   const ctx = overlay.getContext("2d");
   const vertices = new Float32Array(rows * 2 * N * 8);
-  const front = .87;
+  const front = replay ? .77 : .825;
   let w = 0, h = 0, back = .33, amplitude = .39;
   let history = [], ripples = [], last = 0, scale = 0, target, tip, previous;
   function resize() {
     const rect = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio, 1.35);
+    if (!rect.width || !rect.height) return;
     w = rect.width;
     h = rect.height;
     for (const c of [canvas, overlay]) {
-      c.width = Math.round(w * dpr);
-      c.height = Math.round(h * dpr);
+      // Keep the labels and contours crisp while sharing GPU time between two meshes.
+      const ratio = c === canvas && document.body.classList.contains("split") ? dpr * .85 : dpr;
+      c.width = Math.round(w * ratio);
+      c.height = Math.round(h * ratio);
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const compact = w < 741;
-    back = Math.max(.35, (compact ? 212 : 145) / h);
-    amplitude = Math.min(.39, (front - back) * .76);
+    const stacked = document.body.classList.contains("split") && innerWidth <= 800;
+    const smallHeader = document.body.classList.contains("split") && innerWidth <= 1150;
+    const top = stacked ? 102 : smallHeader || compact ? 223 : 195;
+    back = replay ? .16 : Math.min(.65, Math.max(.37, top / h));
+    amplitude = replay ? .5 : Math.min(.37, (front - back) * .8);
     if (history.length) paint(previous, false);
   }
   new ResizeObserver(resize).observe(canvas);
@@ -281,10 +342,17 @@ export function oceanSurface(canvas, overlay) {
       ctx.fill();
     }
     ctx.restore();
+    priceAxis(ctx, history.at(-1).book, w, h, h * front, vertices, (history.length - 1) * 2 * N * 8, replay);
   }
   function inspect(x, y) {
     if (!history.length) return;
     const side = x > w / 2 ? 1 : 0;
+    // The price scale doubles as a scrub area for the bright front row.
+    if (y >= front * h - 16 && y <= front * h + 30 && Math.abs(x / w - .5) >= .035) {
+      const i = bound(Math.round((Math.abs(x / w - .5) - .041) * (N - 1) / .424), 0, N - 1);
+      const j = ((2 * (history.length - 1) + side) * N + i) * 8;
+      return { ...history.at(-1), side, i, px: vertices[j] * w, py: vertices[j + 1] * h, base: front * h };
+    }
     let best = 45 * 45, result;
     for (let r = 0; r < history.length; r++) {
       const item = history[r];
@@ -293,11 +361,22 @@ export function oceanSurface(canvas, overlay) {
         const d = (vertices[j] * w - x) ** 2 + (vertices[j + 1] * h - y) ** 2;
         if (d < best) {
           best = d;
-          result = { ...item, side, i };
+          result = { ...item, side, i, px: vertices[j] * w, py: vertices[j + 1] * h, base: item.y * h };
         }
       }
     }
     return result ?? null;
   }
-  return { paint, record, pulse, inspect, clear };
+  // Follow a fixed price as the midpoint shifts through the sampled bands.
+  function point(side, price) {
+    if (!history.length) return;
+    const market = Object.values(history.at(-1).book)[0];
+    const mid = (market.ask + market.bid) / 2;
+    const offset = side === "bid" ? mid - price : price - mid;
+    const band = Math.floor(offset * 10000 / (mid * market.bps));
+    if (band < 0 || band >= N) return;
+    const j = ((2 * (history.length - 1) + (side === "bid" ? 0 : 1)) * N + band) * 8;
+    return { x: vertices[j] * w, y: vertices[j + 1] * h };
+  }
+  return { paint, record, pulse, inspect, clear, advance, point };
 }

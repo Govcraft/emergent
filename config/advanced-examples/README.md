@@ -12,7 +12,8 @@ The sink reports gaps, idle timeouts and failed runs. See the
 
 [Watch live order books](liquidity-ocean/) from Coinbase and Kraken. Two
 WebSocket handlers stream ordered chunks into a pair of depth handlers.
-The SSE sink delivers the changing ridges and trade activity to your browser.
+A separate detector triggers a slow-motion replay beside the live ocean
+when liquidity drops sharply at one price.
 
 ## Weather radar
 

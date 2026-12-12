@@ -193,9 +193,10 @@ The sink reports missing lines separately from test failures. Follow the
 watch live bids and asks form two ridges over twelve seconds. WebSocket
 handlers batch Coinbase and Kraken frames into ordered chunks. TypeScript
 handlers track each order book and stream price bands to the SSE sink.
-Pause the surface and hover over a band to compare the two exchanges.
+When a large price level shrinks, a separate handler reads twelve seconds
+from the event store and streams a slow-motion replay beside the live view.
 
-![Liquidity Ocean showing BTC bids and asks on two exchanges](images/liquidity-ocean.png)
+![A recorded Kraken ask drop plays beside the live BTC market](images/liquidity-replay.png)
 
 ---
 

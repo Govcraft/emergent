@@ -335,6 +335,7 @@ Pipelines demonstrating fan-in, fan-out, stateful transformation, and real-time 
 
 | Example | What It Demonstrates |
 |---------|---------------------|
+| [Liquidity Ocean](config/advanced-examples/liquidity-ocean/) | Replay the moment a large order shrinks while two live order books keep moving |
 | [Weather radar](config/advanced-examples/radar/) | Draw live NOAA radar scans as chunks arrive, replay a recorded sweep and see a missing sector |
 | [Parcel sorter](config/advanced-examples/parcel-sorter/) | Run three conveyor belts to see duplicate filtering, delay warnings and timed joins in action |
 | [WikiPulse](config/advanced-examples/wikipulse/) | Watch Wikipedia edits by language as a Python source streams revisions to a browser through the SSE sink |

@@ -6,6 +6,7 @@
     <title>Liquidity Ocean · Emergent</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="ocean.css">
+    <link rel="stylesheet" href="replay.css">
   </head>
   <body>
     <header>
@@ -24,7 +25,18 @@
         <button>SOL</button>
       </nav>
       <div class="actions">
-        <button id="guide">
+        <button
+          id="auto"
+          title="Automatic instant replay"
+          aria-label="Automatic instant replay"
+          aria-pressed="true"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8" />
+            <path d="m10 9 5 3-5 3Z" />
+          </svg><span>Auto replay</span><i></i>
+        </button>
+        <button id="guide" aria-label="How to read">
           <svg viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="9" />
             <path d="M12 16v-5m0-4v1" />
@@ -38,43 +50,102 @@
         </button>
       </div>
     </header>
-    <main>
-      <div class="sky"></div>
-      <canvas
-        id="sea"
-        aria-label="Live 3D order book history. Bids on the left and asks on the right."
-      ></canvas>
-      <canvas id="spray" aria-hidden="true"></canvas>
-      <section class="readout">
-        <div class="quote">
-          <div class="line">
-            <strong id="pair">BTC / USD</strong><small id="state" role="status">Connecting</small>
+    <div id="stage">
+      <main>
+        <div class="sky"></div>
+        <canvas
+          id="sea"
+          aria-label="Live 3D order book history. Bids on the left and asks on the right."
+        ></canvas>
+        <canvas id="spray" aria-hidden="true"></canvas>
+        <section class="readout">
+          <div class="quote">
+            <div class="line">
+              <strong id="pair">BTC / USD</strong><small id="state" role="status">Connecting</small>
+            </div>
+            <div class="price" id="price">···</div>
+            <div class="label">Midpoint price <span id="drift"></span></div>
           </div>
-          <div class="price" id="price">···</div>
-          <div class="label">Average midpoint <span id="drift"></span></div>
-        </div>
-        <div class="balance">
-          <div class="line">
-            <b class="bid">Bid depth</b><span id="range">±12 bp</span><b class="ask">Ask depth</b>
+          <div class="balance">
+            <div class="line">
+              <b class="bid">Buy orders</b><span id="range"></span><b class="ask">Sell orders</b>
+            </div>
+            <div class="meter"><i id="share"></i></div>
+            <div class="line totals"><span id="bids">···</span><span id="asks">···</span></div>
           </div>
-          <div class="meter"><i id="share"></i></div>
-          <div class="line totals"><span id="bids">···</span><span id="asks">···</span></div>
+          <div class="venues" aria-label="Included exchanges">
+            <button id="coinbase" aria-pressed="true" title="Toggle Coinbase">
+              <i></i>Coinbase <span>Waiting</span>
+            </button>
+            <button id="kraken" aria-pressed="true" title="Toggle Kraken">
+              <i></i>Kraken <span>Waiting</span>
+            </button>
+          </div>
+        </section>
+        <div class="meaning">
+          <span><svg viewBox="0 0 24 16"><path d="m1 14 5-7 4 4 6-9 7 12" /></svg>Taller peaks = more money in
+            open orders</span>
+          <span><svg viewBox="0 0 24 16">
+              <ellipse cx="12" cy="8" rx="10" ry="5" />
+              <ellipse cx="12" cy="8" rx="4" ry="2" />
+            </svg>Rings = trades</span>
         </div>
-        <div class="venues" aria-label="Included exchanges">
-          <button id="coinbase" aria-pressed="true" title="Toggle Coinbase">
-            <i></i>Coinbase <span>Waiting</span>
-          </button>
-          <button id="kraken" aria-pressed="true" title="Toggle Kraken">
-            <i></i>Kraken <span>Waiting</span>
+        <div id="waiting">Connecting to the order books…</div>
+        <div class="axis">
+          <span class="bid">← Buy orders</span><span id="distance">Price per BTC</span><span class="ask"
+          >Sell orders →</span>
+        </div>
+        <div id="probe" hidden></div>
+        <div id="tip" hidden></div>
+      </main>
+      <aside id="replay" aria-label="Instant replay" hidden>
+        <div class="signal">
+          <span class="onair"><i></i>Instant replay</span><time id="stamp"></time><button
+            id="closeClip"
+            title="Close replay"
+            aria-label="Close replay"
+          >
+            ✕
           </button>
         </div>
-      </section>
-      <div id="waiting">Connecting to the order books…</div>
-      <div class="axis">
-        <span class="bid">← Bids</span><span id="distance"></span><span class="ask">Asks →</span>
-      </div>
-      <div id="tip" hidden></div>
-    </main>
+        <div id="headline" aria-live="polite"></div>
+        <div class="meta" id="origin"></div>
+        <div id="scene">
+          <canvas id="past" aria-label="Recorded order book at one exchange"></canvas><canvas
+            id="effects"
+            aria-hidden="true"
+          ></canvas>
+          <div id="pin" hidden></div>
+          <div class="trace"><i></i><span id="level"></span><b id="amount"></b></div>
+        </div>
+        <div class="transport">
+          <div class="track">
+            <svg viewBox="0 0 600 62" preserveAspectRatio="none" aria-hidden="true">
+              <path id="area" />
+              <path id="curve" />
+            </svg>
+            <div id="eventLine"></div>
+            <div id="cursor"></div>
+            <input
+              id="seek"
+              aria-label="Seconds relative to depth drop"
+              type="range"
+              min="-10"
+              max="2"
+              step="0.001"
+              value="-10"
+            >
+          </div>
+          <div class="scale"><span>−10 s</span><span>Drop</span><span>+2 s</span></div>
+          <div class="controls">
+            <button id="play" aria-label="Pause replay">Ⅱ</button>
+            <button id="restart" aria-label="Restart replay" title="Restart replay">↺</button>
+            <output id="clock"></output>
+            <button id="speed" title="Change replay speed">0.5×</button>
+          </div>
+        </div>
+      </aside>
+    </div>
     <section class="tape" aria-label="Recent executions">
       <div class="tag"><svg viewBox="0 0 24 24"><path d="M1 12h5l3-9 5 18 3-9h6" /></svg>Trades</div>
       <div class="window"><div id="trades"></div></div>
@@ -90,24 +161,36 @@
     </footer>
     <dialog id="help">
       <form method="dialog"><button aria-label="Close guide">✕</button></form>
-      <h2>Reading the ocean</h2>
+      <h2>How to read the mountains</h2>
       <p>
-        <b class="bid">Bids</b> are offers to buy. <b class="ask">Asks</b> are offers to sell. Each ridge is a
-        slice of the order book. The nearest edge shows the latest data. Older slices recede for twelve
-        seconds.
+        Imagine concert tickets. Buyers offer $90. Sellers ask for $100. Those offers wait until someone
+        accepts a price. Here, the item for sale is one coin.
       </p>
       <p>
-        Height shows resting order value in USD on a smoothed, logarithmic scale. Green and gold emphasize
-        Coinbase depth. Blue and pink emphasize Kraken. Distance from the center measures how far orders sit
-        from each venue’s midpoint. One basis point (bp) is 0.01%. Hover or tap a ridge to inspect a band.
+        <b>Across the front, read the price.</b> <b class="bid">Buyers</b> offer lower prices on the left. <b
+          class="ask"
+        >Sellers</b> ask for higher prices on the right. The middle is halfway between the best buy and sell
+        offers. The scale follows that midpoint.
       </p>
       <p>
-        Rings mark reported trades. Color shows the aggressive side and larger trades make larger rings. The
-        tape samples the latest executions. Click a venue to isolate the other one.
+        <b>Height shows how much money is waiting.</b> If buyers want 10 coins at $100 each, that contributes
+        $1,000 to the peak near $100. Heights are smoothed on a logarithmic scale. Hover or tap to see dollar
+        amounts and price ranges.
       </p>
       <p>
-        The displayed price averages the selected venues’ best bid and ask midpoints. The change is measured
-        over the visible history. Footer rates cover all pairs and both incoming feeds.
+        <b>Look toward the horizon to go back in time.</b> The bright front edge is the newest sample. The
+        surface behind it shows the last 12 seconds. Rings mark completed trades. Larger rings mean larger
+        trades.
+      </p>
+      <p>
+        Each exchange groups orders by distance from its own midpoint. With both exchanges selected, the price
+        labels are estimates based on their average midpoint. Select one exchange for its own prices. The
+        totals above show open orders in the visible range.
+      </p>
+      <p>
+        <b>Auto replay</b> follows one price on one exchange. The gold chart shows the amount waiting there
+        before and after a large drop. Gaps mean the amount was below $50,000 or outside the recorded range. A
+        drop can come from filled or canceled orders.
       </p>
       <p class="muted">Public, unauthenticated feeds can lag or miss updates. For visualization only.</p>
     </dialog>
