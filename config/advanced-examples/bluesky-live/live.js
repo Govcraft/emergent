@@ -24,6 +24,7 @@ feature.card.querySelector(".series").before(title);
 let stars = location.hash !== "#flow", automatic = true, changed = 0, firstLive = Infinity;
 const universe = galaxy(el("cosmos"), (hit) => {
   changeAuto(false);
+  view(true);
   show(hit);
 });
 function show(hit) {
@@ -41,11 +42,12 @@ function show(hit) {
 }
 function choose(candidates, manual = false) {
   const now = Date.now();
-  const recent = candidates.filter((c) => c.star && now - c.at < 60000);
+  const recent = candidates.filter((c) => c.star && universe.details(c.star) && now - c.at < 60000);
   const options = recent.filter((c) => c.id !== feature.hit?.id && !c.viewed);
   const fresh = options.filter((c) => now - c.at < 16000);
   const pool = manual ? options : (feature.hit ? fresh : options);
-  const readable = pool.find((c) => c.post?.text);
+  const readable = pool.find((c) => c.post?.text && universe.details(c.star)?.topic) ??
+    pool.find((c) => c.post?.text);
   if (manual && !pool.length) {
     const i = recent.findIndex((c) => c.id === feature.hit?.id);
     show(recent[(i + 1) % recent.length]);
@@ -59,14 +61,20 @@ function changeAuto(on) {
 function sorted() {
   return [...stories.values()].sort((a, b) => b.at - a.at);
 }
-function view(active) {
+let overview = false;
+function view(active, map = false) {
+  overview = map;
+  document.body.classList.toggle("map", map);
+  universe.overview(map);
+  el("showMap").setAttribute("aria-pressed", map);
   stars = active;
   document.body.classList.toggle("stars", active);
-  el("showSky").setAttribute("aria-pressed", active);
+  el("showSky").setAttribute("aria-pressed", active && !map);
   el("showFlow").setAttribute("aria-pressed", !active);
   if (!active) sky.clear();
 }
-view(stars);
+view(stars, location.hash === "#map");
+el("showMap").onclick = () => view(true, true);
 el("showSky").onclick = () => view(true);
 el("showFlow").onclick = () => view(false);
 el("next").onclick = () => {
@@ -78,7 +86,9 @@ async function restore() {
   try {
     const response = await fetch("/sky");
     if (response.ok) {
-      for (const [at, lights] of await response.json()) if (at < firstLive) universe.add(lights, at);
+      const { activity, maps } = await response.json();
+      for (const [at, lights] of activity) if (at < firstLive) universe.add(lights, at);
+      for (const map of maps) universe.layout(map);
     }
   } catch { /* New posts and reactions will populate the view. */ }
 }
@@ -93,6 +103,7 @@ function rememberTotals(id, totals) {
   if (snapshots.size > 160) snapshots.delete(snapshots.keys().next().value);
 }
 function collect({ type, payload, timestamp }) {
+  if (type === "sky.map") return universe.layout(payload);
   if (type === "sky.totals" || type === "sky.tally") {
     rememberTotals(payload.id, payload.totals);
     return;
@@ -139,7 +150,7 @@ function flashCount(node) {
 function updateCards() {
   const now = Date.now();
   const candidates = sorted();
-  if (stars && !paused) {
+  if (stars && !overview && !paused) {
     if (
       !feature.hit || (automatic && now - changed > 14000 && !feature.card.matches(":hover, :focus-within"))
     ) choose(candidates);
@@ -160,6 +171,8 @@ function updateCards() {
     if (feature.hit) {
       const totals = snapshots.get(feature.hit.id);
       const hit = feature.hit;
+      const map = universe.details(hit.star);
+      el("focusState").textContent = map ? (map.topic || "Unclassified") + " · " + map.color : "Breakout";
       if (
         hit.ref && connected && !document.hidden &&
         now - Math.max(totals?.asOf ?? hit.at, hit.requested ?? 0) > 31000
@@ -187,7 +200,9 @@ function updateCards() {
         ? "Live estimate · Bluesky " + new Date(totals.asOf).toISOString().slice(11, 19) + " UTC"
         : "Post totals unavailable";
     }
-    el("next").disabled = !candidates.some((c) => c.star && c.id !== feature.hit?.id && now - c.at < 60000);
+    el("next").disabled = !candidates.some((c) =>
+      c.star && universe.details(c.star) && c.id !== feature.hit?.id && now - c.at < 60000
+    );
   }
   if (el("info").open) {
     const recent = candidates.filter((c) => now - c.timestamp < 60000);

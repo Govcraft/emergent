@@ -59,3 +59,22 @@ Deno.test("each interaction remains counted even when many simultaneous effects 
   sky.prune(20020, null);
   assertEquals(star.reactions.length, 40);
 });
+
+Deno.test("late map history cannot replace a live position, color or pull", () => {
+  const sky = new Field(), key = postKey(uri);
+  sky.layout({ at: 1000, stars: [[key, .02, .91, "", 0, .29, "steady", null, 980]] });
+  sky.layout({ at: 2000, stars: [[key, .93, .1, "Music", .7, .8, "rising", "anchor", 1720]] });
+  sky.layout({ at: 1500, stars: [[key, .02, .91, "", .1, .4, "cooling", null, 1300]] });
+  const s = sky.stars.get(key)!;
+  assertEquals([s.x, s.y, s.last], [.93, .1, 1720]);
+  assertEquals(s.map, {
+    at: 2000,
+    x: .93,
+    y: .1,
+    topic: "Music",
+    size: .7,
+    light: .8,
+    color: "rising",
+    parent: "anchor",
+  });
+});

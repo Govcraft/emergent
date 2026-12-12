@@ -1,17 +1,21 @@
 # Bluesky Live
 
 Watch a public social feed light up a sky of posts. When a post gets a sudden burst of attention, Emergent
-checks whether people keep reacting ten seconds later. Each browser shares the same upstream connection and
-follow-up results.
+checks whether people keep reacting ten seconds later. Emergent computes one topic map and one set of
+follow-up results for all viewers.
 
 ![A burst of attention in Bluesky Starfield with post text hidden](../../../docs/images/bluesky-starfield.png)
 
 ## Start the demo
 
-Use Linux, Emergent 0.16.0 and Deno 2.5 or later. No Bluesky account is needed. Run the commands from the
-Emergent repository root.
+Use Linux, Emergent 0.16.0, Deno 2.5 or later and uv. Run from the Emergent repository root. No Bluesky
+account, GPU or paid service is needed. Prepare the Python handler before starting the engine. On first use,
+uv installs the declared dependencies and the handler caches about 507 MiB of model files from
+[Model2Vec's multilingual Potion model](https://huggingface.co/minishlab/potion-multilingual-128M). Use the
+same user and cache directory when starting the demo. Text analysis runs locally.
 
 ```sh
+uv run --script config/advanced-examples/bluesky-live/atlas.py --prepare
 emergent marketplace install exec-handler once-handler timer-handler join-handler
 ```
 
@@ -56,10 +60,9 @@ activity counts and short post keys. It never downloads media. Public excerpts m
 
 ### Starfield
 
-Each star represents a post. Older posts enter when someone reacts to them. Likes brighten a star, direct
-replies orbit it and reposts send out rings. A reply also creates its own star. Positions come from post IDs.
-They have no geographic or social meaning. Stars fade after 23 quiet seconds. The display keeps at most 12,000
-stars, eight satellites and five simultaneous rings per post.
+Each star represents a post. Older posts enter when someone reacts to them. Direct replies orbit the parent
+and reposts send out rings. A reply also creates its own star. Stars fade after 23 quiet seconds. The display
+keeps at most 12,000 stars, eight satellites and five simultaneous rings per post.
 
 The camera moves toward selected bursts, prioritizing recent posts with readable text. The flare marks the
 featured burst. Use **Next burst** to look around or turn off **Auto focus** to pin a post. Hover over a star
@@ -75,6 +78,31 @@ undoing a reaction only affects the next lookup. A dash means a count was unavai
 undone. The numbers overlap with the API totals and should not be added to them. The card shows distinct
 accounts in three separate ten-second windows. Someone who likes and reposts contributes two reactions but
 only one account in that window.
+
+### Topic map
+
+![The 12 topic groups with lines showing attraction toward active breakouts](../../../docs/images/bluesky-topics.png)
+
+Choose [Topic map](http://127.0.0.1:8860/#map) to see the groups together. Select a flaring star to follow it
+in Starfield. Both views use the same map from Emergent.
+
+| Signal     | How to read it                                                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Position   | The local model compares text with examples for 12 fixed topics. Each has a stable region.                                                                                   |
+| Distance   | Within a topic, similar text tends to land closer together. Distances between topic centers are arbitrary.                                                                   |
+| Size       | Combined likes, replies and reposts on a log scale, capped at 10,000. Breakouts use the live estimate when available. Other posts use reactions observed while active.       |
+| Brightness | Reaction rate over the latest five seconds.                                                                                                                                  |
+| Color      | Orange means more reactions than the preceding five seconds, blue means fewer and white means the same.                                                                      |
+| Gravity    | Lines connect related posts to a breakout in their topic. Stronger semantic matches move farther toward it. The pull fades during the last six seconds of a 20-second burst. |
+
+**Cooling** describes the pace right now. **Grew** on a breakout card records what happened during the ten
+seconds after detection. Both can be true if a post surged and has since slowed down. The star counts
+reactions, while the card counts distinct accounts.
+
+Topic matches are approximate. A like can reference a post whose text never appeared in the stream. Textless
+posts and weak matches stay in the Starfield background at stable positions derived from their IDs. The topic
+map omits them. The model uses up to 128 tokens per post and keeps up to 32,000 classified placements for
+returning posts. It uses existing breakout previews and makes no additional post lookups.
 
 ### Flow
 
@@ -97,13 +125,13 @@ only one account in that window.
    [Jetstream v1 feed](https://github.com/bluesky-social/jetstream-legacy#consuming-jetstream). The socket
    groups incoming frames in 80 ms batches. A disconnect, gap or idle timeout triggers a fresh connection.
    There is no backfill.
-2. Two handlers independently consume `jet.frame`. Traffic classifies new records into four exclusive
+2. Three handlers independently consume `jet.frame`. Traffic classifies new records into four exclusive
    categories and streams `sky.activity` to the SSE sink. Each batch includes the action type and the first 64
    bits of the SHA-256 hash of the target post URI. A new post uses its own URI. These keys let the browser
    attach reactions and alerts to the same star without sending reactor identities. On load, the loopback
-   `/sky` endpoint reads the last 20 seconds of these batches to populate the field. The second handler groups
-   likes, reposts and direct replies by their target post. It counts each account once per post per interval,
-   even if it reacts in several ways.
+   `/sky` endpoint reads the last 24 seconds of activity and map updates to populate the field. The second
+   handler groups likes, reposts and direct replies by their target post. It counts each account once per post
+   per interval, even if it reacts in several ways.
 3. After 20 seconds of warm-up, the example's `Audience` detector compares two sliding ten-second windows on
    every chunk. It updates only posts whose reactions arrived, moved between windows or expired. A post
    crosses the threshold when at least five distinct accounts reacted in the latest window and that count is
@@ -129,6 +157,12 @@ only one account in that window.
    the saved breakout ID in the event store and publishes `sky.focused`. Requests from multiple viewers
    coalesce for 30 seconds. The preview handler publishes `sky.totals` to the SSE sink and the live totals
    handler. This resets the estimate to the latest reported values, independent of the burst timer.
+9. The Python `star-atlas` handler embeds new post text from `jet.frame` and available `sky.preview` excerpts.
+   It combines `sky.activity`, `sky.breakout`, `sky.totals` and `sky.tally` with those embeddings. On incoming
+   chunks, at most once every 300 ms, it sends changed stars in `sky.map` through SSE. Each row contains a
+   short post key, x, y, topic, normalized size and brightness, momentum color, optional attraction target and
+   last activity time. The handler refreshes unchanged positions every 18 seconds for late viewers. Browsers
+   interpolate between updates and control the camera. No vectors or raw text travel in map events.
 
 The read-only adapter in `store.ts` uses the Emergent 0.16 SQLite schema and the default Linux path
 `$XDG_DATA_HOME/emergent/bluesky-live/events.db` (under `~/.local/share` by default). Adjust it if you change
@@ -137,9 +171,12 @@ the engine name, storage location or backend.
 ## Verify locally
 
 Inside this directory, run the following checks. The tests use constructed events and need no live network
-access once imports are cached.
+access once imports and model files are cached.
 
 ```sh
+uv run --script atlas.py --test
+uvx ruff check atlas*.py
+uvx ruff format --check atlas*.py
 deno check *.ts
 deno test
 deno lint

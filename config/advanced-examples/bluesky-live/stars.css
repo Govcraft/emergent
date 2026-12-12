@@ -10,6 +10,7 @@ nav {
   padding: 3px;
 }
 nav button {
+  white-space: nowrap;
   padding: 7px 18px;
   color: var(--muted);
   font: 500 14px system-ui;
@@ -91,8 +92,11 @@ nav button[aria-pressed="true"] {
 .postDot {
   color: #c5dcff;
 }
-.likeDot {
-  color: #ff99b8;
+.coolDot {
+  color: #59b6ff;
+}
+.riseDot {
+  color: #ff9446;
   box-shadow: 0 0 10px 3px !important;
 }
 .key .replyDot, .key .repostDot {
@@ -146,6 +150,11 @@ nav button[aria-pressed="true"] {
   border-radius: 50%;
   background: #ffd592;
   box-shadow: 0 0 12px #ff9464;
+}
+.locator {
+  flex-wrap: wrap;
+  gap: 7px;
+  letter-spacing: 0.06em;
 }
 .locator time {
   font-size: 11px;
@@ -468,5 +477,67 @@ nav button[aria-pressed="true"] {
   }
   .totals td {
     font-size: 16px;
+  }
+}
+
+#mapNote {
+  display: none;
+}
+.map #mapNote {
+  display: block;
+  position: absolute;
+  right: var(--pad);
+  top: 6%;
+  font: 13px system-ui;
+  color: #ccdaf2;
+  text-align: right;
+  pointer-events: none;
+}
+.map #focusBox, .map #tally {
+  display: none;
+}
+.map .key {
+  bottom: 4%;
+}
+@media (max-width: 1100px) {
+  nav button {
+    padding-inline: 10px;
+  }
+  #how span {
+    display: none;
+  }
+  #how {
+    margin: 0;
+  }
+}
+@media (max-width: 800px) {
+  .map #mapNote {
+    left: 0;
+    right: 0;
+    top: 50px;
+    font-size: 11px;
+    text-align: center;
+  }
+  .map .key {
+    bottom: 12px;
+  }
+  .key {
+    gap: 9px;
+    font-size: 10px;
+  }
+  .locator {
+    font-size: 10px;
+  }
+}
+@media (max-width: 389px) {
+  .key {
+    gap: 7px;
+    font-size: 9px;
+  }
+  .key span {
+    gap: 4px;
+  }
+  .map #mapNote {
+    font-size: 10px;
   }
 }

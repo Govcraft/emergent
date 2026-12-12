@@ -10,9 +10,9 @@ The sink reports gaps, idle timeouts and failed runs. See the
 
 ## Bluesky Live
 
-[Watch Bluesky posts light up a starfield](bluesky-live/) or switch to a
-flow of posts, replies, reposts and likes. A second subscriber spots bursts and checks whether
-attention holds for another ten seconds.
+[Watch Bluesky posts light up a starfield](bluesky-live/), explore the topic map or follow the
+flow of posts, replies, reposts and likes. Emergent groups posts with a local multilingual model,
+spots bursts and checks whether attention holds for another ten seconds.
 
 ## Liquidity Ocean
 

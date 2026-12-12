@@ -43,15 +43,18 @@ await runSource(undefined, async (source, signal) => {
     if (path === "/sky") {
       const db = openStore();
       try {
-        const rows = db.prepare(`SELECT timestamp_ms,payload_json FROM events INDEXED BY idx_events_timestamp
-          WHERE timestamp_ms>? AND message_type='sky.activity'
-          ORDER BY timestamp_ms,rowid`).all(Date.now() - 20000);
-        return Response.json(
-          rows.map((r) => [r.timestamp_ms, JSON.parse(String(r.payload_json)).lights]).filter(([, lights]) =>
-            lights
-          ),
-          { headers },
-        );
+        const rows = db.prepare(
+          `SELECT message_type,timestamp_ms,payload_json FROM events INDEXED BY idx_events_timestamp
+          WHERE timestamp_ms>? AND message_type IN ('sky.activity','sky.map')
+          ORDER BY timestamp_ms,rowid`,
+        ).all(Date.now() - 24000);
+        const activity = [], maps = [];
+        for (const row of rows) {
+          const data = JSON.parse(String(row.payload_json));
+          if (row.message_type === "sky.map") maps.push(data);
+          else if (data.lights) activity.push([row.timestamp_ms, data.lights]);
+        }
+        return Response.json({ activity, maps }, { headers });
       } finally {
         db.close();
       }

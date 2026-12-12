@@ -22,6 +22,7 @@
       </div>
       <nav aria-label="Visualization">
         <button id="showSky" aria-pressed="true">Starfield</button>
+        <button id="showMap" aria-pressed="false">Topic map</button>
         <button id="showFlow" aria-pressed="false">Flow</button>
       </nav>
       <div class="controls">
@@ -45,9 +46,10 @@
       <section id="universe" aria-label="Bluesky starfield">
         <canvas
           id="cosmos"
-          aria-label="Each star represents one post. Brightness increases with likes."
+          aria-label="Each star is one post. Larger stars have more reactions. Brighter stars are more active."
         ></canvas>
         <div class="skyRate"><strong id="perSecond">···</strong> actions/s <span id="active"></span></div>
+        <div id="mapNote">Larger stars have more reactions. Brighter stars are gaining them faster.</div>
         <div id="tally" hidden>
           <table aria-label="Reactions to this post">
             <thead>
@@ -93,7 +95,9 @@
           </div>
         </div>
         <div class="key">
-          <span><i class="postDot"></i>Post</span><span><i class="likeDot"></i>Likes brighten</span>
+          <span><i class="riseDot"></i>Rising</span><span><i class="postDot"></i>Steady</span><span><i
+              class="coolDot"
+            ></i>Cooling</span>
           <span><i class="replyDot"></i>Replies orbit</span><span><i class="repostDot"></i>Reposts
             ripple</span>
         </div>
@@ -167,9 +171,10 @@
       <form method="dialog"><button aria-label="Close">✕</button></form>
       <h2>Inside Emergent</h2>
       <p>
-        Each star is one post. Older posts appear when they get a reaction. Likes make them brighter, direct
-        replies add orbiting dots and reposts send out rings. Quiet stars fade. Positions are assigned by post
-        ID.
+        Each star is one post. Size reflects cumulative reactions, using Bluesky totals when available and
+        locally observed counts otherwise. Brightness follows the last five seconds of reactions. Orange means
+        the pace rose from the previous five seconds, blue means it fell and white means it held steady.
+        Replies orbit and reposts send out rings.
       </p>
       <p>
         A burst lights up when Emergent pairs an alert with a preview. The camera follows selected bursts.
@@ -179,8 +184,8 @@
         burst to explore.
       </p>
       <p>
-        One public Bluesky feed powers two independent paths. The streams keep flowing while Emergent checks
-        whether each burst lasts.
+        One public Bluesky feed powers all three views. The streams keep flowing while Emergent checks whether
+        each burst lasts.
       </p>
       <div class="snapshot">
         <small>Last 60 seconds</small>
@@ -193,6 +198,18 @@
         <small id="activity">LIVE ACTIVITY</small><strong>WebSocket → Traffic → SSE</strong><p>
           Incoming events travel in batches. Each light represents a new post, reply, repost or like. Select a
           lane to highlight it. The rate covers the past five seconds.
+        </p>
+      </div>
+      <div class="path">
+        <small>TOPIC MAP</small><strong>Post text → Local model → Shared map</strong>
+        <p>
+          Emergent groups posts into 12 topics. Within each group, similar posts tend to be closer. Lines show
+          which posts a breakout is pulling toward it. The pull fades after 20 seconds. Select a flaring star
+          to follow it.
+        </p>
+        <p>
+          Topic labels are estimates. Posts without a clear match stay in the Starfield background. Their
+          positions have no topic meaning.
         </p>
       </div>
       <div class="path">
