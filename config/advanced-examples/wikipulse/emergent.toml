@@ -1,0 +1,24 @@
+# Run from the repository root. See README.md here for the browser setup.
+[engine]
+name = "wikipulse"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "wikipedia"
+path = "uv"
+args = [
+  "run", "--no-project", "--python", ">=3.12", "--with", "emergent-client==0.16.0",
+  "config/advanced-examples/wikipulse/edits.py"
+]
+publishes = ["article.changed"]
+# A remote stream can close normally or fail. Reconnect in either case.
+restart = "always"
+restart_backoff_ms = 4000
+
+[[sinks]]
+name = "browser"
+path = "~/.local/share/emergent/primitives/bin/sse-sink"
+args = ["--port", "8819", "--allow-origin", "http://127.0.0.1:8818"]
+subscribes = ["article.changed"]

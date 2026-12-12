@@ -8,6 +8,12 @@ A Python handler streams cargo-nextest output to a TypeScript console sink.
 The sink reports gaps, idle timeouts and failed runs. See the
 [setup and run guide](../../docs/streaming.md#try-it-with-a-live-test-run).
 
+## WikiPulse
+
+Watch live Wikipedia revisions spiral inward from language codes. A Python
+source publishes one event per revision to the marketplace SSE sink.
+[Run the pipeline or preview recorded edits offline](wikipulse/).
+
 ## system-monitor
 
 Six exec-sources poll system metrics (CPU, memory, load, disk usage, disk I/O, network I/O) on independent intervals. All converge on a stateful Python handler that computes per-second rates from cumulative counters (fan-in), then fans out to a live SSE dashboard and console output.

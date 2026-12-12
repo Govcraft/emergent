@@ -176,15 +176,7 @@ emergent --config ./config/examples/websocket-echo.toml
 
 ## Advanced Examples
 
-These pipelines demonstrate event-driven patterns beyond linear chains. Each includes a custom handler (Python or Rust script) alongside marketplace primitives.
-
-### Prerequisites
-
-```bash
-emergent marketplace install exec-source exec-sink sse-sink
-```
-
----
+These examples combine SDK primitives with marketplace tools. Each guide lists the prerequisites for its pipeline.
 
 ### test-progress
 
@@ -192,6 +184,18 @@ Watch a Python handler publish each line of a live Rust test run to a
 TypeScript sink. One run shares a trace from the trigger to the final status.
 The sink reports missing lines separately from test failures. Follow the
 [local setup and run guide](streaming.md#try-it-with-a-live-test-run).
+
+---
+
+### WikiPulse
+
+[Run WikiPulse](../config/advanced-examples/wikipulse/) to watch article
+edits move from a Python source through the marketplace SSE sink to a
+browser. Filter by language, hide bot edits and open any listed revision.
+Each event carries a complete revision summary. A built-in recording also
+lets you explore the dashboard offline.
+
+![WikiPulse showing recorded Wikipedia edits by language](images/wikipulse.png)
 
 ---
 
@@ -209,6 +213,7 @@ exec-source (net-io)  ──┘
 ```
 
 ```bash
+emergent marketplace install exec-source exec-sink sse-sink
 emergent --config ./config/advanced-examples/system-monitor/emergent.toml
 # Open http://localhost:8080 to see live metrics with sparkline charts
 ```

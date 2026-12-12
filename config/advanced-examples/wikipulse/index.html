@@ -1,0 +1,992 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>WikiPulse · A minute of Wikipedia</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #ecf4fa;
+        --dim: #95a5bd;
+        --sea: #59f0d4;
+        --red: #ff8574;
+        --gold: #ffda77;
+        --line: #243144;
+        --mono: ui-monospace, "DejaVu Sans Mono", monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: radial-gradient(ellipse at 28% 49%, #101d31, transparent 53%), #080e18;
+        color: var(--ink);
+        font:
+          15px system-ui,
+          sans-serif;
+      }
+      main {
+        width: min(1420px, 94%);
+        margin: auto;
+      }
+      header,
+      nav,
+      footer,
+      .row,
+      .filters,
+      .key {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      header,
+      footer,
+      .row {
+        justify-content: space-between;
+      }
+      header {
+        padding: 20px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        font-size: 23px;
+        letter-spacing: -1px;
+        font-weight: 650;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand i {
+        width: 29px;
+        height: 29px;
+        display: block;
+        border: 2px solid var(--sea);
+        border-radius: 100%;
+        box-shadow: inset 5px -4px 0 -2px var(--sea);
+        transform: rotate(-34deg);
+      }
+      .brand span {
+        font-weight: 350;
+        color: var(--sea);
+        margin-left: -10px;
+      }
+      small,
+      .eyebrow,
+      .key,
+      .lang,
+      .size,
+      time,
+      footer {
+        font: 11px var(--mono);
+        letter-spacing: 0.055em;
+        color: var(--dim);
+      }
+      .status {
+        text-transform: uppercase;
+        font: 12px var(--mono);
+        color: var(--gold);
+      }
+      .status.live {
+        color: var(--sea);
+      }
+      button,
+      select {
+        font: 13px system-ui;
+        color: var(--ink);
+        background: #111d2c;
+        border: 1px solid #334258;
+        border-radius: 7px;
+        padding: 8px 12px;
+        cursor: pointer;
+      }
+      button:hover,
+      select:hover,
+      button[aria-pressed="true"] {
+        background: #22324a;
+        color: #fff;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--sea);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+        gap: 3vw;
+        align-items: center;
+        padding: 2vh 0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        position: absolute;
+        inset: 0;
+      }
+      .sky {
+        width: min(100%, 77vh);
+        aspect-ratio: 1;
+        position: relative;
+        margin: auto;
+      }
+      .key {
+        justify-content: center;
+        gap: 16px;
+        letter-spacing: 0;
+      }
+      .key b {
+        font-weight: 400;
+      }
+      .key b:before {
+        content: "";
+        background: var(--c);
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-right: 6px;
+      }
+      h1 {
+        font:
+          normal clamp(36px, 4vw, 62px)/1.02 Georgia,
+          serif;
+        letter-spacing: -0.045em;
+        margin: 14px 0;
+      }
+      h1 em {
+        color: var(--sea);
+      }
+      p {
+        color: #acbcd2;
+        line-height: 1.55;
+        margin: 0 0 16px;
+        max-width: 46ch;
+      }
+      .filters {
+        margin: 20px 0 14px;
+      }
+      .filters button {
+        padding: 6px 11px;
+      }
+      .filters select {
+        min-width: 0;
+        max-width: 50%;
+        padding: 6px 9px;
+      }
+      #feed {
+        height: 308px;
+        overflow: hidden;
+        border-top: 1px solid var(--line);
+        margin-top: 10px;
+        mask-image: linear-gradient(#000 86%, transparent);
+      }
+      .entry {
+        display: grid;
+        align-items: center;
+        grid-template-columns: 49px minmax(0, 1fr) auto;
+        gap: 6px;
+        height: 44px;
+        border-bottom: 1px solid #1a2739;
+        text-decoration: none;
+        color: #e2eaf7;
+      }
+      .entry:hover {
+        background: #1b2b43;
+      }
+      .entry span:nth-child(2) {
+        text-overflow: ellipsis;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .lang {
+        color: #a8b9d2;
+        overflow: hidden;
+      }
+      .size {
+        letter-spacing: 0;
+      }
+      .bot {
+        font-size: 9px;
+        color: #a0b7d5;
+        border: 1px solid #455269;
+        border-radius: 3px;
+        padding: 1px 3px;
+        margin-left: 6px;
+      }
+      footer {
+        padding: 17px 0;
+        border-top: 1px solid var(--line);
+        font-size: 11px;
+        letter-spacing: 0;
+        line-height: 1.6;
+      }
+      footer a {
+        color: #bdd0ec;
+      }
+      .waiting {
+        padding-top: 24px;
+        line-height: 1.6;
+        color: var(--dim);
+      }
+      @media (max-height: 780px) and (min-width: 851px) {
+        #feed {
+          height: 220px;
+        }
+        h1 {
+          font-size: 40px;
+        }
+        .sky {
+          width: min(100%, 72vh);
+        }
+      }
+      @media (max-width: 850px) {
+        main {
+          width: 92%;
+        }
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 30px;
+        }
+        .sky {
+          width: min(100%, 570px);
+          margin: 0 auto;
+        }
+        header {
+          padding: 12px 0;
+        }
+        .brand {
+          font-size: 19px;
+        }
+        .key {
+          gap: 9px;
+          font-size: 10px;
+        }
+        .status {
+          font-size: 10px;
+        }
+        nav {
+          gap: 7px;
+        }
+        nav select,
+        nav button {
+          padding: 6px 8px;
+          font-size: 12px;
+        }
+        h1 {
+          font-size: 37px;
+        }
+        .eyebrow {
+          font-size: 10px;
+        }
+        #feed {
+          height: 260px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          scroll-behavior: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand"><i></i>Wiki<span>Pulse</span></div>
+        <div class="status" id="state" role="status">Connecting</div>
+        <nav>
+          <select id="mode" aria-label="Data source">
+            <option value="direct">Wikipedia live</option>
+            <option value="replay">Recorded edits</option>
+            <option value="engine">Emergent SSE</option></select
+          ><button id="pause">Pause</button><button id="full" aria-label="Toggle fullscreen">⛶</button>
+        </nav>
+      </header>
+      <div class="layout">
+        <section>
+          <div class="sky">
+            <canvas
+              id="sky"
+              aria-label="Wikipedia edits spiral inward from their language codes. Larger changes in byte count reach deeper rings."
+            ></canvas>
+          </div>
+          <div class="key">
+            <b style="--c: #59f0d4">Grew</b><b style="--c: #ff8574">Shrank</b
+            ><b style="--c: #ffda77">New article</b><b style="--c: #97abff">Same size</b>
+          </div>
+        </section>
+        <aside>
+          <div class="eyebrow" id="stats">LAST 60 SECONDS</div>
+          <h1>Wikipedia,<br /><em>as it changes.</em></h1>
+          <p>
+            Each edit starts at a language code. Small changes stay near the rim. The four inner rings mark
+            changes of 10, 100, 1,000 and 10,000 bytes. Tap a code to isolate it.
+          </p>
+          <div class="filters">
+            <select id="language" aria-label="Language edition">
+              <option value="">All languages</option></select
+            ><button id="bots" aria-pressed="false">Hide bots</button>
+          </div>
+          <div class="row"><small>LATEST REVISIONS ↗</small><small>NET BYTES</small></div>
+          <div id="feed"></div>
+        </aside>
+      </div>
+      <footer>
+        <span id="source">Connecting to Wikimedia…</span
+        ><span
+          >Data from
+          <a
+            href="https://wikitech.wikimedia.org/wiki/Event_Platform/EventStreams_HTTP_Service"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Wikimedia EventStreams</a
+          >
+          · Article titles link to revisions. Activity can be incomplete.</span
+        >
+      </footer>
+    </main>
+    <script>
+      "use strict";
+      // UTC seconds, language, title, net bytes, bot, new article, revision ID.
+      // prettier-ignore
+      const recorded = [
+        [1797034589, "sr", "Офанзива у долини Араса", 249, true, false, 31969711],
+        [1797034591, "fr", "Suzuki GSX-R 750", 990, false, false, 242200293],
+        [1797034591, "en", "Kyle Van Noy", 0, false, false, 1391032489],
+        [1797034592, "it", "Mona Lisa", 1, false, false, 153786550],
+        [1797034592, "en", "Enow Etta", 107, false, false, 1391032494],
+        [1797034592, "ko", "안형환", -2, true, false, 42975748],
+        [1797034592, "it", "Sajanogorsk", 159, true, false, 153786551],
+        [1797034592, "en", "Network18 Group", -192, false, false, 1391032496],
+        [1797034593, "kaa", "64286 2001 UO7", 24, true, false, 699932],
+        [1797034593, "en", "Beşiktaş Atatürk Anatolian High School", 23, false, false, 1391032495],
+        [1797034593, "en", "Samuel Ekundayo Alao", 471, false, false, 1391032498],
+        [1797034594, "de", "Communications Security Establishment Canada", 4, false, false, 272980811],
+        [1797034594, "ja", "ピリ・ペーニャ", -61, false, false, 112115671],
+        [1797034594, "en", "Possibly Maybe", 31, false, false, 1391032502],
+        [1797034594, "es", "Nico Paz", -9, false, false, 176705775],
+        [1797034594, "en", "Prometheus", 30, false, false, 1391032505],
+        [1797034594, "en", "2008 United States House of Representatives elections in Texas", 0, false, false, 1391032516],
+        [1797034595, "de", "Clara S. Rueprich", 82, false, false, 272980812],
+        [1797034595, "en", "Patricia Taea", 134, false, false, 1391032509],
+        [1797034595, "en", "Indus script", -278, false, false, 1391032503],
+        [1797034596, "gl", "Pombal (edificio)", 4, false, false, 7823595],
+        [1797034596, "de", "Barış Manço", -15, false, false, 272980813],
+        [1797034596, "en", "Carolina Chocolate Drops", -39, false, false, 1391032510],
+        [1797034596, "ceb", "Māsdāri Pahār", 16, true, false, 37556097],
+        [1797034597, "nl", "Ingrid Delagrange", 55, false, false, 72391605],
+        [1797034597, "ko", "당천진우견애정", -1, true, false, 42975749],
+        [1797034597, "fa", "لا نول-لا-لیر", 2088, true, true, 45197418],
+        [1797034597, "zh", "查尔斯·爱德华·斯图亚特", 119, false, false, 96068082],
+        [1797034598, "en", "Star Wars: Knights of the Old Republic Remake", 4, false, false, 1391032515],
+        [1797034598, "ru", "Григорьев, Юрий Владимирович (книговед)", 124, true, false, 156624812],
+        [1797034598, "fr", "Rubén Magnano", 22, true, false, 242200294],
+        [1797034598, "it", "Sajanskij (insediamento urbano)", 159, true, false, 153786552],
+        [1797034598, "en", "Grassfield High School", 0, false, false, 1391032519],
+        [1797034598, "ja", "アジ化臭素", 7223, false, true, 112115674],
+        [1797034599, "eu", "El hombre cooperativo. Pensamiento de Arizmendiarrieta", -3, false, false, 12183958],
+        [1797034599, "fr", "Marcelle Yrven", 6788, false, false, 242200295],
+        [1797034599, "ceb", "Māsindpāla Konda", 16, true, false, 37556098],
+        [1797034600, "en", "Euless, Texas", 112, false, false, 1391032523],
+        [1797034601, "ar", "غلينا والاس", 814, true, false, 78540063],
+        [1797034601, "ja", "楯状火山", 2, true, false, 112115675],
+        [1797034601, "en", "Ladies vs Ricky Bahl", 0, false, false, 1391032526],
+        [1797034602, "fr", "Pedro Homem Pereira", 260, false, false, 242200296],
+        [1797034602, "en", "Speed climbing", -2, false, false, 1391032531],
+        [1797034603, "kaa", "64281 2001 TL237", 24, true, false, 699933],
+        [1797034603, "ko", "이효리의 음반 외 활동 목록", -2, true, false, 42975750],
+        [1797034603, "hy", "HTX", 147, true, false, 11035170],
+        [1797034604, "ru", "Григорьев, Юрий Григорьевич", 0, true, false, 156624813],
+        [1797034604, "en", "Angela Rye", 12, false, false, 1391032534],
+        [1797034604, "en", "Iceland women's national football team", -69, false, false, 1391032535],
+        [1797034605, "ja", "上田美和", 3, false, false, 112115676],
+        [1797034605, "zh", "西沃石窟", 20, false, false, 96068083],
+        [1797034605, "ar", "بكسل 10 برو", 1443, true, false, 78540064],
+        [1797034605, "ar", "كينيث دبليو. فريمان", 777, true, false, 78540065],
+        [1797034605, "en", "Peter Francisco", 54, false, false, 1391032536],
+        [1797034606, "ja", "微分の記法", 4, false, false, 112115677],
+        [1797034606, "en", "Illse Davids", 109, false, false, 1391032541],
+        [1797034606, "ceb", "Māsnapāt", 16, true, false, 37556099],
+        [1797034607, "ja", "メリチェル・マス", -55, false, false, 112115678],
+        [1797034607, "ko", "겨레말큰사전남북공동편찬사업회", -1, true, false, 42975751],
+        [1797034607, "en", "Ukyo Katayama", -1, false, false, 1391032546],
+        [1797034607, "de", "John Boyne", 650, false, false, 272980815],
+        [1797034607, "en", "Robert Angus Keane", 218, false, false, 1391032548],
+        [1797034608, "de", "Soul-Food Vocalist", 51, false, false, 272980816],
+        [1797034608, "es", "Club Atlético Boca Juniors (fútbol femenino)", 10, false, false, 176705777],
+        [1797034609, "gl", "Pombal (edificio)", -24, false, false, 7823596],
+        [1797034610, "es", "Heinz Klingenberg (actor)", 176, true, false, 176705778],
+        [1797034610, "en", "Naomi Whitehead", 3, false, false, 1391032553],
+        [1797034610, "fa", "سییپ", 2410, true, true, 45197419],
+        [1797034611, "it", "Wilton", 154, false, false, 153786553],
+        [1797034611, "ko", "레슬콘", 178, true, false, 42975752],
+        [1797034611, "ar", "متلازمة البالغين", 113, false, false, 78540066],
+        [1797034612, "ko", "그랑프리", -1, true, false, 42975754],
+        [1797034612, "en", "Avyakta", -1, false, false, 1391032556],
+        [1797034612, "en", "Magdiel", 23, false, false, 1391032559],
+        [1797034612, "it", "Sajid Javid", 14, true, false, 153786554],
+        [1797034613, "kaa", "64279 2001 TF233", 24, true, false, 699934],
+        [1797034614, "en", "Mariya Baklakova", 137, false, false, 1391032562],
+        [1797034614, "pt", "Star Wars: Galactic Racer", 5, false, false, 73690664],
+        [1797034614, "ceb", "Mīrukonā", 16, true, false, 37556100],
+        [1797034614, "en", "Teseo Tesei", 5, false, false, 1391032560],
+        [1797034615, "en", "Vivian C. McAlister", 5, false, false, 1391032564],
+        [1797034615, "zh", "梁黎明", 2, true, false, 96068084],
+        [1797034615, "fr", "Ras al-Bassit", 1125, false, false, 242200298],
+        [1797034615, "en", "Harindranath Chattopadhyay", 281, false, false, 1391032565],
+        [1797034616, "ur", "نعمان بن حمیضہ بارقی", 7, true, false, 12424996],
+        [1797034616, "th", "สุริยะ จึงรุ่งเรืองกิจ", 349, false, false, 13468630],
+        [1797034616, "en", "Faye Carol", 0, false, false, 1391032573],
+        [1797034617, "de", "Psychosoziale Versorgung von Kindern und Jugendlichen", -16, false, false, 272980818],
+        [1797034617, "ko", "김다나", -1, true, false, 42975755],
+        [1797034617, "en", "Steps (film)", 41, false, false, 1391032571],
+        [1797034618, "fa", "چندهمسری", 257, true, false, 45197420],
+        [1797034619, "en", "Mert Hulbert", 25, false, false, 1391032574],
+        [1797034619, "it", "Sajjad Barzi", 426, true, false, 153786555],
+        [1797034620, "es", "Rafael José Díaz-Balart", -6, false, false, 176705780],
+        [1797034620, "ru", "Мартин Вагнер (фильм)", 6458, false, true, 156624814],
+        [1797034620, "en", "Moon Young-hui", 135, false, false, 1391032576],
+        [1797034620, "en", "Robbie Hourmont", -46, false, false, 1391032577],
+        [1797034620, "en", "Unit 777", -6, false, false, 1391032578],
+        [1797034620, "ceb", "Mūdu Parē", 16, true, false, 37556101],
+        [1797034621, "gl", "Pombal (edificio)", 5, false, false, 7823597],
+        [1797034621, "en", "List of Cuban provinces by Human Development Index", 452, false, false, 1391032579],
+        [1797034622, "ko", "나는 바다의 아들", -1, true, false, 42975756],
+        [1797034622, "en", "Mary Pickford", 0, false, false, 1391032586],
+        [1797034623, "kaa", "64276 2001 TW218", 24, true, false, 699935],
+        [1797034623, "pt", "So Get Up (canção de Ithaka)", 536, false, false, 73690666],
+        [1797034623, "ca", "Lutz Heßlich", 137, true, false, 39278969],
+        [1797034623, "en", "Viktor Yushchenko", 484, false, false, 1391032582],
+        [1797034623, "fa", "لا نول-لا-سا", 1956, true, true, 45197421],
+        [1797034624, "it", "Sajjad Mehrabi", 205, true, false, 153786556],
+        [1797034624, "gl", "Lista de Wikipedias", 0, false, false, 7823598],
+        [1797034625, "en", "Hurricane Frances", -1, false, false, 1391032588],
+        [1797034625, "en", "AI safety", 48, false, false, 1391032587],
+        [1797034625, "en", "2004 United States House of Representatives elections in Texas", 0, false, false, 1391032593],
+        [1797034626, "pt", "Liga Nacional de Futsal", 76, false, false, 73690668],
+        [1797034626, "ceb", "Nadnār", 16, true, false, 37556102],
+        [1797034627, "ko", "운군일", -1, true, false, 42975757],
+        [1797034627, "pt", "A. L. Lloyd", 4120, false, false, 73690669],
+        [1797034627, "cy", "Mazinger Z Vs Cadfridog y Tywyllwch", 64, true, false, 16056165],
+        [1797034627, "cy", "Exeter, Rhode Island", -82, true, false, 16056166],
+        [1797034627, "es", "Heinz Lindner", 148, true, false, 176705783],
+        [1797034627, "it", "X Factor (Italia) (ventesima edizione)", -4, false, false, 153786557],
+        [1797034628, "tr", "2002-03 Copa del Rey", 50, false, false, 38807756],
+        [1797034628, "en", "New Zealand NBL Assist Champion", 330, false, false, 1391032591],
+        [1797034629, "ja", "アリサ・オソヒナ", -176, false, false, 112115679],
+        [1797034629, "en", "2026 NCAA Division I FBS football season", -26, false, false, 1391032602],
+        [1797034630, "en", "In the Whale", 9, false, false, 1391032596],
+        [1797034630, "de", "Merkel-Raute", -133, false, false, 272980820],
+        [1797034631, "en", "TV Land", -45, false, false, 1391032599],
+        [1797034631, "en", "Geffen Records discography", 45, false, false, 1391032598],
+        [1797034632, "pt", "Star Trace", 20, true, false, 73690670],
+        [1797034632, "ko", "우궈전", -1, true, false, 42975758],
+        [1797034633, "kaa", "64274 2001 TN209", 24, true, false, 699936],
+        [1797034633, "es", "Ramón Valls", -6, false, false, 176705786],
+        [1797034633, "ceb", "Nadum Gutta", 16, true, false, 37556103],
+        [1797034633, "en", "Aida Osman", 236, false, false, 1391032606],
+        [1797034634, "zh", "西沃石窟", 6, false, false, 96068085],
+        [1797034634, "fr", "Scotinella californica", -23, false, false, 242200302],
+        [1797034635, "en", "Richard David Vine", 62, false, false, 1391032607],
+        [1797034635, "sv", "Nazityskland", 145, true, false, 59978103],
+        [1797034635, "en", "Blackout! 2", 1, false, false, 1391032609],
+        [1797034635, "fa", "سوئیزی-لو-فران", 2032, true, true, 45197422],
+        [1797034637, "es", "Heinz Maier-Leibnitz", 354, true, false, 176705787],
+        [1797034638, "tr", "2002-03 Copa del Rey", -38, false, false, 38807758],
+        [1797034638, "es", "Ana de San Agustín", 324, false, false, 176705788],
+        [1797034638, "ko", "이규정 (1941년)", -2, true, false, 42975759],
+        [1797034638, "en", "La Voz (Spanish TV series) season 13", 45, false, false, 1391032614],
+        [1797034638, "ja", "ガジ・ガジエフ", 1, true, false, 112115680],
+        [1797034638, "ar", "مارشا كوتريل", 2834, true, false, 78540067],
+        [1797034639, "fr", "Ras al-Bassit", 4, false, false, 242200303],
+        [1797034639, "ga", "Corn Domhanda FIFA na mBan 2027", 304, false, false, 1344083],
+        [1797034640, "en", "Luc-André Godbout", 2261, false, false, 1391032620],
+        [1797034640, "en", "Coombe Boys' School", -4, false, false, 1391032618],
+        [1797034640, "en", "Sailorr", 1, false, false, 1391032619],
+        [1797034640, "en", "Val d'Isère Skiing and Snowboarding", 14, false, false, 1391032617],
+        [1797034640, "en", "Charlie Weis Jr.", 560, false, false, 1391032621],
+        [1797034641, "ar", "المردم (البيضاء)", 0, false, false, 78540068],
+        [1797034642, "en", "Mischocarpus exangulatus", -109, false, false, 1391032623],
+        [1797034642, "ceb", "Nalla Konda (bukid sa Indiya, State of Andhra Pradesh, lat 16,83, long 80,78)", 16, true, false, 37556104],
+        [1797034642, "en", "Last Judgment", -508, false, false, 1391032625],
+        [1797034643, "kaa", "64272 2001 TZ202", 24, true, false, 699937],
+        [1797034643, "ko", "심규언", -2, true, false, 42975760],
+        [1797034643, "en", "Don McLean", -4, false, false, 1391032626],
+        [1797034643, "pt", "Phenomenon (filme)", 2, false, false, 73690672],
+        [1797034644, "ceb", "Talaan sa mga telebisyon ug radyo estasyon sa Kaulohang Sugbo", 3, false, false, 37556105],
+        [1797034644, "fr", "Scotinella californica", 53, false, false, 242200306],
+        [1797034644, "tr", "2002-03 Copa del Rey", -38, false, false, 38807759],
+        [1797034644, "en", "Board of Investment (Pakistan)", 1, false, false, 1391032631],
+        [1797034644, "en", "Network18 Group", -20, false, false, 1391032632],
+        [1797034645, "pt", "Presstitute", -19, false, false, 73690673],
+        [1797034645, "it", "Sak'art'velos sanapiro dats'va", 43, true, false, 153786558],
+        [1797034645, "en", "Jimmy (2026 film)", 0, false, false, 1391032636],
+        [1797034646, "sv", "Jekaterina Nelidova", 31, false, false, 59978104],
+        [1797034646, "fr", "Dan Wilson", -6, false, false, 242200307],
+        [1797034646, "en", "The Tenderfoot's Money", 58, false, false, 1391032639],
+        [1797034646, "en", "Larry Ragland", -6, false, false, 1391032638],
+        [1797034646, "ceb", "Nalla Konda (bukid sa Indiya, State of Andhra Pradesh, lat 17,30, long 81,95)", 16, true, false, 37556106],
+        [1797034647, "de", "Oleg Gerassimowitsch Peressypkin", 34, false, false, 272980821],
+        [1797034647, "ko", "후쿠오카 (영화)", -6, true, false, 42975761],
+        [1797034647, "fr", "Lieutenant-gouverneur du Québec", 33, false, false, 242200308],
+        [1797034647, "en", "Hyderabad Kingsmen", 3, false, false, 1391032641],
+        [1797034648, "en", "Enow (name)", 54, false, false, 1391032642],
+        [1797034648, "ha", "Matiyu E. Mayu", 9, false, false, 1001736],
+        [1797034648, "en", "North African Cup", 374, false, false, 1391032644],
+        [1797034648, "en", "Mnesictena marmarina", 153, false, false, 1391032646],
+        [1797034648, "fa", "نوادان-له-فرو", 2082, true, true, 45197423],
+        [1797034648, "en", "2026 Yemen offensives", 3, false, false, 1391032657],
+        [1797034649, "fa", "اسکای‌دنس", -19, false, false, 45197424],
+        [1797034650, "fr", "Simão de Brito", 238, false, false, 242200310],
+        [1797034650, "ja", "牧野輝智", 96, false, false, 112115681],
+        [1797034650, "en", "Confessor (band)", 9, false, false, 1391032652],
+        [1797034650, "en", "2002 United States House of Representatives elections in Texas", 0, false, false, 1391032665],
+        [1797034652, "ko", "제5회 전국동시지방선거 부산 서구의회", -2, true, false, 42975762],
+        [1797034652, "ja", "THE JEWELRY", -2, false, false, 112115682],
+        [1797034652, "id", "Menteri Pekerjaan Umum dan Perumahan Rakyat Indonesia", 0, false, false, 30312873],
+        [1797034652, "en", "Austin Montego", 2, false, false, 1391032659],
+        [1797034652, "ceb", "Nalla Konda (bukid sa Indiya, State of Andhra Pradesh, lat 17,37, long 82,43)", 16, true, false, 37556107],
+        [1797034653, "kaa", "64271 2001 TV202", 24, true, false, 699938],
+        [1797034653, "fr", "Échappement (horlogerie)", 469, true, false, 242200312],
+        [1797034654, "ja", "イマノル・プラダレス", -68, false, false, 112115683],
+        [1797034655, "mk", "IC 267", 43, true, false, 5679960],
+        [1797034655, "en", "New Zealand NBL Assist Champion", 281, false, false, 1391032663],
+        [1797034655, "fr", "Bombes 2 Bal", 0, false, false, 242200313],
+        [1797034655, "en", "Daniel Chávez Morán", 4, true, false, 1391032666],
+        [1797034655, "nl", "Keolis Nederland", -1, true, false, 72391606],
+        [1797034655, "en", "Cameroon women's national football team", -73, false, false, 1391032664],
+        [1797034656, "en", "Kaliotoxin", 35, false, false, 1391032669],
+        [1797034656, "it", "Sakae (metropolitana di Nagoya)", 220, true, false, 153786559],
+        [1797034656, "en", "Mandelbrot set", 29, false, false, 1391032672],
+        [1797034657, "ru", "Цур, Цви", 17, false, false, 156624816],
+        [1797034657, "fr", "Scotinella californica", 41, false, false, 242200314],
+        [1797034657, "ko", "오션검", -1, true, false, 42975763],
+        [1797034658, "en", "State Guest House (Pakistan)", 315, false, false, 1391032673],
+        [1797034658, "en", "The Andromeda Strain (film)", 53, false, false, 1391032675],
+        [1797034659, "ar", "جيفري إبستين وميمات الإنترنت", 921, false, true, 78540069],
+        [1797034659, "ceb", "Nalla Konda (bukid sa Indiya, State of Andhra Pradesh, lat 17,50, long 82,68)", 16, true, false, 37556108],
+        [1797034660, "ja", "セーチェーニ鎖橋", 29, false, false, 112115684],
+        [1797034660, "pl", "Jar Jar Binks", 88, false, false, 81492790],
+        [1797034661, "en", "Larry Ragland", 3, false, false, 1391032681],
+        [1797034661, "sv", "Vera Popova", 31, false, false, 59978105],
+        [1797034661, "fa", "نوادان-لا-وزول", 2114, true, true, 45197426],
+        [1797034662, "fr", "Séchoir à noix", 135, true, false, 242200316],
+        [1797034662, "ko", "판웨이보", -1, true, false, 42975764],
+        [1797034663, "kaa", "64270 2001 TA197", 24, true, false, 699939],
+        [1797034663, "et", "Brian Jones", 66, false, false, 7292563],
+        [1797034664, "es", "Rodete", -6, false, false, 176705790],
+        [1797034665, "ro", "Mendele Moher Sfarim", 277, false, false, 18244743]
+      ];
+      const get = (id) => document.getElementById(id),
+        mode = get("mode"),
+        statusEl = get("state"),
+        sourceEl = get("source"),
+        language = get("language"),
+        feed = get("feed"),
+        canvas = get("sky"),
+        ctx = canvas.getContext("2d");
+      const remote = "https://stream.wikimedia.org/v2/stream/recentchange",
+        local = "http://127.0.0.1:8819/events";
+      const TAU = 2 * Math.PI,
+        colors = ["#59f0d4", "#ff8574", "#ffda77", "#97abff"];
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let events = [],
+        shown = [],
+        langs = new Map(),
+        conn = null,
+        timer,
+        playing = true,
+        hiddenBots = false,
+        now = 0,
+        last = performance.now(),
+        index = 0,
+        offset = 0,
+        dirty = true,
+        recent = 0,
+        hover = false,
+        wasLive = false;
+      const base = recorded[0][0],
+        period = (recorded.at(-1)[0] - base + 1) * 1000;
+      let labelsAt = [];
+      let names;
+      try {
+        names = new Intl.DisplayNames(["en"], { type: "language" });
+      } catch {}
+      function pretty(code) {
+        try {
+          return names?.of(code) || code;
+        } catch {
+          return code;
+        }
+      }
+      function status(label, live = false) {
+        statusEl.textContent = "● " + label;
+        statusEl.classList.toggle("live", live);
+      }
+      const rim = 340,
+        innerRing = 97,
+        minDepth = 10;
+      function byteWeight(delta) {
+        return Math.min(1, Math.log1p(Math.abs(delta)) / Math.log1p(10000));
+      }
+      function endRadius(weight) {
+        return rim - minDepth - (rim - minDepth - innerRing) * weight;
+      }
+      const guides = [10, 100, 1000, 10000].map((bytes) => endRadius(byteWeight(bytes)));
+      function add(d, at = now) {
+        if (
+          !d ||
+          ["test", "test2"].includes(d.lang) ||
+          !/^[a-z0-9-]{1,18}$/.test(d.lang) ||
+          typeof d.title !== "string" ||
+          !Number.isFinite(d.delta)
+        )
+          return;
+        if (!langs.has(d.lang)) {
+          langs.set(d.lang, langs.size * 2.39996323 - Math.PI / 2);
+          const o = new Option(pretty(d.lang) + " (" + d.lang + ")", d.lang);
+          language.add(
+            o,
+            Array.from(language.options)
+              .slice(1)
+              .find((v) => v.text.localeCompare(o.text) > 0) || null,
+          );
+        }
+        const weight = byteWeight(d.delta),
+          seed = ((Number(d.revision) || events.length) * 0.61803399) % 1;
+        events.push({
+          ...d,
+          at,
+          angle: langs.get(d.lang),
+          weight,
+          seed,
+          color: colors[d.created ? 2 : d.delta > 0 ? 0 : d.delta < 0 ? 1 : 3],
+        });
+        if (events.length > 2500) events.shift();
+        dirty = true;
+      }
+      function replay() {
+        while (true) {
+          const [t, lang, title, delta, bot, created, revision] = recorded[index],
+            at = offset + 1000 * (t - base);
+          if (at > now) break;
+          add({ lang, title, delta, bot, created, revision }, at);
+          if (++index === recorded.length) {
+            index = 0;
+            offset += period;
+          }
+        }
+      }
+      function start(why = "") {
+        conn?.close();
+        conn = null;
+        clearTimeout(timer);
+        events = [];
+        shown = [];
+        langs.clear();
+        language.options.length = 1;
+        dirty = true;
+        now = 0;
+        index = 0;
+        offset = 0;
+        playing = true;
+        wasLive = false;
+        get("pause").textContent = "Pause";
+        if (mode.value === "replay") {
+          status("Recorded · looping");
+          sourceEl.textContent =
+            why + "Recorded " + new Date(base * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+          now = Math.min(34000, period / 2);
+          replay();
+          return;
+        }
+        const engine = mode.value === "engine";
+        const originLabel = engine
+          ? "Local Emergent · 127.0.0.1:8819 · article.changed"
+          : "Direct browser feed · Wikipedia article edits and creations";
+        sourceEl.textContent = originLabel;
+        status("Connecting");
+        const s = (conn = new EventSource(engine ? local : remote));
+        function timeout() {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (s !== conn || !playing) return;
+            if (engine) {
+              status("No local edits");
+              sourceEl.textContent = "Start the local pipeline or select Wikipedia live.";
+            } else {
+              mode.value = "replay";
+              start("Live feed unavailable. ");
+            }
+          }, 14000);
+        }
+        timeout();
+        s.onerror = () => {
+          if (s === conn && playing) {
+            status("Reconnecting");
+            if (wasLive) {
+              wasLive = false;
+              timeout();
+            }
+          }
+        };
+        s.onmessage = (e) => {
+          if (s !== conn || !playing) return;
+          let d;
+          try {
+            d = JSON.parse(e.data);
+          } catch {
+            return;
+          }
+          if (engine) {
+            if (d.type !== "article.changed") return;
+            d = d.payload;
+          } else {
+            if (
+              !d.server_name?.endsWith(".wikipedia.org") ||
+              d.namespace !== 0 ||
+              !["edit", "new"].includes(d.type)
+            )
+              return;
+            d = {
+              lang: d.server_name.split(".")[0],
+              title: d.title,
+              revision: d.revision?.new,
+              bot: d.bot,
+              created: d.type === "new",
+              delta: (d.length?.new || 0) - (d.length?.old || 0),
+            };
+          }
+          add(d);
+          sourceEl.textContent = originLabel;
+          wasLive = true;
+          status(engine ? "Live · Emergent" : "Live · Wikimedia", true);
+          timeout();
+        };
+      }
+      function refresh() {
+        events = events.filter((d) => now - d.at < 60000);
+        shown = events.filter(
+          (d) => (!hiddenBots || !d.bot) && (!language.value || language.value === d.lang),
+        );
+        const editions = new Set(shown.map((d) => d.lang)).size;
+        get("stats").textContent =
+          editions + " LANGUAGE" + (editions === 1 ? "" : "S") + "   /   LAST 60 SECONDS";
+        dirty = false;
+        if (hover) return;
+        feed.replaceChildren();
+        if (!shown.length) {
+          const p = document.createElement("div");
+          p.className = "waiting";
+          p.textContent = "Waiting for article changes…";
+          feed.append(p);
+        }
+        for (const d of shown.slice(-7).reverse()) {
+          const a = document.createElement("a");
+          a.className = "entry";
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.href =
+            "https://" +
+            d.lang +
+            ".wikipedia.org/" +
+            (Number.isSafeInteger(d.revision)
+              ? "w/index.php?oldid=" + d.revision
+              : "wiki/" + encodeURIComponent(d.title));
+          a.title = pretty(d.lang) + " · " + d.title;
+          function part(cl, s) {
+            const x = document.createElement("span");
+            x.className = cl;
+            x.textContent = s;
+            a.append(x);
+            return x;
+          }
+          part("lang", d.lang.toUpperCase());
+          const title = part("", d.title);
+          title.dir = "auto";
+          if (d.bot) {
+            const b = document.createElement("small");
+            b.className = "bot";
+            b.textContent = "BOT";
+            title.append(b);
+          }
+          part("size", (d.delta > 0 ? "+" : "") + d.delta.toLocaleString("en")).style.color = d.color;
+          feed.append(a);
+        }
+      }
+      feed.onmouseenter = () => (hover = true);
+      feed.onmouseleave = () => {
+        hover = false;
+        dirty = true;
+      };
+      function size() {
+        let n = Math.round(canvas.clientWidth * Math.min(2, devicePixelRatio));
+        canvas.width = canvas.height = n;
+        ctx.setTransform(n / 800, 0, 0, n / 800, n / 2, n / 2);
+        draw();
+      }
+      window.addEventListener("resize", size);
+      size();
+      function circle(x, y, r, c, fill = false) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        if (fill) {
+          ctx.fillStyle = c;
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = c;
+          ctx.stroke();
+        }
+      }
+      function draw() {
+        const g = ctx;
+        g.clearRect(-400, -400, 800, 800);
+        g.lineWidth = 1;
+        circle(0, 0, rim, "#8fb5de20");
+        for (const r of guides) circle(0, 0, r, "#8fb5de38");
+        for (let k = 0; k < 180; k++) {
+          let a = (k * TAU) / 180;
+          circle(348 * Math.cos(a), 348 * Math.sin(a), k % 5 ? 0.85 : 1.7, "#7991ad80", true);
+        }
+        const active = new Map();
+        g.globalCompositeOperation = "lighter";
+        for (const d of shown) {
+          const age = (now - d.at) / 1000,
+            p = Math.min(1, age / 5),
+            fade = Math.pow(Math.max(0, 1 - age / 60), 0.72);
+          active.set(d.lang, d);
+          const spin = (0.02 + (1.45 + 2.95 * d.seed) * d.weight ** 1.65) * (d.delta < 0 ? -1 : 1);
+          const end = endRadius(d.weight);
+          const point = (t) => {
+            const a = d.angle + spin * t * t,
+              r = rim - (rim - end) * t;
+            return [Math.cos(a) * r, Math.sin(a) * r];
+          };
+          const head = point(p);
+          g.beginPath();
+          g.moveTo(...point(0));
+          for (let j = 1; j <= 44; j++) g.lineTo(...point((p * j) / 44));
+          g.lineWidth = 0.72 + 2.1 * d.weight;
+          g.strokeStyle = d.color;
+          g.globalAlpha = fade * (0.27 + 0.47 * d.weight);
+          g.stroke();
+          g.globalAlpha *= 0.11;
+          g.lineWidth = 5 + 5 * d.weight;
+          g.stroke();
+          g.globalAlpha = fade;
+          circle(...head, 1.3 + 2 * d.weight, d.color, true);
+          if (age < 5) {
+            circle(...head, 4 + 6 * d.weight, d.color + "31", true);
+            circle(...head, 2, "#ffffff", true);
+          }
+          if (age < 1.4 && !reduced) {
+            g.globalAlpha = (1 - age / 1.4) * 0.85;
+            g.lineWidth = 1.2;
+            circle(...point(0), age * 18 + 2, d.color);
+          }
+        }
+        g.globalAlpha = 1;
+        g.globalCompositeOperation = "source-over";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        const labels = [],
+          sm = canvas.clientWidth < 500;
+        labelsAt = [];
+        g.font = (sm ? "bold 19px" : "bold 14px") + " monospace";
+        for (const d of Array.from(active.values()).sort((a, b) => b.at - a.at)) {
+          const x = 366 * Math.cos(d.angle),
+            y = 366 * Math.sin(d.angle),
+            label = d.lang.toUpperCase();
+          circle(341 * Math.cos(d.angle), 341 * Math.sin(d.angle), 3, d.color, true);
+          const len = g.measureText(label).width / 2;
+          if (
+            Math.abs(x) + len > 398 ||
+            labels.some(([a, b, h]) => Math.abs(x - a) < len + h + 7 && Math.abs(y - b) < (sm ? 22 : 17))
+          )
+            continue;
+          labels.push([x, y, len]);
+          labelsAt.push([x, y, len, d.lang]);
+          g.fillStyle = now - d.at < 2300 ? d.color : "#abbcd1";
+          g.fillText(label, x, y);
+        }
+        circle(0, 0, 89, "#091421", true);
+        g.lineWidth = 1;
+        circle(0, 0, 89, "#4c6f86");
+        g.fillStyle = "#f0f6ff";
+        g.font = "54px Georgia";
+        g.fillText(String(shown.length), 0, -11);
+        g.fillStyle = "#9eb7d1";
+        g.font = "15px monospace";
+        g.fillText("EDITS / 60s", 0, 29);
+      }
+      function tick(t) {
+        if (playing) {
+          now += Math.max(0, t - last);
+          if (mode.value === "replay") {
+            if (now - offset > period * 2) offset += Math.floor((now - offset) / period - 1) * period;
+            replay();
+          }
+        }
+        last = t;
+        if (t - recent > (reduced ? 220 : 30) || dirty) {
+          recent = t;
+          if (dirty || (events.length && now - events[0].at >= 60000)) refresh();
+          draw();
+        }
+        requestAnimationFrame(tick);
+      }
+      function findLabel(e) {
+        const rect = canvas.getBoundingClientRect(),
+          x = ((e.clientX - rect.left) * 800) / rect.width - 400,
+          y = ((e.clientY - rect.top) * 800) / rect.height - 400;
+        return labelsAt.find(([cx, cy, r]) => Math.abs(x - cx) < r + 10 && Math.abs(y - cy) < 18)?.[3];
+      }
+      canvas.onpointermove = (e) => {
+        const code = findLabel(e);
+        canvas.style.cursor = code ? "pointer" : "default";
+        canvas.title = code ? pretty(code) : "";
+      };
+      canvas.onclick = (e) => {
+        const code = findLabel(e);
+        if (code) {
+          language.value = code === language.value ? "" : code;
+          dirty = true;
+        }
+      };
+      mode.onchange = () => start();
+      get("pause").onclick = () => {
+        if (playing) {
+          playing = false;
+          status("Paused");
+          get("pause").textContent = mode.value === "replay" ? "Resume" : "Return live";
+        } else if (mode.value === "replay") {
+          playing = true;
+          status("Recorded · looping");
+          get("pause").textContent = "Pause";
+        } else start();
+      };
+      get("bots").onclick = () => {
+        hiddenBots = !hiddenBots;
+        get("bots").setAttribute("aria-pressed", String(hiddenBots));
+        get("bots").textContent = hiddenBots ? "Show bots" : "Hide bots";
+        dirty = true;
+      };
+      language.onchange = () => (dirty = true);
+      get("full").onclick = async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      };
+      if (!document.fullscreenEnabled) get("full").hidden = true;
+      // The documented local server always starts on the Emergent pipeline.
+      const requested = location.hash.slice(1);
+      if (["replay", "engine"].includes(requested)) mode.value = requested;
+      else if (location.origin === "http://127.0.0.1:8818") mode.value = "engine";
+      start();
+      requestAnimationFrame(tick);
+    </script>
+  </body>
+</html>
