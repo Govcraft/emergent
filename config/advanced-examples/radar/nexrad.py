@@ -86,6 +86,7 @@ def decode(raw):
                     header.el_num,
                     round(header.el_angle, 2),
                     base64.b64encode(bins).decode("ascii"),
+                    header.time_ms,  # UTC milliseconds since midnight, from the radar.
                 ]
             )
     return rays

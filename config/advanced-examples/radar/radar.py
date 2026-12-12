@@ -5,6 +5,7 @@ import gzip
 import json
 import logging
 from pathlib import Path
+from time import monotonic
 
 import aiohttp
 from aiohttp import web
@@ -31,28 +32,26 @@ async def live(http, output, site, number, stamp, objects):
     await output.chunk({"site": site, "stamp": stamp, "volume": number})
     # Part 1 is the volume header. MetPy reads subsequent compressed pieces directly.
     seq = 2
-    idle = 0
     while True:
-        while seq in objects:
-            key, kind = objects[seq]
-            async with http.get(BUCKET + key) as response:
-                response.raise_for_status()
-                raw = await response.read()
-            rays = await asyncio.to_thread(decode, raw)
-            await output.chunk({"part": seq, "rays": rays})
-            if kind == "E":
+        deadline = monotonic() + 60
+        while seq not in objects:
+            if monotonic() >= deadline:
+                await output.interrupt(f"No radar part {seq} after 60 seconds")
                 return
-            seq += 1
-            idle = 0
-        if idle >= 6:
-            await output.interrupt(f"No radar part {seq} after 60 seconds")
+            await asyncio.sleep(1)
+            current, objects = await parts(http, site, number)
+            if current != stamp:
+                await output.interrupt("Volume no longer available")
+                return
+        key, kind = objects[seq]
+        async with http.get(BUCKET + key) as response:
+            response.raise_for_status()
+            raw = await response.read()
+        rays = await asyncio.to_thread(decode, raw)
+        await output.chunk({"part": seq, "rays": rays})
+        if kind == "E":
             return
-        await asyncio.sleep(10)
-        idle += 1
-        current, objects = await parts(http, site, number)
-        if current != stamp:
-            await output.interrupt("Volume no longer available")
-            return
+        seq += 1
 
 
 async def serve(source, http):

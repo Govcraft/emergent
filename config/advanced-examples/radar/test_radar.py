@@ -37,9 +37,12 @@ class RadarTests(unittest.IsolatedAsyncioTestCase):
         objects = {3: ("later", "E")}
         with (
             patch("radar.parts", return_value=("stamp", objects)),
-            patch("radar.asyncio.sleep", new_callable=AsyncMock),
+            patch("radar.monotonic", side_effect=[0, 0, 1, 60]),
+            patch("radar.asyncio.sleep", new_callable=AsyncMock) as wait,
         ):
             await live(None, output, "KRTX", 12, "stamp", objects)
+        self.assertEqual(wait.await_count, 2)
+        wait.assert_awaited_with(1)
         output.chunk.assert_awaited_once()
         output.interrupt.assert_awaited_once_with("No radar part 2 after 60 seconds")
 

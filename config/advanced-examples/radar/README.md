@@ -31,7 +31,22 @@ shut down the engine.
 |---|---|
 | **Replay Oregon** | The first 120 rays appear before the scan ends. Six pieces fill the circle with 720 rays. The chunk counter includes one header. |
 | **Skip one sector** | Part 4 never arrives. The 600 remaining rays cover about 83% of the circle. The striped wedge marks missing coverage. |
-| **Watch live** | Pick a station. Available pieces arrive first. The source polls for more every ten seconds and the browser checks for the next volume after the current one ends. The display advances automatically when the first ray of each new sweep arrives. |
+| **Watch live** | Pick a station. Available pieces arrive first. Watch the beam speed up to catch up, then settle into the radar’s cadence. Sweeps and volumes advance automatically. |
+
+## Read the live display
+
+**Chunks in** jumps as each part arrives over SSE. **Rays drawn** advances
+as the beam paints those measurements. The UTC time beside the beam
+statistics is the observation time of the newest ray drawn. The time above
+the station name marks the start of the volume.
+
+The public feed delivers batches. To bridge the time between deliveries,
+the browser aims to keep 8 to 16 seconds of observations queued. That adds
+to the delay already present in the feed. The counter shows queued scan
+time, not total latency. **Catching up** compresses the backlog. At **1×**
+the beam moves at the average acquisition rate of the current part. If the
+queue runs low, playback slows. When it empties, the beam disappears and
+the display waits for real observations. It resumes automatically on arrival.
 
 In automatic mode each incoming ray replaces the previous ray at that
 bearing, including bins with no return. Dim sectors show the previous
@@ -47,22 +62,23 @@ Each sweep samples a different pass of the beam. North is up. Rings mark
 40 km steps in slant range. The display keeps the strongest finite
 reflectivity in each 1 km bin out to 160 km, rounded to whole dBZ and
 clipped to −30 through 70. Dark pixels within a received ray have no
-plotted value. The peak and ray counters cover all received sweeps.
+plotted value. The peak and ray counters cover all rays drawn in this volume.
 The coverage percentage applies to the selected sweep.
 
 ## Follow a stream
 
 1. [radar.py](radar.py) opens one `radar.volume` stream per volume or replay.
    Its first chunk identifies the station and UTC scan time. Each subsequent
-   chunk carries a numbered data part with the decoded rays. A missing live
-   part stops progress. After six unsuccessful ten-second waits the publisher
-   interrupts the stream.
+   chunk carries a numbered data part with the decoded rays. When a part is
+   missing, the source waits one second between checks and interrupts the
+   stream after a minute without that part.
 2. [frames.py](frames.py) uses the Python SDK's `StreamSubscriber` to check
    frame order and detect 90 seconds of inactivity. It publishes the stream
    ID, frame index, event kind and payload as `radar.frame` events because
    the marketplace SSE sink forwards payloads without SDK stream metadata.
-3. [The browser](index.html) paints arriving sectors, checks indices again
-   after SSE delivery and flags incomplete scans. A detected gap or interruption hides
+3. [The browser](index.html) checks indices again after SSE delivery and
+   paints rays in order. It can request the next volume while the last rays
+   are still playing. A detected gap or interruption hides
    the previous sweep so missing sectors remain visible.
 
 There are two independent sequences. **Skip one sector** leaves out an
@@ -88,7 +104,7 @@ The bundled `krtx.json.gz` contains the first sweep from KRTX volume 601
 at 00:33:59 UTC on December 12, 2026. It uses the same decoder as live mode
 on parts 002 through 007 under `KRTX/601/20261212-003359-`. Each ray holds
 azimuth, angular spacing, sweep number, elevation and 160 base64-encoded
-bytes. Zero marks an empty bin. Subtract 31 from other codes to get dBZ.
+bytes. Live rays also carry UTC milliseconds since midnight. Zero marks an empty bin. Subtract 31 from other codes to get dBZ.
 Playback uses a shortened interval of 0.9 seconds per piece.
 
 Run the offline checks from the repository root after installing dependencies.
@@ -97,4 +113,12 @@ Run the offline checks from the repository root after installing dependencies.
 uv run --no-project --python 3.13 --with emergent-client==0.16.0 \
   --with metpy==1.7.1 --with 'aiohttp>=3.12,<4' \
   python -B config/advanced-examples/radar/test_radar.py
+```
+
+With Chromium and Playwright for Python installed, run the optional browser
+test to check gradual playback, waiting for more data and draining the last
+part before reporting completion.
+
+```sh
+python3 config/advanced-examples/radar/test_playback.py
 ```
