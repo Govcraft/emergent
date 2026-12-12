@@ -31,7 +31,11 @@ shut down the engine.
 |---|---|
 | **Replay Oregon** | The first 120 rays appear before the scan ends. Six pieces fill the circle with 720 rays. The chunk counter includes one header. |
 | **Skip one sector** | Part 4 never arrives. The 600 remaining rays cover about 83% of the circle. The striped wedge marks missing coverage. |
-| **Watch live** | Pick a station. Available pieces arrive first. The source polls for more every ten seconds and the browser checks for the next volume after the current one ends. Select a sweep number to change elevation. |
+| **Watch live** | Pick a station. Available pieces arrive first. The source polls for more every ten seconds and the browser checks for the next volume after the current one ends. The display advances automatically when the first ray of each new sweep arrives. |
+
+Select a sweep number to pin its elevation while other sweeps keep arriving.
+**Follow live** jumps to the latest sweep and resumes automatic advancement.
+Each new volume starts in automatic mode. The Oregon replay contains one sweep.
 
 Each sweep samples a different pass of the beam. North is up. Rings mark
 40 km steps in slant range. The display keeps the strongest finite

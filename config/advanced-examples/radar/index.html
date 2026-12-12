@@ -196,6 +196,7 @@
         min-height: 37px;
         margin: 13px 0;
       }
+      #follow,
       #sweeps button {
         padding: 7px 12px;
         font: 13px var(--mono);
@@ -321,8 +322,8 @@
           <div id="date" class="label">NOAA / UNIDATA</div>
           <h1 id="title">Radar <span>in motion</span></h1>
           <p>
-            Watch a volume arrive one piece at a time. Select a sweep to see the radar at a different
-            elevation.
+            The display follows each new sweep as it arrives. Select a number to hold that elevation for
+            inspection.
           </p>
           <div class="buttons">
             <select id="site" aria-label="Radar station">
@@ -345,7 +346,11 @@
             ><span>RAYS<b id="rays">0</b></span
             ><span>PEAK dBZ<b id="peak">·</b></span>
           </div>
-          <div class="row"><small>SWEEP NUMBER</small><small id="coverage"></small></div>
+          <div class="row">
+            <small id="sweep-mode">SWEEP · AUTO</small>
+            <button id="follow" hidden>Follow live</button>
+            <small id="coverage"></small>
+          </div>
           <div id="sweeps"></div>
           <div class="row"><small>RADAR PARTS</small><small id="phase">Waiting</small></div>
           <div id="parts"></div>
@@ -397,7 +402,8 @@
           bearings[i] = Math.floor(((Math.atan2(dx, -dy) * 360) / pi + 720) % 720);
         }
       const layers = new Map();
-      let selected = 0,
+      let latestSweep = null,
+        pinnedSweep = null,
         parts = 1,
         rays = 0,
         peak = 0,
@@ -429,7 +435,12 @@
         for (const name of ["site", "replay", "gap"])
           el(name).disabled = !connected || !!request || following;
       }
+      el("follow").onclick = () => {
+        pinnedSweep = null;
+        draw();
+      };
       function draw() {
+        const selected = pinnedSweep ?? latestSweep;
         const layer = layers.get(selected),
           img = g.createImageData(side, side);
         for (let i = 0; i < distances.length; i++) {
@@ -489,6 +500,8 @@
         g.fillStyle = "#ffffff";
         g.fill();
         g.restore();
+        el("sweep-mode").textContent = pinnedSweep === null ? "SWEEP · AUTO" : "SWEEP · PINNED";
+        el("follow").hidden = pinnedSweep === null;
         el("coverage").textContent = layer
           ? Math.round(layer.grid.filter(Boolean).length / 7.2) + "% azimuth"
           : "";
@@ -498,15 +511,15 @@
       }
       function append([azimuth, width, sweep, elevation, codes]) {
         if (!layers.has(sweep)) {
+          latestSweep = sweep;
           layers.set(sweep, { grid: new Array(720), count: 0, sum: 0 });
           const btn = document.createElement("button");
           btn.textContent = sweep;
           btn.onclick = () => {
-            selected = sweep;
+            pinnedSweep = sweep;
             draw();
           };
           el("sweeps").append(btn);
-          if (!selected) selected = sweep;
         }
         const layer = layers.get(sweep),
           row = Uint8Array.from(atob(codes), (v) => v.charCodeAt(0));
@@ -520,7 +533,8 @@
       function reset(id) {
         stream = id;
         layers.clear();
-        selected = 0;
+        latestSweep = null;
+        pinnedSweep = null;
         parts = 1;
         rays = 0;
         peak = 0;
