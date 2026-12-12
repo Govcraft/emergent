@@ -11,26 +11,12 @@ Use Emergent 0.16.0, Deno 2.5 or later, and a browser with WebGL 2 for the shade
 WebGL 2 use a simpler wireframe. The paths in the configuration use the Linux marketplace installation
 directory.
 
-The 0.13.1 marketplace binaries predate WebSocket chunking and SSE stream forwarding. These commands install
-the two streaming primitives from a tested revision. They replace any existing binaries of the same name. Run
-them from the Emergent repository root.
+From the Emergent repository root, install the three marketplace primitives. WebSocket chunking and SSE stream
+forwarding require [v0.14.0](https://github.com/Govcraft/emergent-primitives/releases/tag/v0.14.0) or later.
+The `--force` flag replaces existing copies of these three binaries.
 
 ```sh
-emergent marketplace install exec-handler
-(
-  set -e
-  src=$(mktemp -d)
-  dest="$HOME/.local/share/emergent/primitives/bin"
-  git clone https://github.com/Govcraft/emergent-primitives.git "$src"
-  git -C "$src" checkout --detach f5d783fc105675afe151ca3298023f989260a43b
-  for name in websocket-handler sse-sink; do
-    (
-      \cd "$src/primitives/$name"
-      deno compile --allow-env --allow-read --allow-write --allow-net --output "$src/$name" main.ts
-      install -m 755 "$src/$name" "$dest/$name"
-    )
-  done
-)
+emergent marketplace install --force exec-handler websocket-handler sse-sink
 ```
 
 Start the pipeline from the same repository root.
