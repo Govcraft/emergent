@@ -66,9 +66,14 @@ featured burst. Use **Next burst** to look around or turn off **Auto focus** to 
 for its observed activity, or select a highlighted burst to focus on it. The eye button hides public excerpts
 in both views.
 
-The counts beneath the focused star show individual reactions observed over the last 20 seconds. The card
-shows distinct accounts in three separate ten-second windows. Someone who likes and reposts contributes two
-reactions but only one account in that window.
+The **Total** row shows the latest like, reply and repost counts returned by Bluesky for the entire post. The
+timestamp records when the lookup completed. A dash means a count was unavailable. The public API can cache
+its response, so the counts may lag the stream.
+
+**Last 20s** shows individual reactions observed in the stream. These creations can include reactions later
+undone. The numbers overlap with the API totals and should not be added to them. The card shows distinct
+accounts in three separate ten-second windows. Someone who likes and reposts contributes two reactions but
+only one account in that window.
 
 ### Flow
 
@@ -104,8 +109,8 @@ reactions but only one account in that window.
    sample of bursts, not a ranking of all Bluesky posts. Automated accounts can contribute. Edits and
    deletions do not reverse observed activity.
 4. The `once-handler` forwards only the first alert per post in two minutes as `sky.breakout`. One subscriber
-   fetches a public text preview. The `join-handler` matches the preview to the counts by alert ID and
-   publishes `sky.story`. Missing or labeled posts omit the excerpt. A stalled preview results in
+   fetches a public text preview and post totals. The `join-handler` matches the preview to the counts by
+   alert ID and publishes `sky.story`. Missing or labeled posts omit the excerpt. A stalled preview results in
    `sky.partial` after 4.5 seconds.
 5. In parallel, the `timer-handler` schedules `sky.elapsed` 10.75 seconds after the breakout. The extra time
    allows the newest chunks to reach disk. A separate handler reads the next ten seconds of stored `jet.frame`
@@ -113,6 +118,10 @@ reactions but only one account in that window.
    count. Missing coverage yields **Incomplete**, never an invented zero.
 6. The same SSE connection carries the live stream, joined cards and follow-up results. Late viewers get up to
    one minute of recent cards from the local page server.
+7. When the focused snapshot is over 31 seconds old, the viewer requests a refresh. The local source resolves
+   the saved breakout ID in the event store and publishes `sky.focused`. Requests from multiple viewers
+   coalesce for 30 seconds. The preview handler publishes `sky.totals` through the same SSE sink, independent
+   of the burst timer.
 
 The read-only adapter in `store.ts` uses the Emergent 0.16 SQLite schema and the default Linux path
 `$XDG_DATA_HOME/emergent/bluesky-live/events.db` (under `~/.local/share` by default). Adjust it if you change

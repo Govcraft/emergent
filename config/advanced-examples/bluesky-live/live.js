@@ -83,7 +83,17 @@ async function restore() {
   } catch { /* New posts and reactions will populate the view. */ }
 }
 restore();
+const snapshots = new Map();
+function rememberTotals(id, totals) {
+  if (!totals || snapshots.get(id)?.asOf >= totals.asOf) return;
+  snapshots.set(id, totals);
+  if (snapshots.size > 160) snapshots.delete(snapshots.keys().next().value);
+}
 function collect({ type, payload, timestamp }) {
+  if (type === "sky.totals") {
+    rememberTotals(payload.id, payload.totals);
+    return;
+  }
   if (type === "sky.checked") {
     outcomes.set(payload.id, { ...payload, timestamp });
     if (outcomes.size > 160) outcomes.delete(outcomes.keys().next().value);
@@ -91,9 +101,11 @@ function collect({ type, payload, timestamp }) {
     const parts = payload.join.results;
     const counts = parts.find((p) => p.part === "counts");
     if (!counts) return;
-    const post = parts.find((p) => p.part === "preview")?.post;
+    const preview = parts.find((p) => p.part === "preview");
+    const post = preview?.post;
+    rememberTotals(counts.id, preview?.totals);
     if (!stories.has(counts.id)) {
-      const hit = { ...counts, post, timestamp };
+      const hit = { ...counts, post, timestamp, ref: preview?.ref };
       stories.set(counts.id, hit);
       universe.alert(hit);
     }
@@ -138,20 +150,36 @@ function updateCards() {
     }
     el("tally").hidden = !feature.hit;
     if (feature.hit) {
-      for (const [kind, n] of Object.entries(universe.reactions(feature.hit.star, now))) {
+      const totals = snapshots.get(feature.hit.id);
+      const hit = feature.hit;
+      if (
+        hit.ref && connected && !document.hidden &&
+        now - Math.max(totals?.asOf ?? hit.at, hit.requested ?? 0) > 31000
+      ) {
+        hit.requested = now;
+        fetch("/focus", { method: "POST", headers: { "X-Breakout": hit.ref } }).catch(
+          () => {/* Keep the dated snapshot. */},
+        );
+      }
+      const recent = universe.reactions(feature.hit.star, now);
+      for (const [kind, n] of Object.entries(recent)) {
+        const reported = totals?.[kind];
+        const totalCell = el("all-" + kind);
+        const formatted = reported == null ? "–" : fmt.format(reported);
+        if (totalCell.textContent !== formatted) totalCell.textContent = formatted;
         const node = el(kind);
         if (Number(node.textContent) < n) {
           node.animate([{ textShadow: "0 0 18px currentColor", color: "white" }, { textShadow: "none" }], {
             duration: 550,
           });
         }
-        if (node.textContent !== String(n)) {
-          node.textContent = n;
-          const singular = { like: "Like", reply: "Reply", repost: "Repost" };
-          const plural = { like: "Likes", reply: "Replies", repost: "Reposts" };
-          node.nextSibling.textContent = " " + (n === 1 ? singular : plural)[kind];
-        }
+        if (node.textContent !== String(n)) node.textContent = n;
       }
+      const ahead = Object.entries(recent).some(([k, n]) => totals?.[k] != null && n > totals[k]);
+      el("asOf").textContent = totals
+        ? "Checked " + new Date(totals.asOf).toISOString().slice(11, 19) + " UTC · " +
+          (ahead ? "Totals may lag" : "Bluesky totals")
+        : "Post totals unavailable";
     }
     el("next").disabled = !candidates.some((c) => c.star && c.id !== feature.hit?.id && now - c.at < 60000);
   }

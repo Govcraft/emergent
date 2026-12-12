@@ -49,9 +49,31 @@
         ></canvas>
         <div class="skyRate"><strong id="perSecond">···</strong> actions/s <span id="active"></span></div>
         <div id="tally" hidden>
-          <div>Reactions to this post · last 20s</div>
-          <span><strong id="like">0</strong> Likes</span><span><strong id="reply">0</strong>
-            Replies</span><span><strong id="repost">0</strong> Reposts</span>
+          <table aria-label="Reactions to this post">
+            <thead>
+              <tr>
+                <th scope="col">This post</th>
+                <th scope="col">Likes</th>
+                <th scope="col">Replies</th>
+                <th scope="col">Reposts</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="totals">
+                <th scope="row">Total</th>
+                <td id="all-like">–</td>
+                <td id="all-reply">–</td>
+                <td id="all-repost">–</td>
+              </tr>
+              <tr class="recent">
+                <th scope="row">Last 20s</th>
+                <td id="like">0</td>
+                <td id="reply">0</td>
+                <td id="repost">0</td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="asOf"></div>
         </div>
         <div id="pointer" hidden></div>
         <div id="focusBox">
@@ -150,9 +172,11 @@
         ID.
       </p>
       <p>
-        A burst lights up when Emergent pairs an alert with a preview. The camera follows selected bursts. The
-        three numbers count distinct accounts reacting in consecutive ten-second windows. Select a highlighted
-        star or use Next burst to explore.
+        A burst lights up when Emergent pairs an alert with a preview. The camera follows selected bursts.
+        Total shows Bluesky’s reported counts when the post was checked. Bluesky can cache its counts, so the
+        stream can get ahead of the displayed totals. Last 20s counts individual reactions seen in the stream.
+        The card counts distinct accounts in consecutive ten-second windows. Select a highlighted star or use
+        Next burst to explore.
       </p>
       <p>
         One public Bluesky feed powers two independent paths. The streams keep flowing while Emergent checks

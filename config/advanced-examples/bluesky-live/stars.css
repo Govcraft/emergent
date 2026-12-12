@@ -362,39 +362,67 @@ nav button[aria-pressed="true"] {
 
 #tally {
   position: absolute;
-  top: 76%;
+  top: 77%;
   left: 32%;
   transform: translate(-50%, -50%);
   z-index: 1;
   pointer-events: none;
-  color: #d5e2f7;
-  font: 14px system-ui;
+  color: #d6e4fa;
+  font-variant-numeric: tabular-nums;
   text-align: center;
+  text-shadow: 0 1px 4px #02030e, 0 0 18px #030612;
+  background: radial-gradient(ellipse, #030717ea 20%, #030717aa 57%, transparent 74%);
+  padding: 22px 40px;
+}
+#tally table {
+  border-spacing: 0;
   white-space: nowrap;
-  text-shadow: 0 1px 5px #010614, 0 0 14px #020716;
 }
-#tally div {
+#tally td, #tally th {
+  text-align: right;
+  padding: 4px clamp(8px, 1vw, 20px);
+  min-width: 78px;
+}
+#tally th {
+  font-weight: 450;
+  font-size: 14px;
+}
+#tally th:first-child {
+  text-align: left;
+}
+#tally thead th {
   font: 11px var(--mono);
-  letter-spacing: 0.09em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  margin-bottom: 10px;
-  color: #bdcde6;
+  color: #aec0da;
 }
-#tally span {
-  margin: 0 9px;
+.totals td {
+  font-size: clamp(21px, 1.85vw, 36px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
 }
-#tally strong {
-  font-size: 21px;
-  font-weight: 550;
+.totals th {
+  color: #fff;
 }
-#tally #like {
+#all-like {
   color: #ffabc4;
 }
-#tally #reply {
+#all-reply {
   color: #cdaaff;
 }
-#tally #repost {
+#all-repost {
   color: #7bffe6;
+}
+#tally .recent td, #tally .recent th {
+  font-size: 14px;
+  color: #cad9eb;
+  border-top: 1px solid #b8dcff30;
+  padding-top: 6px;
+}
+#asOf {
+  font: 11px var(--mono);
+  color: #a2b5cf;
+  margin-top: 7px;
 }
 #next:disabled {
   opacity: 0.4;
@@ -404,23 +432,41 @@ nav button[aria-pressed="true"] {
   #tally {
     left: 50%;
     top: auto;
-    bottom: 355px;
+    bottom: 350px;
     transform: translateX(-50%);
-    font-size: 12px;
-    background: #030918ad;
-    padding: 6px 12px;
+    background: #030918b5;
+    padding: 6px;
     border-radius: 10px;
   }
-  #tally div {
-    font-size: 10px;
-    margin-bottom: 4px;
+  #tally td, #tally th {
+    min-width: 66px;
+    padding: 2px 6px;
   }
-  #tally strong {
-    font-size: 16px;
+  #tally thead th, #asOf {
+    font-size: 9px;
+  }
+  #tally th, #tally .recent th, #tally .recent td {
+    font-size: 12px;
+    padding-top: 3px;
+  }
+  .totals td {
+    font-size: 18px;
+  }
+  #asOf {
+    margin-top: 4px;
   }
   .key {
     background: #030918bf;
     border-radius: 9px;
     padding: 4px 8px;
+  }
+}
+@media (max-width: 360px) {
+  #tally td, #tally th {
+    padding-inline: 3px;
+    min-width: 62px;
+  }
+  .totals td {
+    font-size: 16px;
   }
 }

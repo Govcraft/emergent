@@ -2,10 +2,30 @@ import { createMessage, EmergentHandler } from "@govcraft/emergent";
 import { postPattern, type Surge } from "./events.ts";
 type Post = {
   uri: string;
+  likeCount?: number;
+  replyCount?: number;
+  repostCount?: number;
   record: { text?: string; labels?: { values?: unknown[] } };
   author: { handle: string; labels?: unknown[] };
   labels?: unknown[];
 };
+// A missing count is different from a reported zero. Keep the public snapshot
+// separate from locally observed creates, which overlap it and exclude deletes.
+export function snapshot(post: Post, asOf: number) {
+  const count = (value?: number) =>
+    value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const totals = {
+    like: count(post.likeCount),
+    reply: count(post.replyCount),
+    repost: count(post.repostCount),
+    asOf,
+  };
+  if (post.labels?.length || post.author.labels?.length || post.record.labels?.values?.length) {
+    return { totals };
+  }
+  const text = post.record.text?.replace(/https?:\/\/\S+/gu, "").replace(/\s+/gu, " ").trim();
+  return { totals, post: { handle: post.author.handle, text: text?.slice(0, 200) ?? "" } };
+}
 async function preview(uri: string) {
   if (!postPattern.test(uri)) return;
   const url = new URL("https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts");
@@ -17,18 +37,29 @@ async function preview(uri: string) {
   }
   const { posts } = await response.json() as { posts: Post[] };
   const post = posts.find((p) => p.uri === uri);
-  if (!post || post.labels?.length || post.author.labels?.length || post.record.labels?.values?.length) {
-    return;
-  }
-  const text = post.record.text?.replace(/https?:\/\/\S+/gu, "").replace(/\s+/gu, " ").trim();
-  return { handle: post.author.handle, text: text?.slice(0, 200) ?? "" };
+  return post ? snapshot(post, Date.now()) : undefined;
 }
-await using handler = await EmergentHandler.connect(Deno.env.get("EMERGENT_NAME")!);
-using input = await handler.subscribe("sky.breakout");
-for await (const message of input) {
-  const { id, uri } = message.payloadAs<Surge>();
-  const post = await preview(uri).catch(() => undefined);
-  await handler.publishAck(
-    createMessage("sky.preview").causedBy(message.id).payload({ id, part: "preview", post }),
-  );
+if (import.meta.main) {
+  await using handler = await EmergentHandler.connect(Deno.env.get("EMERGENT_NAME")!);
+  using input = await handler.subscribe("sky.breakout", "sky.focused");
+  for await (const message of input) {
+    const { id, uri } = message.payloadAs<Surge>();
+    const result = await preview(uri).catch(() => undefined);
+    if (message.messageType === "sky.focused") {
+      if (result) {
+        await handler.publishAck(
+          createMessage("sky.totals").causedBy(message.id).payload({ id, totals: result.totals }),
+        );
+      }
+    } else {
+      await handler.publishAck(
+        createMessage("sky.preview").causedBy(message.id).payload({
+          id,
+          part: "preview",
+          ref: message.id,
+          ...result,
+        }),
+      );
+    }
+  }
 }

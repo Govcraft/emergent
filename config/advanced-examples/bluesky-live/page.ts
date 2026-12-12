@@ -12,8 +12,32 @@ const files = new Map([
   ],
 ]);
 await runSource(undefined, async (source, signal) => {
+  const requested = new Map<string, number>();
   const server = Deno.serve({ hostname: "127.0.0.1", port: 8860, signal }, async (req) => {
     const path = new URL(req.url).pathname;
+    // A viewer can request a refresh for a previously recorded breakout only.
+    // Resolve the URI locally and coalesce requests from concurrent viewers.
+    if (path === "/focus" && req.method === "POST") {
+      const ref = req.headers.get("X-Breakout");
+      if (req.headers.get("origin") !== "http://127.0.0.1:8860" || !ref || !/^msg_[a-z0-9]{26}$/.test(ref)) {
+        return new Response(null, { status: 403 });
+      }
+      const now = Date.now();
+      for (const [key, at] of requested) if (now - at >= 30000) requested.delete(key);
+      if (requested.has(ref)) return new Response(null, { status: 204 });
+      const db = openStore();
+      try {
+        const row = db.prepare("SELECT payload_json FROM events WHERE id=? AND message_type='sky.breakout'")
+          .get(ref);
+        if (!row) return new Response(null, { status: 404 });
+        const { id, uri } = JSON.parse(String(row.payload_json));
+        requested.set(ref, now);
+        await source.publishAck(createMessage("sky.focused").causedBy(ref).payload({ id, uri }));
+        return new Response(null, { status: 202 });
+      } finally {
+        db.close();
+      }
+    }
     if (req.method !== "GET") return new Response(null, { status: 405 });
     const headers = { "Cache-Control": "no-store" };
     if (path === "/sky") {
@@ -37,7 +61,7 @@ await runSource(undefined, async (source, signal) => {
       try {
         const rows = db.prepare(
           `SELECT message_type,payload_json,timestamp_ms FROM events INDEXED BY idx_events_timestamp
-        WHERE timestamp_ms>? AND message_type IN ('sky.checked','sky.story','sky.partial')
+        WHERE timestamp_ms>? AND message_type IN ('sky.checked','sky.story','sky.partial','sky.totals')
         ORDER BY timestamp_ms,rowid`,
         ).all(Date.now() - 60000);
         return Response.json(
