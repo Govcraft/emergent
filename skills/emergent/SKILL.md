@@ -11,7 +11,8 @@ description: >
   "wire my existing tool into Emergent", because that framing is what produces
   a monolith wearing pub-sub as a costume. Also use when reviewing or
   refactoring an existing topology to judge whether it is genuinely
-  event-driven.
+  event-driven. Use it for Emergent agent loops, model evaluations, Cedar
+  authorization and tracking permissions, prohibitions and duties.
 ---
 
 # Emergent: Designing for Emergence
@@ -116,8 +117,8 @@ Then sketch the topology and label three things explicitly:
   cycle is a pipeline, and a pipeline cannot exhibit emergence. If you have
   none, say so and justify it.
 - **Fan-out points** (one event, several independent subscribers).
-- **Join points** (several events converging, and how they are matched, which is
-  almost always `correlation_id`).
+- **Join points** (several events converging, and how they are matched, using explicit
+  payload keys for joins and `correlation_id` for tracing).
 
 A cheap sanity check before you move on: count the verbs in the requirement.
 "Poll the repo, triage each issue, tag it, and notify the team" has four. If
@@ -139,8 +140,8 @@ the world twice is two primitives.
 
 **2. No branching, no sequencing.** A primitive containing an `if`/`case` that
 decides what happens next has stolen routing from the topology. A primitive that
-does A then B has stolen sequencing. Both belong outside. Routing becomes N
-subscribers with mutually exclusive predicates; sequencing becomes two
+does A then B has stolen sequencing. Both belong outside. Use exclusive predicates for alternative exits.
+Independent findings can all match, including a permission and a prohibition. For sequencing, use two
 primitives and an event between them.
 
 **3. One irreducible I/O act.** One API call, one transform, one write. The unit
@@ -182,7 +183,9 @@ down out loud.
 1. **A marketplace primitive used as itself.** `stream-runner` to split and
    pace, `http-source` to receive, `jev-handler` to judge, `sse-sink` to push.
    From primitives 0.13.0, use `join-handler` for membership, `timer-handler`
-   for deadlines and `once-handler` for duplicate detection.
+   for deadlines and `once-handler` for duplicate detection. For model calls,
+   tools or policy consult [the selection guide](#choosing-a-model-tool-or-policy-primitive)
+   before reaching for a shell.
    Flags only, no command. Someone already wrote, tested, and documented this
    behavior, and its events are already in the shape everything else expects.
 2. **An exec primitive around one existing command, as an args array.**
@@ -294,7 +297,7 @@ substitutions. Reach for these; they are the idiom.
 | `sleep()` for pacing | Ack-driven `stream-runner`, or an interval `exec-source`. Use `timer-handler` for per-item deadlines and backoff. |
 | a function call | Publish an event; subscribe to the response type. |
 | a config flag switching behavior | Two primitives, one enabled. Or two subscribers with predicates on the flag in the payload. |
-| a judgment call no rule can express | An `exec-handler` handing the decision to a model, publishing one verdict event, with routers turning it into the vocabulary. See non-deterministic routing below. |
+| a judgment call no rule can express | Use `llm-handler` for inference. Validate the reply, then route the finding with subscribers. |
 | a yes/no, pick-one, or rubric judgment at volume | `jev-handler` asking typed questions and publishing one calibrated verdict, with routers turning confidence bands into the vocabulary. |
 
 ### One execution, one event
@@ -368,157 +371,40 @@ a crash, including the first event from `once-handler`. Keep irreversible
 actions idempotent at the destination. See
 [durable handlers](references/primitives.md#durable-handlers).
 
-## Non-deterministic routing: letting a model choose the next event
+## Choosing a model, tool or policy primitive
 
-Everything above routes deterministically: a predicate looks at a value and the
-matching subscriber fires. The most interesting Emergent systems add a second
-kind of node, where **a model decides which event happens next**.
+Behavior belongs in the subscriptions. Give every proposed action, decision,
+observed effect and missed deadline a separate event when each matters.
+Use the [agent and evaluation patterns](references/agents.md) when a model,
+a tool, an assessment or a test harness is involved.
 
-The move is to give an agent an action space made of your event vocabulary, so
-its judgment lands on the bus as an ordinary event. Nothing downstream can tell
-a model was involved, which is the point: the non-deterministic node stays
-swappable for a rule later without disturbing anything around it.
+| Need | First choice |
+| --- | --- |
+| Fixed typed classification | `jev-handler` with a named rubric |
+| Generate text or propose calls | `llm-handler` for a single inference, including local Ollama |
+| Meter spend | `budget-handler` before dispatch and on the terminal usage event |
+| Execute one trusted fixed program with JSON input | `sandbox-handler` |
+| Discover or invoke allowlisted tools on a trusted server | `mcp-handler` |
+| Check access | `cedar-handler` with trusted entities and context |
+| Identify explicit permission and prohibition | `permission-handler` and `prohibition-handler` as independent subscribers |
+| Track a duty and its deadline | `obligation-handler` from assignment through release, fulfillment or expiry |
+| Detect a prohibited act | `violation-handler` on trusted observations |
+| Record a verifiable, redacted trail | `audit-sink`, with a separately retained trusted head |
 
-Keep two steps separate, because only the first has a choice to make.
+Use `exec-handler` for projections, selectors or a command that has no
+dedicated adapter. A CLI agent with its own working environment is a specific
+integration choice. A normal model request needs no CLI agent or shell.
 
-1. **A judgment is produced**, as one event of one type.
-2. **The judgment becomes a transition**, by exclusive routers turning that one
-   type into the domain vocabulary.
+A tool proposal is data. Validate it, bind identity from a trusted source and
+check permission before dispatch. Keep decisions separate from observations.
+A denied request can coexist with a duty. An observed act can both satisfy
+a duty and violate a prohibition. Missing facts and partial joins need
+explicit outcomes. Silence never grants access.
 
-Step 2 is the same regardless of how step 1 is built, and it is not decoration.
-A judging primitive publishes one fixed type, so on its own it can report a
-verdict but never choose between flows. The routers are what make a judgment a
-transition.
-
-### The default: an `exec-handler` judges
-
-The agent prints one JSON verdict on stdout and `--publish-as` makes that an
-event.
-
-```toml
-# The non-deterministic node. Its verdict is not in the config, and not
-# knowable from it.
-[[handlers]]
-name = "judge-file"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "file.changed", "--publish-as", "review.submitted",
-        "-e", "review.judge-failed", "-t", "180000", "--", "bash", "-c",
-  '''f=$(jq -r .path); \
-     claude -p "Review $f against our conventions. Print exactly one JSON object \
-       on stdout and nothing else, either {\"verdict\":\"approved\",\"path\":\"$f\"} \
-       or {\"verdict\":\"needs_work\",\"path\":\"$f\",\"reasons\":[...]}. \
-       Do not edit files, do not comment, take no other action." \
-       --allowedTools Read Grep''']
-subscribes = ["file.changed"]
-publishes = ["review.submitted", "review.judge-failed"]
-
-# The vocabulary. Each outcome is a router; adding one is a new block.
-[[handlers]]
-name = "route-approved"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "review.submitted", "--publish-as", "review.approved", "--",
-        "jq", "-c", "select(.verdict == \"approved\")"]
-subscribes = ["review.submitted"]
-publishes = ["review.approved"]
-
-[[handlers]]
-name = "route-needs-work"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "review.submitted", "--publish-as", "review.needs-work", "--",
-        "jq", "-c", "select(.verdict == \"needs_work\")"]
-subscribes = ["review.submitted"]
-publishes = ["review.needs-work"]
-
-# Exhaustiveness. Model output is untrusted input, so an unrecognized verdict
-# must become an event rather than a silent drop.
-[[handlers]]
-name = "route-invalid"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "review.submitted", "--publish-as", "review.invalid-verdict", "--",
-        "jq", "-c", "select((.verdict // \"\") | IN(\"approved\", \"needs_work\") | not)"]
-subscribes = ["review.submitted"]
-publishes = ["review.invalid-verdict"]
-```
-
-Handlers on `review.approved` and `review.needs-work` take it from there, and
-neither knows a model was involved. Adding a third outcome is one more router
-and one more line in the prompt.
-
-Four properties make this the default:
-
-- **The trace survives the model call.** `exec-handler` inherits the inbound
-  `correlation_id` and stamps `causation_id`, so the verdict is causally linked
-  to the file change that provoked it.
-- **Failure is already an event.** Any non-zero exit, a timeout, or a failure to
-  spawn publishes the error type, carrying the original payload plus an `error`
-  key. You can route it like anything else.
-- **Malformed output is still an event.** Stdout that is not JSON becomes
-  `{"output": "..."}`, so an agent that ignores the format and narrates ends up
-  at `route-invalid` rather than vanishing.
-- **No open port**, so no listening actuator to defend.
-
-One silence remains: a clean exit with empty stdout publishes nothing. If that
-is plausible for your agent, add the reaper from `references/patterns.md`.
-
-**Give the judge only the tools the question needs.** The example reads a file
-from your own repo, so it gets `Read` and `Grep`. A judge whose whole input
-arrives in the prompt needs none: pass `--tools ""`. Text that came from outside
-(an invoice, an issue body, an email) is hostile input, and a model holding
-`Bash` or `Write` while it reads hostile input is an actuator anyone can drive.
-The same goes for what you do with the verdict: route on a typed predicate, as
-the routers above do, and keep a person in the path of anything a wrong verdict
-makes expensive.
-
-### The fast judge: `jev-handler` for typed questions
-
-When the judgment fits a typed question (a yes/no, one option from a known set,
-a position on a rubric), the marketplace `jev-handler` is the same node at a
-fraction of the latency and cost: one sub-second API call per message, answers
-carrying calibrated confidence, errors already an event. It obeys the same rule
-as every judge here. It publishes one verdict type and never chooses a flow, so
-"auto-file above 0.9, send the rest to review" is two exclusive routers on
-`.answers.<id>.confidence`, not a flag on the primitive. A threshold change is a
-config edit, and the raw verdicts stay reusable by subscribers nobody has
-designed yet.
-
-Keep the agent judge for decisions that need reading files, using tools, or
-explaining themselves. A common shape uses both: `jev-handler` settles the
-confident majority, and its low-confidence band is the event an agent judge
-subscribes to. `references/primitives.md` has the flags, the questions file, the
-payload shapes, and the model's limits.
-
-### The escalation: the agent re-enters through an `http-source`
-
-An `exec-sink` dispatches and the agent POSTs its verdict to an `http-source`.
-Its tool call is the publish. Reach for this when one execution producing
-exactly one event is the thing in your way:
-
-- the decision yields **zero, one, or many** events rather than exactly one
-- the agent should emit **while** it works, not once at the end
-- the decider is **out of band**: another machine, a queue, a human clicking a
-  link
-
-A single `http-source` on `127.0.0.1` receives everything and the routers above
-still apply, reading `.body.verdict` instead of `.verdict`, because the POSTed
-body arrives nested. What you give up:
-
-- **The causal chain breaks.** `http-source` stamps no `correlation_id` and no
-  `causation_id`, so the re-entering event is an orphan. Have the agent echo
-  `EMERGENT_CORRELATION_ID` into the body and trace on that. The variable is set
-  only when the inbound message carries a correlation id, so the run has to
-  start from an `exec-source --correlate`.
-- **Silence is invisible.** A fire-and-forget sink cannot tell you the agent
-  emitted nothing, so the pending marker and reaper are mandatory here rather
-  than optional.
-- **The endpoint is an actuator.** Bind to `127.0.0.1` and consider `--secret`.
-  Anything that can POST there can drive your system.
-
-`references/patterns.md` covers both shapes in full, the reaper, the
-one-port-per-outcome variant, and vocabulary validation.
-
-This is where the architecture earns its name. The topology declares the space
-of reachable trajectories; a non-deterministic node picks the path through it.
-You get behavior you did not script, inside a space you did.
+For a model loop, retain history, enforce a turn limit and match every
+result to the proposing call ID. An SDK stream carries incremental output.
+Use the terminal outcome for accounting and tool proposals. Test the raw
+model proposal and the effects of the entire agent separately.
 
 ## Anti-patterns, and the tell for each
 
@@ -672,15 +558,13 @@ else.
 
 **The decomposition.** `poll-issues` lists unlabeled issues as one JSON array and
 `split-issues`, a `stream-runner`, publishes `issue.found` once per issue (loop
-becomes a splitter). `score-severity` and `detect-duplicates` both subscribe to
-`issue.found` and run concurrently, publishing `issue.scored` and
-`issue.dupe-checked` (fan-out is the concurrency). Three routers subscribe to
+becomes a splitter). `prepare-score` and `detect-duplicates` subscribe to `issue.found`. One branch uses `llm-handler` and validates the reply to publish `issue.scored`. The other publishes `issue.dupe-checked`. Three routers subscribe to
 `issue.scored` with exclusive predicates: confident publishes `issue.triaged`,
 not confident with attempts left publishes `issue.uncertain`, not confident with
 none left publishes `issue.escalated` (branch becomes topology, and the third
 arm is the depth guard). `enrich-context` subscribes to `issue.uncertain`, adds
 recent comments, and publishes `issue.enriched` with `attempt: n+1`, which
-`score-severity` also subscribes to (the feedback edge). `label-issue` consumes
+`prepare-score` also subscribes to (the feedback edge). `label-issue` consumes
 `issue.triaged`, a Slack sink consumes `issue.escalated`, and `settle` turns
 either one into the ack that releases the next issue.
 
@@ -698,6 +582,8 @@ Consult these as needed rather than reading them all up front.
 
 | File | Read when |
 |---|---|
+| [references/agents.md](./references/agents.md) | Model loops, parallel tools, access checks, duties, evidence and evaluation design |
+| [references/marketplace.md](./references/marketplace.md) | Looking up the CLI flags and example topics for a marketplace binary |
 | [references/primitives.md](./references/primitives.md) | Choosing a marketplace primitive or needing its exact CLI flags and payload shapes |
 | [references/patterns.md](./references/patterns.md) | Implementing feedback loops, guards, joins, retries, streaming, or system-event triggers |
 | [references/worked-example.md](./references/worked-example.md) | Wanting the full monolith-to-topology conversion in complete TOML |

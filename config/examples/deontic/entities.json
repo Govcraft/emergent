@@ -1,0 +1,26 @@
+[
+  {
+    "uid": {
+      "type": "Agent",
+      "id": "editor"
+    },
+    "attrs": {},
+    "parents": []
+  },
+  {
+    "uid": {
+      "type": "Agent",
+      "id": "guest"
+    },
+    "attrs": {},
+    "parents": []
+  },
+  {
+    "uid": {
+      "type": "Report",
+      "id": "daily"
+    },
+    "attrs": {},
+    "parents": []
+  }
+]

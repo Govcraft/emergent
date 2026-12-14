@@ -13,6 +13,8 @@ These primitives exist so that most topologies need no custom code at all. Befor
 writing a primitive with an SDK, check whether a composition of these expresses
 the step. Usually it does.
 
+Use the [complete flag index](marketplace.md) for marketplace v0.16.0. Engine and marketplace versions advance independently. Check the installed binary and its release when targeting earlier versions.
+
 ## Contents
 
 - [exec-source](#exec-source-source)
@@ -22,6 +24,16 @@ the step. Usually it does.
 - [websocket-handler](#websocket-handler-handler)
 - [stream-runner](#stream-runner-handler)
 - [Durable handlers](#durable-handlers)
+- [llm-handler](#llm-handler-handler)
+- [budget-handler](#budget-handler-handler)
+- [sandbox-handler](#sandbox-handler-handler)
+- [mcp-handler](#mcp-handler-handler)
+- [audit-sink](#audit-sink-sink)
+- [cedar-handler](#cedar-handler-handler)
+- [permission-handler](#permission-handler-handler)
+- [prohibition-handler](#prohibition-handler-handler)
+- [violation-handler](#violation-handler-handler)
+- [obligation-handler](#obligation-handler-handler)
 - [jev-handler](#jev-handler-handler)
 - [sse-sink](#sse-sink-sink)
 - [topology-viewer](#topology-viewer-sink)
@@ -379,7 +391,7 @@ connect message's id as `causation_id` but does **not** propagate
 `correlation_id`, so carry a key in the payload if you need to trace across the
 bridge.
 
----
+With `--chunk-ms 50` (range 1 to 60000), each opened connection publishes an SDK stream on the frame topic. Read `payload.frames` in arrival order. A JSON array frame is a single element. The first frame starts the interval. Batches can flush early at 1024 frames or 1 MiB. A replacement connection gets a fresh stream ID. Handle interrupted streams and reconnect on the ordinary disconnect event. For paced collections use the handler below.
 
 ## stream-runner (Handler)
 
@@ -487,17 +499,112 @@ null and nonscalar components go to the error topic. Outputs preserve
 correlation, identify the triggering message as their cause and replace
 the corresponding `join`, `timer` or `once` object in the payload.
 
-| Handler | Inputs and policy | Outputs |
-|---|---|---|
-| [join-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/join-handler) | Repeat `-s` for items. Choose `--expect`, `--expect-field` or `--arm-on` with `--expect-items-field` and `--item-key`. Set `--timeout-ms`. | `--publish-as` for complete sets, `--timeout-as` for partials. `--late-as` and `--conflict-as` default to the error topic. |
-| [timer-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/timer-handler) | `--arm-on`, optional `--reset-on` and `--cancel-on`. Choose `--delay-ms`, `--delay-field` or Unix milliseconds via `--at-field`. | `--publish-as` carries the arming payload. Overdue timers fire with `timer.late` on restart unless `--on-missed drop` is set. Use `--late-as` for controls after firing. |
-| [once-handler](https://github.com/Govcraft/emergent-primitives/tree/v0.13.0/primitives/once-handler) | Repeat `-s` for candidates. Set `--ttl-ms` from first occurrence. Zero retains until `--forget-on` or LRU eviction at `--max-keys` (default 100000). | `--publish-as` receives first occurrences. `--duplicate-as` optionally reports repeats. |
+## join-handler (Handler)
+
+Repeat `-s` for items. Choose `--expect`, `--expect-field` or `--arm-on` with `--expect-items-field` and `--item-key`. Set `--timeout-ms`. `--publish-as` for complete sets, `--timeout-as` for partials. `--late-as` and `--conflict-as` default to the error topic.
+
+## timer-handler (Handler)
+
+`--arm-on`, optional `--reset-on` and `--cancel-on`. Choose `--delay-ms`, `--delay-field` or Unix milliseconds via `--at-field`. `--publish-as` carries the arming payload. Overdue timers fire with `timer.late` on restart unless `--on-missed drop` is set. Use `--late-as` for controls after firing.
+
+## once-handler (Handler)
+
+Repeat `-s` for candidates. Set `--ttl-ms` from first occurrence. Zero retains until `--forget-on` or LRU eviction at `--max-keys` (default 100000). `--publish-as` receives first occurrences. `--duplicate-as` optionally reports repeats.
 
 A committed output can replay with the same message ID after a lost
 acknowledgment. Retain an idempotency key at the destination for actions
 that must never run twice.
 
 ---
+
+## llm-handler (Handler)
+
+Run one inference per event. Supply `--model` and `-s llm.requested`. Ollama is the default. OpenAI and Anthropic use `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` respectively. For `openai-compatible` supply a trusted `--base-url` with the API prefix and optional `LLM_API_KEY`. Defaults are 4096 tokens, 120000 ms and one concurrent request.
+
+Send either `prompt` or nonempty `messages`. Optional `tools` use `{name,description,input_schema}`. `tool_choice` accepts `auto`, `any`, `none` or `{"tool":"name"}`. Sampling is provider dependent. `context` and upstream `budget` stay outside the provider request. Declare completion, error, then optional text stream in order. The declarations override output flags. With `--stream-as llm.tokens`, chunks carry `{"text":"..."}`. Match `stream_id` on the terminal outcome. Tool-only responses can have no text.
+
+`llm.completed` carries `provider`, `model`, `text`, `stop_reason`, `tool_calls`, `usage` and any context. Each proposal is `{id,name,arguments}`. Usage reports input, output, cache read and cache creation tokens. `llm.error` carries `error.{kind,message,retryable}` and optional status and retry delay. There is no automatic retry. See [bounded feedback](agents.md#tool-calls-and-bounded-feedback).
+
+## budget-handler (Handler)
+
+Meter one model and provider per instance. Choose trusted keys such as `--key .context.account` and declare `budget.requested` and `llm.completed`. Use `--provider`, `--model`, `--limit-usd`, `--input-per-mtok` and `--output-per-mtok`. Rates are USD per million tokens. Cache rates default to the input rate. Use a private SQLite file per instance.
+
+The default outputs are `llm.requested`, `budget.denied`, `budget.recorded` and `handler.error`. The original payload gains a replacement `budget` object. Decisions include `spent_microusd`, `limit_microusd` and `incomplete`. Usage updates add `cost_microusd`, `warning` and `exceeded`. Send every completion back for accounting. Incomplete ledgers block admission. Admission reserves no money, so concurrent calls may overspend. Replays of the same message ID cannot double-charge a ledger. New rates, provider, model or key paths require new state.
+
+## sandbox-handler (Handler)
+
+Bind one trusted executable and fixed arguments at startup, for example `-s echo.requested --tool echo -- /bin/cat`. Send `{"id":"c1","name":"echo","arguments":{"text":"hello"}}` with optional `context` only. The exact tool name must match. The child receives the arguments object on stdin and must print one JSON value. The first two output declarations override the defaults `sandbox.completed` and `sandbox.error`. Expect `{id,name,result,context?}` or a non-retryable `error` instead of `result`.
+
+Calls run serially in fresh temporary directories. The default timeout is 30000 ms and maximum stdout is 1 MiB. Linux requires sandbox enforcement. macOS lacks those Linux filesystem and syscall restrictions. Network access remains possible. Use trusted binaries and pass untrusted arguments as data.
+
+## mcp-handler (Handler)
+
+Configure a trusted stdio server with `--command` and repeated `--arg`, or a streamable HTTP server with `--url` and optional `--auth-token-env`. Repeat `--allow-tool` for exact names. The stdio child inherits the handler environment. Use `-s mcp.requested` and declare success and failure in order, normally `mcp.completed` and `mcp.error`.
+
+Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use the same single-call shape as sandbox-handler. Each call opens a fresh session. A successful call echoes ID, name and context with `content` and optional `structured_content`. On failure inspect `error.kind`. Calls are serial with a default 60000 ms deadline. Check for effects before retrying. Allowlisting a tool name leaves argument validation to the workflow and server.
+
+## audit-sink (Sink)
+
+Set `--path` to a private JSONL file and repeat `-s` for each recorded topic. Match the sink declaration. The sink syncs a hash chain of redacted envelopes. Extend recursive, case-insensitive substring redaction with `--redact-key`. The defaults also hide `input_tokens`. Free text can still contain sensitive data. Sink redaction leaves the engine event store unchanged.
+
+Keep the file and its `.trail` identity together. Run `audit-sink --path events.jsonl --verify` on a stopped trail or consistent snapshot. Success reports `trail_id`, `sequence`, `entries` and `hash`. Keep trusted heads elsewhere to detect truncation or wholesale replacement.
+
+## Assessment payloads
+
+The following five handlers use a common scope. The example uses `case` as a business key.
+
+```json
+{"case":"daily-1","principal":"Agent::\"editor\"","action":"Action::\"publish\"","resource":"Report::\"daily\"","context":{"embargo":true}}
+```
+
+Use exact, nonempty scope strings and an optional object of context facts. Preserve the original payload and reserve `assessment` for findings. Successful assessments include `kind`, `verdict` and `source`. The stateless handlers report the matching `rules` and loaded configuration `revision`. Separate inputs from outputs and declare `handler.error` or its override. Configuration errors stop startup. Invalid requests cannot grant access. See [composition and evidence](agents.md#independent-assessments).
+
+## cedar-handler (Handler)
+
+Use `-s action.proposed --policies access.cedar --schema access.cedarschema --entities entities.json`. Provide static Cedar policies, a human-readable schema and a JSON entity set. Both principal and resource must exist. Use canonical Cedar IDs and context matching the action schema. The handler validates policies strictly at startup and rejects unlinked templates.
+
+`authorization.granted` has verdict `granted` and reason `permit`. `authorization.denied` has verdict `denied` and reason `forbid` or `default_deny`. An evaluation error goes to the error topic even when another policy grants access. Keep authorization and normative results separate.
+
+## Permission and prohibition rules
+
+Load the same JSON array with `--norms norms.json` in the three rule handlers. Each rule has a unique name, a single effect and exact scope. All `when` fields must equal the corresponding context values. Conditions support strings, booleans and signed 64-bit integers. Missing or mistyped facts on a relevant rule route to error. Matches retain file order.
+
+```json
+[
+  {"name":"mandate","effect":"permit","principal":"Agent::\"editor\"","action":"Action::\"publish\"","resource":"Report::\"daily\""},
+  {"name":"embargo","effect":"forbid","principal":"Agent::\"editor\"","action":"Action::\"publish\"","resource":"Report::\"daily\"","when":{"embargo":true}}
+]
+```
+
+## permission-handler (Handler)
+
+Use `-s action.proposed --norms norms.json --publish-as permission.assessed`. Reports `permitted` for matching `permit` rules and `no_match` otherwise. A positive result can coexist with a prohibition.
+
+## prohibition-handler (Handler)
+
+Use `-s action.proposed --norms norms.json --publish-as prohibition.assessed`. Reports `forbidden` for matching `forbid` rules and `no_match` otherwise. An unmatched rule grants no permission.
+
+## violation-handler (Handler)
+
+Use `-s action.observed --norms norms.json --publish-as prohibition.violated`. Subscribe only to trusted observations. Match facts at the time of the act against the appropriate rule revision. Each matching observation emits one `violated` finding listing all applicable prohibitions. Unmatched observations produce no finding. Deduplicate evidence separately.
+
+## obligation-handler (Handler)
+
+```toml
+[[handlers]]
+name = "publication-duty"
+path = "~/.local/share/emergent/primitives/bin/obligation-handler"
+args = ["--key", ".case", "--state", "./publication.db", "--within-ms", "3000",
+        "--open-on", "duty.assigned", "--check-on", "action.proposed",
+        "--fulfill-on", "action.observed", "--release-on", "duty.waived"]
+subscribes = ["duty.assigned", "action.proposed", "action.observed", "duty.waived"]
+publishes = ["obligation.opened", "obligation.assessed", "obligation.fulfilled",
+             "obligation.violated", "obligation.late", "obligation.released", "handler.error"]
+```
+
+The durable key includes principal, action and resource automatically. Opening records `required` and `due_ms`. The optional check returns the status or `no_match` without changing it. On-time evidence or an authorized waiver closes the duty as `fulfilled` or `released`. Only declare assessment and release outputs when the corresponding inputs are configured.
+
+Deadlines use processing time and run before inputs at the same millisecond. Expiry emits `obligation.violated` with `overdue` and `on_restart`. Later evidence emits `obligation.late` and preserves the missed deadline. Closed keys and receipts persist. Use a new key per duty and a private database per instance. An unmatched completion or duplicate assignment under a different message ID is an error.
 
 ## jev-handler (Handler)
 
@@ -600,8 +707,7 @@ questions are at fault, quarantine); `auth`, `billing`, `bad_response`,
 `answer_contract` (the item is fine and only a human can unblock it, hold it);
 `rate_limited`, `server_error`, `transport`, `timeout` (transient, requeue).
 
-**It judges; it never routes.** It publishes one verdict type, exactly like the
-`exec-handler` judge in SKILL.md's non-deterministic routing section. Confidence
+**The judge publishes one verdict type.** Confidence
 bands become message types through exclusive, exhaustive routers on the verdict:
 
 ```toml
@@ -696,7 +802,7 @@ Each event is sent as an unnamed `data:` line holding
 `{id, type, source, timestamp, payload}`. With no `subscribes` in the config it
 subscribes to `*`.
 
----
+Set `--stream-timeout-ms` above the longest expected idle interval to expose SDK streams at `/events`. Ordinary events keep their shape. Track `stream.id` and `stream.index` for each result. Handle `start`, `chunk`, `gap`, `end` and `timeout` independently. Inspect `stream.error` on end. A timeout means the outcome is unknown. Without the flag the sink forwards the original event format.
 
 ## topology-viewer (Sink)
 

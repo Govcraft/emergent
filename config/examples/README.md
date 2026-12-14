@@ -61,6 +61,10 @@ export SLACK_BOT_TOKEN="xoxb-..."
 emergent --config ./config/examples/slack-bot.toml
 ```
 
+### [deontic/](deontic/)
+
+An editor has access to publish a report and a duty to do so while an embargo is in force. [Run seven scenarios](deontic/README.md) to see how Cedar authorization, explicit permissions, prohibitions and deadlines interact. The example uses local builds of the new handlers.
+
 ## Secrets
 
 Never hardcode tokens in TOML. Use environment variables: the engine forwards the parent process environment to all primitives. Set secrets via `export` or `source .env` before running.

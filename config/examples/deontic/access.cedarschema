@@ -1,0 +1,7 @@
+entity Agent;
+entity Report;
+action publish appliesTo {
+    principal: Agent,
+    resource: Report,
+    context: { embargo: Bool }
+};

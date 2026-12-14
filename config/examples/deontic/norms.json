@@ -1,0 +1,19 @@
+[
+  {
+    "name": "editorial-mandate",
+    "effect": "permit",
+    "principal": "Agent::\"editor\"",
+    "action": "Action::\"publish\"",
+    "resource": "Report::\"daily\""
+  },
+  {
+    "name": "publication-embargo",
+    "effect": "forbid",
+    "principal": "Agent::\"editor\"",
+    "action": "Action::\"publish\"",
+    "resource": "Report::\"daily\"",
+    "when": {
+      "embargo": true
+    }
+  }
+]

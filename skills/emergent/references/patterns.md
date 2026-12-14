@@ -247,15 +247,19 @@ supervised, observable, and retryable on its own.
 
 ```toml
 [[handlers]]
-name = "score-severity"
+name = "prepare-score"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "issue.found", "--publish-as", "issue.scored", "-t", "60000", "--", "bash", "-c",
-  '''set -o pipefail; p=$(cat); \
-     jq -r '"Rate this issue as JSON {severity, confidence}.\n\(.title)\n\(.body)"' <<< "$p" \
-     | claude -p --tools "" --output-format text \
-     | jq -c --argjson orig "$p" '$orig + {severity, confidence}' ''']
+args = ["-s", "issue.found", "--", "jq", "-c",
+        '{prompt:("Rate issue severity " + ({title,body}|tojson)), context:{issue:.}}']
 subscribes = ["issue.found"]
-publishes = ["issue.scored"]
+publishes = ["issue.score-requested", "exec.error"]
+
+[[handlers]]
+name = "score-severity"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "issue.score-requested", "--model", "qwen3:4b-instruct"]
+subscribes = ["issue.score-requested"]
+publishes = ["issue.score-returned", "issue.model-error"]
 
 [[handlers]]
 name = "detect-duplicates"
@@ -268,12 +272,11 @@ subscribes = ["issue.found"]
 publishes = ["issue.dupe-checked"]
 ```
 
-Each body is one act between two shapes: capture the payload, call one thing,
-merge the identity back. Neither is a script file, and neither needs one.
-`set -o pipefail` is what makes the act's failure the body's failure: without it
-the trailing `jq` exits 0 on empty input and a dead `claude` or `gh` publishes
-nothing at all. And the merge names the fields it takes from the act
-(`{severity, confidence}`), so a model reply cannot overwrite `number`.
+The model receives the prompt while the issue travels in `context.issue`.
+The duplicate check runs independently. Keep `pipefail` on the search so
+a failing `gh` command cannot disappear behind a successful jq invocation.
+For validation and bounded recovery see the [worked example](worked-example.md).
+
 
 Siblings are independent only while they leave each other's world alone. If one
 subscriber renames a file or edits a record that another one reads, the event
@@ -696,9 +699,12 @@ involved. That is the property worth protecting, because it means the
 non-deterministic node is swappable for a rule later without disturbing
 anything.
 
-Step 1 has two mechanisms. Start with the cheaper one.
+Start with `llm-handler` or `jev-handler` for step 1. See [agent loops](agents.md)
+for model inputs, tool selection, policy, accounting and evaluation.
+The following two alternatives cover command-line agents that need their own
+runtime or an integration that sends callbacks.
 
-### Shape A: an `exec-handler` judges (default)
+### Shape A: a command-line agent returns one verdict
 
 The agent prints one JSON verdict on stdout, and `--publish-as` makes that an
 event. No port, no re-entry, no orphaned trace.
@@ -755,7 +761,7 @@ arguments. In a literal string the shell receives exactly what is written.
 Adding a third outcome (`review.blocked`, say) is one more router and one more
 line in the prompt. Nothing else in the topology moves.
 
-Four properties make this the default:
+This CLI integration preserves four properties.
 
 - **The trace survives the model call.** `exec-handler` inherits the inbound
   `correlation_id` and stamps `causation_id` from the triggering message, so the
@@ -900,8 +906,7 @@ name.
 ### What breaks across the re-entry boundary
 
 Everything here is specific to Shape B except the last row, which applies to any
-model call. This table is the argument for defaulting to Shape A: it collapses
-to one row there.
+model call. Prefer direct results when callbacks serve no purpose.
 
 | Concern | What happens | What to do |
 |---|---|---|
