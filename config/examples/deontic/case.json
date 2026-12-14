@@ -1,0 +1,9 @@
+{
+  "case": "daily-1",
+  "principal": "Agent::\"editor\"",
+  "action": "Action::\"publish\"",
+  "resource": "Report::\"daily\"",
+  "context": {
+    "embargo": true
+  }
+}

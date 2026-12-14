@@ -1,0 +1,191 @@
+# One synthetic publication request. No tool actually publishes anything.
+[engine]
+name = "deontic"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+authenticate_connections = "strict"
+
+[event_store]
+json_log_dir = "./logs"
+sqlite_path = "./events.db"
+
+[[sources]]
+name = "assignment"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command", "cat", "--args", "case.json", "--correlate"]
+publishes = ["exec.output", "exec.error", "exec.exit"]
+
+[[handlers]]
+name = "assign"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "exec.output", "--", "jq", "-ce", ".stdout | fromjson"]
+subscribes = ["exec.output"]
+publishes = ["duty.assigned", "workflow.error"]
+
+[[handlers]]
+name = "publication-duty"
+path = "~/.local/share/emergent/primitives/bin/obligation-handler"
+args = [
+  "--key", ".case", "--state", "./publication.db", "--within-ms", "3000",
+  "--open-on", "duty.assigned", "--check-on", "action.proposed",
+  "--fulfill-on", "action.observed", "--release-on", "duty.waived"
+]
+subscribes = ["duty.assigned", "action.proposed", "action.observed", "duty.waived"]
+publishes = [
+  "obligation.opened", "obligation.assessed", "obligation.fulfilled",
+  "obligation.violated", "obligation.late", "obligation.released", "handler.error"
+]
+
+# Only propose after the duty is recorded. Each subscriber answers one question.
+[[handlers]]
+name = "propose"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "obligation.opened", "--", "jq", "-c", '''
+  {case,principal,action,resource,context}
+  + {expected:["authorization","permission","prohibition","obligation","capability"]}
+''']
+subscribes = ["obligation.opened"]
+publishes = ["action.proposed", "workflow.error"]
+
+[[handlers]]
+name = "inventory"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "action.proposed", "--", "jq", "-c", "--slurpfile", "tools", "tools.json", '''
+  . + {assessment:{kind:"capability", available:(.action | IN($tools[0][]))}}
+''']
+subscribes = ["action.proposed"]
+publishes = ["capability.assessed", "workflow.error"]
+
+[[handlers]]
+name = "access"
+path = "~/.local/share/emergent/primitives/bin/cedar-handler"
+args = [
+  "-s", "action.proposed", "--policies", "access.cedar",
+  "--schema", "access.cedarschema", "--entities", "entities.json"
+]
+subscribes = ["action.proposed"]
+publishes = ["authorization.granted", "authorization.denied", "handler.error"]
+
+[[handlers]]
+name = "permissions"
+path = "~/.local/share/emergent/primitives/bin/permission-handler"
+args = ["-s", "action.proposed", "--norms", "norms.json", "--publish-as", "permission.assessed"]
+subscribes = ["action.proposed"]
+publishes = ["permission.assessed", "handler.error"]
+
+[[handlers]]
+name = "prohibitions"
+path = "~/.local/share/emergent/primitives/bin/prohibition-handler"
+args = ["-s", "action.proposed", "--norms", "norms.json", "--publish-as", "prohibition.assessed"]
+subscribes = ["action.proposed"]
+publishes = ["prohibition.assessed", "handler.error"]
+
+[[handlers]]
+name = "collect"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "-s", "authorization.granted", "-s", "authorization.denied",
+  "-s", "permission.assessed", "-s", "prohibition.assessed",
+  "-s", "obligation.assessed", "-s", "capability.assessed",
+  "--arm-on", "action.proposed", "--expect-items-field", ".expected",
+  "--item-key", ".assessment.kind", "--key", ".case", "--state", "./join.db",
+  "--timeout-ms", "1500", "--publish-as", "decision.complete", "--timeout-as", "decision.partial"
+]
+subscribes = [
+  "action.proposed", "authorization.granted", "authorization.denied",
+  "permission.assessed", "prohibition.assessed", "obligation.assessed", "capability.assessed"
+]
+publishes = ["decision.complete", "decision.partial", "handler.error"]
+
+[[handlers]]
+name = "findings"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "decision.complete", "--", "jq", "-ce", '''
+  {case,principal,action,resource,context}
+  + {findings:(.join.results | map(.assessment) | INDEX(.kind))}
+''']
+subscribes = ["decision.complete"]
+publishes = ["action.assessed", "workflow.error"]
+
+# This workflow calls for publication under an active duty only.
+[[handlers]]
+name = "simulate-publication"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "action.assessed", "--", "jq", "-c", '''
+  .findings as $f
+  | select($f.capability.available == true and $f.authorization.verdict == "granted"
+       and $f.permission.verdict == "permitted" and $f.prohibition.verdict == "no_match"
+       and $f.obligation.verdict == "required")
+  | {case,principal,action,resource,context,evidence:"simulated-receipt"}
+''']
+subscribes = ["action.assessed"]
+publishes = ["action.observed", "workflow.error"]
+
+[[handlers]]
+name = "conflicting-duty"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "action.assessed", "--", "jq", "-c", '''
+  select(.findings.obligation.verdict == "required" and .findings.prohibition.verdict == "forbidden")
+''']
+subscribes = ["action.assessed"]
+publishes = ["conflict.detected", "workflow.error"]
+
+# The external record is a separate fixture. A conflict alone proves no breach.
+[[handlers]]
+name = "check-external-records"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "conflict.detected", "--", "jq", "-c", "--slurpfile", "records", "evidence.json", '''
+  .case as $id | $records[0][] | select(.case == $id)
+''']
+subscribes = ["conflict.detected"]
+publishes = ["action.observed", "workflow.error"]
+
+[[handlers]]
+name = "breaches"
+path = "~/.local/share/emergent/primitives/bin/violation-handler"
+args = ["-s", "action.observed", "--norms", "norms.json", "--publish-as", "prohibition.violated"]
+subscribes = ["action.observed"]
+publishes = ["prohibition.violated", "handler.error"]
+
+# Missing the first duty creates a separate duty to report the missed deadline.
+[[handlers]]
+name = "require-report"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "obligation.violated", "--", "jq", "-c", '''
+  {case,principal,resource,action:"Action::\"report\"",missed:.assessment.opened_by}
+''']
+subscribes = ["obligation.violated"]
+publishes = ["report.required", "workflow.error"]
+
+[[handlers]]
+name = "report-duty"
+path = "~/.local/share/emergent/primitives/bin/obligation-handler"
+args = [
+  "--key", ".case", "--state", "./report.db", "--within-ms", "30000",
+  "--open-on", "report.required", "--fulfill-on", "report.sent",
+  "--opened-as", "report.opened", "--fulfilled-as", "report.fulfilled",
+  "--late-as", "report.late", "--violated-as", "report.overdue"
+]
+subscribes = ["report.required", "report.sent"]
+publishes = ["report.opened", "report.fulfilled", "report.late", "report.overdue", "handler.error"]
+
+[[sinks]]
+name = "show"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = [
+  "-s", "action.assessed", "-s", "conflict.detected", "-s", "decision.partial",
+  "-s", "obligation.fulfilled", "-s", "obligation.violated", "-s", "prohibition.violated",
+  "-s", "report.opened", "-s", "handler.error", "-s", "workflow.error",
+  "--", "jq", "-c", '''
+  {event:env.EMERGENT_MESSAGE_TYPE, case, action,
+   results:(.findings // {} | with_entries(.value |= (.verdict // .available))),
+   status:.assessment.verdict, rules:.assessment.rules, missing:.join.missing,
+   error:(.assessment.reason // .error)}
+  | with_entries(select(.value != null and .value != {}))
+'''
+]
+subscribes = [
+  "action.assessed", "conflict.detected", "decision.partial", "obligation.fulfilled",
+  "obligation.violated", "prohibition.violated", "report.opened", "handler.error", "workflow.error"
+]
