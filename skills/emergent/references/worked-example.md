@@ -68,12 +68,24 @@ issue.found
   fired when:   one unlabeled issue entered triage
   payload:      {number, title, body, attempt: 1, context: []}
   published by: split-issues
-  consumed by:  score-severity, detect-duplicates
+  consumed by:  prepare-score, detect-duplicates
+
+issue.score-requested
+  fired when:   the issue has a scoring prompt
+  payload:      {prompt, context: {issue}}
+  published by: prepare-score
+  consumed by:  score-severity
+
+issue.score-returned / issue.model-error
+  fired when:   the provider returned a response or the request failed
+  payload:      {context: {issue}, text, stop_reason, tool_calls} or {context: {issue}, error}
+  published by: score-severity
+  consumed by:  read-score / normalize-failure
 
 issue.scored
   fired when:   the model assigned a severity and a confidence
   payload:      {number, title, body, attempt, context[], severity, confidence, rationale}
-  published by: score-severity
+  published by: read-score
   consumed by:  route-confident, route-uncertain, depth-guard
 
 issue.triaged
@@ -92,17 +104,17 @@ issue.enriched
   fired when:   recent comments were added to an issue's context
   payload:      same as issue.scored, with context[] one longer and attempt + 1
   published by: enrich-context
-  consumed by:  score-severity
+  consumed by:  prepare-score
 
 issue.score-failed
   fired when:   the model call failed, timed out, or replied with something that is not a JSON object
-  payload:      {...the issue, error: {exit_code, stderr, command}}
-  published by: score-severity (error path)
+  payload:      {...the issue, error}
+  published by: normalize-failure
   consumed by:  route-rescorable, escalate-unscorable
 
 issue.score-retryable
   fired when:   a scoring failure was found to have attempts left
-  payload:      same as issue.score-failed
+  payload:      the issue with attempt incremented and error removed
   published by: route-rescorable
   consumed by:  delay-rescore
 
@@ -110,7 +122,7 @@ issue.backoff-elapsed
   fired when:   the pause after a retryable scoring failure ended
   payload:      the issue, with attempt + 1 and no error key
   published by: delay-rescore
-  consumed by:  score-severity
+  consumed by:  prepare-score
 
 issue.enrich-failed
   fired when:   the comments for an issue could not be fetched
@@ -154,13 +166,13 @@ error topic is: the three domain ones are routed, and `exec.error` and
 `issues.list-failed` go to the `errors` sink.
 
 Feedback edges: `issue.uncertain` to `enrich-context` to `issue.enriched`, back
-into `score-severity`. `issue.score-failed` to `route-rescorable` to
-`delay-rescore` to `issue.backoff-elapsed`, back into `score-severity`. `issue.settled` back into
+into `prepare-score`. `issue.score-failed` to `route-rescorable` to
+`delay-rescore` to `issue.backoff-elapsed`, back into `prepare-score`. `issue.settled` back into
 `split-issues`, which is what paces the batch.
-Fan-out: `issue.found` to `score-severity` + `detect-duplicates`. `issue.scored`
+Fan-out: `issue.found` to `prepare-score` + `detect-duplicates`. `issue.scored`
 to three exclusive routers. `issue.triaged` to `label-issue` + `notify` + `settle`.
 Fan-in: three publishers of `issue.escalated`, three event types into
-`score-severity`. Join: none required. The duplicate check is a side branch that
+`prepare-score`. Join: none required. The duplicate check is a side branch that
 nothing waits for.
 
 Two names deserve a second look, because the first draft got them wrong. The
@@ -173,33 +185,21 @@ fired once per attempt. Naming the edges for what became true
 
 ### Topology
 
-```
-poll-issues ─> issues.listed ─> split-issues ─> issue.found ─┬─> detect-duplicates ─> issue.dupe-checked
-                                    ▲                        │        └─> route-duplicate ─> issue.duplicate-found ─> label-duplicate
-                                    │ (ack)                  ▼
-                              issue.settled          score-severity <──────────────┬──────────────────────┐
-                                    ▲                   │        │                  │                      │
-                                  settle                │        └─> issue.score-failed ─┬─> route-rescorable ─> delay-rescore ─> issue.backoff-elapsed
-                                    ▲                   ▼                                └─> escalate-unscorable ──┐
-                                    │              issue.scored                                                    │
-                                    │      ┌────────────┼──────────────┐                                           │
-                                    │      ▼            ▼              ▼                                           │
-                                    │ route-confident  route-uncertain  depth-guard ───────────────────────────────┤
-                                    │      │            │                                                          │
-                                    │      ▼            ▼                                                          ▼
-                                    ├─ issue.triaged   issue.uncertain ─> enrich-context ─> issue.enriched   issue.escalated ─┬─> label-escalated
-                                    │      ├─> label-issue                      └─> issue.enrich-failed            │          └─> notify-human
-                                    │      └─> notify                               └─> escalate-unenrichable ─────┘
-                                    └──────────────────────────────────────────────────────────────────────────────┘
-```
+`issue.found` feeds two branches. Duplicate detection can finish independently.
+Scoring flows through `prepare-score`, `score-severity` and `read-score`.
+Both provider and parsing failures retain `context.issue` for recovery.
+Successful scores feed the confidence routers. Uncertain scores gain context.
+Retryable failures wait on a keyed timer. Both paths return to `prepare-score`.
+An escalation or a confident score releases the next item.
 
 ### Config
 
-This example retains the original shell delay for installations before
-primitives 0.13.0. For new pipelines use the
-[keyed retry pattern](patterns.md#retry-with-backoff). It moves the
-attempt increment into the router, gives the delay to `timer-handler`
-and requires a subscriber for `handler.error`.
+Use Emergent 0.16.0 with `exec-source`, `stream-runner`, `exec-handler`,
+`llm-handler`, `timer-handler` and `exec-sink`. The example expects Ollama
+with `qwen3:4b-instruct`, jq, Bash, gh and curl. It writes labels and sends
+Slack messages. Use a disposable repository and a test webhook or replace
+the external commands with fixtures. The three-attempt limit covers both
+enrichment and scoring failures.
 
 Every primitive below sits on rung 1, 2, or 3 of the ladder in `SKILL.md`. There
 is no script file, no loop, and no `if`. Shell bodies are TOML literal strings
@@ -251,40 +251,54 @@ publishes = ["issues.listed", "issues.list-failed", "issues.list-done"]
 name = "split-issues"
 path = "~/.local/share/emergent/primitives/bin/stream-runner"
 args = ["--load-topic", "issues.listed", "--publish-as", "issue.found",
-        "--ack-topic", "issue.settled", "--end-topic", "issues.drained"]
+        "--ack-topic", "issue.settled", "--ack-key", "number", "--end-topic", "issues.drained"]
 unwrap_stdout = true
 subscribes = ["issues.listed", "issue.settled"]
-publishes = ["issue.found", "issues.drained"]
+publishes = ["issue.found", "issues.drained", "stream.rejected", "stream.item-timed-out"]
 
 # --------------------------------------------------------- analysis (fan-out)
 
 # These two run concurrently because they subscribe to the same event.
 # No &, no xargs -P, no gather. The topology is the scheduler.
 
-# Rung 3, the carry-through idiom: capture, one act (`claude`), merge. `$orig`
-# keeps every field of the issue, so the payload survives the feedback loop, and
-# the merge takes three named fields from the model and nothing else, so a reply
-# cannot overwrite `number` or `attempt`.
-#
-# Every way this can fail is `issue.score-failed`. `pipefail` makes a dead
-# `claude` (auth, network, rate limit) the body's exit status; without it the
-# last jq would read nothing, exit 0, and publish nothing at all. A reply that is
-# not a JSON object fails the last jq by itself.
-#
-# `--tools ""` because the issue text comes from strangers and this judge needs
-# nothing but its prompt.
+# Keep the trusted issue separate from the text the model sees.
 [[handlers]]
-name = "score-severity"
+name = "prepare-score"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.found", "-s", "issue.enriched", "-s", "issue.backoff-elapsed",
-        "--publish-as", "issue.scored", "--error-as", "issue.score-failed", "-t", "60000",
-        "--", "bash", "-c",
-  '''set -o pipefail; p=$(cat); \
-     jq -r '"Rate this issue. Reply with one JSON object {severity, confidence, rationale}, severity one of low|medium|high|critical, confidence 0 to 1.\n\(.title)\n\(.body)\nPrior context: \(.context | join("; "))"' <<< "$p" \
-     | claude -p --tools "" --output-format text \
-     | jq -c --argjson orig "$p" '$orig + {severity, confidence, rationale}' ''']
+        "--", "jq", "-c", '''
+  {prompt:("Rate this issue. Return JSON only with severity (low, medium, high or critical), confidence (0 to 1) and rationale.\n" + ({title,body,context}|tojson)),
+   context:{issue:del(.timer)}}
+''']
 subscribes = ["issue.found", "issue.enriched", "issue.backoff-elapsed"]
-publishes = ["issue.scored", "issue.score-failed"]
+publishes = ["issue.score-requested", "exec.error"]
+
+[[handlers]]
+name = "score-severity"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "issue.score-requested", "--model", "qwen3:4b-instruct", "--timeout", "60000"]
+subscribes = ["issue.score-requested"]
+publishes = ["issue.score-returned", "issue.model-error"]
+
+# Reject malformed output. Only three fields can cross from the model reply.
+[[handlers]]
+name = "read-score"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "issue.score-returned", "--", "jq", "-ce", '''
+  select(.stop_reason == "end_turn" and .tool_calls == [])
+  | .context.issue as $issue | .text | fromjson | select(type == "object")
+  | $issue + {severity,confidence,rationale}
+''']
+subscribes = ["issue.score-returned"]
+publishes = ["issue.scored", "issue.unreadable"]
+
+[[handlers]]
+name = "normalize-failure"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "issue.model-error", "-s", "issue.unreadable", "--", "jq", "-c",
+        ".context.issue + {error}"]
+subscribes = ["issue.model-error", "issue.unreadable"]
+publishes = ["issue.score-failed", "exec.error"]
 
 # Rung 3 again: capture, one act (`gh` search), merge. Nothing waits on this
 # side branch, so its failure stays on `exec.error` for the `errors` sink.
@@ -318,7 +332,7 @@ publishes = ["issue.duplicate-found"]
 name = "route-confident"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.triaged", "--", "jq", "-c",
-  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and (.severity | IN("low", "medium", "high", "critical"));
+  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select(settled)''']
 subscribes = ["issue.scored"]
 publishes = ["issue.triaged"]
@@ -327,7 +341,7 @@ publishes = ["issue.triaged"]
 name = "route-uncertain"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.uncertain", "--", "jq", "-c",
-  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and (.severity | IN("low", "medium", "high", "critical"));
+  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select((settled | not) and .attempt < 3)''']
 subscribes = ["issue.scored"]
 publishes = ["issue.uncertain"]
@@ -339,7 +353,7 @@ publishes = ["issue.uncertain"]
 name = "depth-guard"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.escalated", "--", "jq", "-c",
-  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and (.severity | IN("low", "medium", "high", "critical"));
+  '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select((settled | not) and .attempt >= 3) | {number, attempt, reason: "still uncertain"}''']
 subscribes = ["issue.scored"]
 publishes = ["issue.escalated"]
@@ -369,7 +383,7 @@ publishes = ["issue.enriched", "issue.enrich-failed"]
 name = "route-rescorable"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.score-retryable", "--",
-        "jq", "-c", "select(.attempt < 3)"]
+        "jq", "-c", 'select(.attempt < 3 and .error.retryable != false) | del(.error) | .attempt += 1']
 subscribes = ["issue.score-failed"]
 publishes = ["issue.score-retryable"]
 
@@ -377,25 +391,18 @@ publishes = ["issue.score-retryable"]
 name = "escalate-unscorable"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.escalated", "--", "jq", "-c",
-        'select(.attempt < 3 | not) | {number, attempt, reason: "scoring failed"}']
+        'select(.attempt >= 3 or .error.retryable == false) | {number, attempt, reason: "scoring failed"}']
 subscribes = ["issue.score-failed"]
 publishes = ["issue.escalated"]
 
-# The delay. Its one act is the pause, 2, 4, then 8 seconds, read from the
-# payload because nothing else knows the attempt. `-t` has to exceed the longest
-# pause. `del(.error)` strips the reserved key exec-handler added. While this
-# sleeps the whole batch waits, because `split-issues` has one issue in flight.
-# That is the price of acking at the end of the flow, and it is why the pauses
-# are short. `--max-concurrent` stays at 1 for the same reason.
+# The timer re-emits the arming payload with deadline metadata.
 [[handlers]]
 name = "delay-rescore"
-path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "issue.score-retryable", "--publish-as", "issue.backoff-elapsed",
-        "-t", "20000", "--", "bash", "-c",
-  '''p=$(cat); sleep $((2 ** $(jq -r .attempt <<< "$p"))); \
-     jq -c 'del(.error) | .attempt += 1' <<< "$p" ''']
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = ["--arm-on", "issue.score-retryable", "--key", ".number", "--key", ".attempt",
+        "--delay-ms", "2000", "--publish-as", "issue.backoff-elapsed"]
 subscribes = ["issue.score-retryable"]
-publishes = ["issue.backoff-elapsed"]
+publishes = ["issue.backoff-elapsed", "handler.error"]
 
 [[handlers]]
 name = "escalate-unenrichable"
@@ -457,20 +464,19 @@ args = ["-s", "issue.escalated", "--", "bash", "-c",
      | curl -sf -X POST -H 'Content-Type: application/json' -d @- "$SLACK_WEBHOOK" ''']
 subscribes = ["issue.escalated"]
 
-# Named types, not `exec.*`: this config predates wildcard routing (0.10.10).
+# Collect diagnostics outside the retry loop.
 [[sinks]]
 name = "errors"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "exec.error", "-s", "issues.list-failed", "--", "jq", "-c", "."]
-subscribes = ["exec.error", "issues.list-failed"]
+args = ["-s", "exec.error", "-s", "issues.list-failed", "-s", "handler.error",
+        "-s", "stream.rejected", "-s", "stream.item-timed-out", "--", "jq", "-c", "."]
+subscribes = ["exec.error", "issues.list-failed", "handler.error", "stream.rejected", "stream.item-timed-out"]
 ```
 
-This config was run end to end against stubbed `gh`, `claude`, and `curl` with
-three issues: one clear, one vague, one the model answered in prose. The event
-store recorded 1 `issue.triaged`, 2 `issue.enriched`, 3 `issue.score-failed`,
-2 `issue.score-retryable`, 2 `issue.backoff-elapsed`, 2 `issue.escalated`,
-3 `issue.settled`, 1 `issues.drained`, and nothing on `exec.error`. The third
-failure escalated at once, with no pause in front of it.
+To test the retry path, return prose for one issue on all three attempts.
+Expect three `issue.score-failed` events, two `issue.backoff-elapsed`
+events, one escalation and one settlement. A provider error explicitly
+marked non-retryable goes straight to escalation.
 
 ---
 
@@ -504,15 +510,14 @@ which could only ever have looped once because someone wrote a `for`.
 | **Log** | Every state change has an event. One issue's trail reads as a narrative: `sqlite3 ~/.local/share/emergent/triage/events.db "SELECT message_type, source FROM events WHERE json_extract(payload_json, '$.number') = 7 ORDER BY timestamp_ms"`. |
 | **Subscriber** | "Also track time-to-triage": one sink on `issue.found` and `issue.settled`, zero edits. "Post a weekly digest": a subscriber on `issues.drained`, which nobody consumes yet. |
 | **Injection** | Add the `inject` source from `patterns.md` with a one-line unwrap publishing `issue.found`, POST a synthetic issue, and the whole triage path runs on it. |
-| **Swap** | `claude -p` to an `ollama` curl is one line in `score-severity`. Swapping it for `jev-handler` is a step up the ladder, from rung 3 to rung 1. Nothing else notices either way. |
+| **Swap** | Change the provider and model in `score-severity`. Keep `read-score` as the validation boundary. |
 | **Kill** | Kill `detect-duplicates` and triage still runs, minus dedup. Kill `notify` and labeling continues. Kill `settle` and the batch stalls after one issue, which is the honest cost of ack-driven pacing. |
 | **Name** | Each name is one act or one predicate: poll-issues, split-issues, score-severity, detect-duplicates, route-confident, route-rescorable, delay-rescore, enrich-context, depth-guard, settle, label-issue. No "and" anywhere. |
 | **Surprise** | Yes: attempt counts, which issues resolve through enrichment versus escalate, and a batch pace nobody set. |
 
 ## Honest notes on the cost
 
-The decomposed version is more TOML, and the jq for carrying fields through an
-LLM call is awkward. That is a real cost, not one to pretend away.
+The decomposed version is more TOML, and the scoring adapter adds two projection steps. That is a real cost, not one to pretend away.
 
 It also processes one issue at a time. That is a choice, made by picking
 `stream-runner` as the splitter, and it buys bounded work and a poller that can

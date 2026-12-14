@@ -472,7 +472,9 @@ func main() {
 
 A coding agent left to its defaults will wrap your whole workflow in one `exec-handler` and call it a pipeline. It runs, and it throws away everything the engine gives you: nothing inside that step is observable, extensible, resumable, or swappable.
 
-This repository ships an [Agent Skill](skills/emergent/) that teaches the idiom: name the events before writing any file, split until each primitive is one observable state change, route with exclusive `jq` predicates instead of branching inside a script, and let a model choose the next event without letting it run the workflow. It carries the exact flags and payload shapes of every marketplace primitive, so the agent stops guessing at them.
+The [Emergent skill](skills/emergent/) helps coding agents choose primitives, define events and keep routing in the topology. It includes [the flag index](skills/emergent/references/marketplace.md), [payload contracts](skills/emergent/references/primitives.md) and [agent, evaluation and policy patterns](skills/emergent/references/agents.md).
+
+Starting with marketplace v0.16.0, [marketplace releases](https://github.com/Govcraft/emergent-primitives/releases) include `emergent-skill.zip` and `emergent-skill.zip.sha256`. Verify the checksum and extract the archive into your skills directory. It contains one `emergent/` folder. To use the source checkout instead, copy the directory below.
 
 Install it where your agent looks for skills. For Claude Code:
 
