@@ -4,19 +4,6 @@ Compose AI-powered automations from CLI tools -- no framework required.
 
 Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a jq transformation -- becomes a composable building block. Wire them together in a TOML file. Emergent handles process lifecycle, message routing, and graceful shutdown. No Python framework. No boilerplate servers. No lock-in.
 
-## [Watch Starfield live](https://starfield.govcraft.ai/)
-
-A post catches fire on Bluesky. Do people still care ten seconds later?
-
-Each star is a real post. Replies orbit it and reposts send out rings.
-Emergent spots a burst, counts how many people react over the next ten seconds
-and shares the result with every viewer. Switch to **Topic map** to see where
-related posts cluster.
-
-[![Starfield showing a burst of reactions to a Bluesky post with the text hidden](docs/images/bluesky-starfield.png)](https://starfield.govcraft.ai/)
-
-[Run it locally](config/advanced-examples/bluesky-live/) · [Follow a burst through the pipeline](config/advanced-examples/bluesky-live/#follow-one-burst-through-the-topology) · [Read the story](https://www.rodriguez.today/articles/starfield-next-ten-seconds)
-
 ## New in 0.16.0
 
 **Watch results arrive.** A Source or Handler can stream parts of one result
@@ -334,6 +321,10 @@ Eight marketplace primitives, zero custom code. See [slack-bot.toml](config/exam
 
 Reads a message, asks Jev three typed questions about it, and routes the verdict into a confidence band with `jq` selectors. Needs a `TYPESAFE_API_KEY`. See [jev-triage/](config/examples/jev-triage/) and the [jev-handler guide](docs/primitives/jev-handler.md).
 
+### Calendar Agent
+
+Runs a tool-using agent against a local Qwen model in five steps, from a single lookup to a graded regression test. The calendars and booking desk are `jq` fixtures, so the agent's tool calls never reach a real system. A grader subscribes to the final answer and checks the ordered tool results. See [calendar-agent/](config/examples/calendar-agent/).
+
 ### Self-Seeding Loop
 
 Subscribes to its own startup event, bootstraps a loop that circulates forever with an incrementing counter. See [ouroboros-loop.toml](config/examples/ouroboros-loop.toml).
@@ -356,6 +347,9 @@ Pipelines demonstrating fan-in, fan-out, stateful transformation, and real-time 
 | [system-monitor](config/advanced-examples/system-monitor/) | Six metric sources fan into a stateful Python handler, fan out to an SSE dashboard and console |
 | [game-of-life](config/advanced-examples/game-of-life/) | Conway's Game of Life as a pub-sub pipeline -- gliders emerge from four rules applied to a message stream |
 | [reaction-diffusion](config/advanced-examples/reaction-diffusion/) | Gray-Scott Turing patterns computed by a parallel Rust handler, streamed to a browser canvas via SSE |
+
+[![Starfield showing a burst of reactions to a Bluesky post with the text hidden](docs/images/bluesky-starfield.png)](https://starfield.govcraft.ai/)
+*Each star is a Bluesky post. [Watch Starfield live](https://starfield.govcraft.ai/) or [follow one burst through the topology](config/advanced-examples/bluesky-live/#follow-one-burst-through-the-topology).*
 
 ![A striped wedge marks missing radar coverage in the Oregon replay](docs/images/radar.png)
 *A missing sector stays visible even when the stream ends successfully.*

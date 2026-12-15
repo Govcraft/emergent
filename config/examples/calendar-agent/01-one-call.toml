@@ -1,0 +1,172 @@
+# Ask one question about the room.
+# Synthetic 30-minute slots on one day. No external calendar or invitations.
+[engine]
+name = "calendar-one-call"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+json_log_dir = "./logs"
+sqlite_path = "./events.db"
+
+[[sources]]
+name = "question"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command", "echo", "--args", '''
+Use check_slot to find out if the room is free at 09:00. Report the
+result.
+''']
+publishes = ["exec.output"]
+
+# Keep a copy of the conversation in context for the next subscriber.
+[[handlers]]
+name = "prepare"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "exec.output", "--", "jq", "-c", '''
+  [{role:"user",content:.stdout}] as $messages
+  | {type:"object", required:["time"], additionalProperties:false,
+     properties:{time:{type:"string",enum:["09:00","10:00","11:00","12:00"]}}} as $schema
+  | [
+      {name:"check_slot",
+       description:"Check whether the room is free at this time.",
+       input_schema:$schema}
+    ] as $tools
+  | {messages:$messages, tools:$tools, sampling:{temperature:0},
+     context:{turn:1, limit:2, messages:$messages, tools:$tools}}
+''']
+subscribes = ["exec.output"]
+publishes = ["llm.requested", "calendar.error"]
+
+[[handlers]]
+name = "qwen"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "llm.requested", "--model", "qwen3:4b-instruct"]
+subscribes = ["llm.requested"]
+publishes = ["llm.completed", "llm.error"]
+
+# Three subscribers inspect the same reply. Exactly one produces an event.
+[[handlers]]
+name = "answer"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select(.stop_reason == "end_turn" and .tool_calls == [])
+''']
+subscribes = ["llm.completed"]
+publishes = ["agent.answered", "calendar.error"]
+
+[[handlers]]
+name = "proposal"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select(.stop_reason == "tool_use" and (.tool_calls | type == "array" and length == 1))
+''']
+subscribes = ["llm.completed"]
+publishes = ["tool.proposed", "calendar.error"]
+
+[[handlers]]
+name = "invalid-reply"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select((.tool_calls | type) != "array" or
+    ([.stop_reason, (.tool_calls | length)] | IN(["end_turn",0], ["tool_use",1]) | not))
+  | {error:"Expected one tool call or a final answer", stop_reason, tool_calls}
+''']
+subscribes = ["llm.completed"]
+publishes = ["reply.invalid", "calendar.error"]
+
+# A final answer is still allowed on the last turn.
+[[handlers]]
+name = "within-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.proposed", "--", "jq", "-c", '''
+  select(.context.turn < .context.limit)
+''']
+subscribes = ["tool.proposed"]
+publishes = ["call.admitted", "calendar.error"]
+
+[[handlers]]
+name = "turn-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.proposed", "--", "jq", "-c", '''
+  select(.context.turn >= .context.limit)
+  | {error:"Turn limit reached", turn:.context.turn}
+''']
+subscribes = ["tool.proposed"]
+publishes = ["turn.exhausted", "calendar.error"]
+
+# With jq -e an empty selection exits nonzero. exec-handler publishes call.invalid.
+[[handlers]]
+name = "validate-call"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "call.admitted", "--", "jq", "-ce", '''
+  .tool_calls[0] as $call
+  | select($call.id | type == "string" and length > 0)
+  | select($call.arguments | type == "object" and keys == ["time"])
+  | .context.tools[] as $tool
+  | select($tool.name == $call.name)
+  | select($call.arguments.time | IN($tool.input_schema.properties.time.enum[]))
+  | .context.messages += [{role:"assistant",content:.text,tool_calls:.tool_calls}]
+  | {id:$call.id, name:$call.name, time:$call.arguments.time, context}
+''']
+subscribes = ["call.admitted"]
+publishes = ["call.validated", "call.invalid"]
+
+[[handlers]]
+name = "select-check"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "call.validated", "--", "jq", "-c", '''
+  select(.name == "check_slot")
+''']
+subscribes = ["call.validated"]
+publishes = ["slot.requested", "calendar.error"]
+
+# The room is occupied at nine.
+[[handlers]]
+name = "room"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "slot.requested", "--", "jq", "-c", '''
+  .result = {time, free:(.time != "09:00")}
+''']
+subscribes = ["slot.requested"]
+publishes = ["slot.checked", "calendar.error"]
+
+# Only a result for the outstanding call can reenter the conversation.
+[[handlers]]
+name = "match-result"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "slot.checked", "--", "jq", "-ce", '''
+  select(.id != null and .id == .context.messages[-1].tool_calls[0].id)
+''']
+subscribes = ["slot.checked"]
+publishes = ["tool.result", "result.unmatched"]
+
+# Withhold tools on the second request so Qwen can only answer.
+[[handlers]]
+name = "append-result"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.result", "--", "jq", "-c", '''
+  .context.messages += [
+      {role:"tool",tool_call_id:.id,content:(.result | tojson)}
+    ]
+  | .context.turn += 1
+  | {messages:.context.messages, sampling:{temperature:0}, context}
+''']
+subscribes = ["tool.result"]
+publishes = ["llm.requested", "calendar.error"]
+
+# Print the observable steps without repeating the conversation.
+[[sinks]]
+name = "show"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = [
+  "-s", "agent.answered", "-s", "tool.proposed", "-s", "tool.result",
+  "-s", "llm.error", "-s", "calendar.error", "-s", "reply.invalid",
+  "-s", "turn.exhausted", "-s", "call.invalid", "-s", "result.unmatched",
+  "--", "jq", "-c", "del(.context)"
+]
+subscribes = [
+  "agent.answered", "tool.proposed", "tool.result",
+  "llm.error", "calendar.error", "reply.invalid",
+  "turn.exhausted", "call.invalid", "result.unmatched",
+]

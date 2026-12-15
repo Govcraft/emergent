@@ -1,0 +1,284 @@
+# Score the history, independently of the final sentence.
+# Synthetic 30-minute slots on one day. No external calendar or invitations.
+[engine]
+name = "calendar-eval"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+json_log_dir = "./logs"
+sqlite_path = "./events.db"
+
+[[sources]]
+name = "question"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command", "echo", "--args", '''
+Check 09:00, 10:00, 11:00 and 12:00 in that order using check_slot.
+Make one tool call per turn. As soon as both Maya and the room are
+free, use hold_slot for that time. If the hold fails, continue with
+the next time. Stop after a successful hold and tell me the time.
+''']
+publishes = ["exec.output"]
+
+# Keep a copy of the conversation in context for the next subscriber.
+[[handlers]]
+name = "prepare"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "exec.output", "--", "jq", "-c", '''
+  [{role:"user",content:.stdout}] as $messages
+  | {type:"object", required:["time"], additionalProperties:false,
+     properties:{time:{type:"string",enum:["09:00","10:00","11:00","12:00"]}}} as $schema
+  | [
+      {name:"check_slot",
+       description:"Check whether Maya and the room are both free at this time.",
+       input_schema:$schema},
+      {name:"hold_slot",
+       description:"Try to hold the last free slot. A conflict means it was taken. Check the next time.",
+       input_schema:$schema}
+    ] as $tools
+  | {messages:$messages, tools:$tools, sampling:{temperature:0},
+     context:{turn:1, limit:8, messages:$messages, tools:$tools}}
+''']
+subscribes = ["exec.output"]
+publishes = ["llm.requested", "calendar.error"]
+
+[[handlers]]
+name = "qwen"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "llm.requested", "--model", "qwen3:4b-instruct"]
+subscribes = ["llm.requested"]
+publishes = ["llm.completed", "llm.error"]
+
+# Three subscribers inspect the same reply. Exactly one produces an event.
+[[handlers]]
+name = "answer"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select(.stop_reason == "end_turn" and .tool_calls == [])
+''']
+subscribes = ["llm.completed"]
+publishes = ["agent.answered", "calendar.error"]
+
+[[handlers]]
+name = "proposal"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select(.stop_reason == "tool_use" and (.tool_calls | type == "array" and length == 1))
+''']
+subscribes = ["llm.completed"]
+publishes = ["tool.proposed", "calendar.error"]
+
+[[handlers]]
+name = "invalid-reply"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "llm.completed", "--", "jq", "-c", '''
+  select((.tool_calls | type) != "array" or
+    ([.stop_reason, (.tool_calls | length)] | IN(["end_turn",0], ["tool_use",1]) | not))
+  | {error:"Expected one tool call or a final answer", stop_reason, tool_calls}
+''']
+subscribes = ["llm.completed"]
+publishes = ["reply.invalid", "calendar.error"]
+
+# A final answer is still allowed on the last turn.
+[[handlers]]
+name = "within-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.proposed", "--", "jq", "-c", '''
+  select(.context.turn < .context.limit)
+''']
+subscribes = ["tool.proposed"]
+publishes = ["call.admitted", "calendar.error"]
+
+[[handlers]]
+name = "turn-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.proposed", "--", "jq", "-c", '''
+  select(.context.turn >= .context.limit)
+  | {error:"Turn limit reached", turn:.context.turn}
+''']
+subscribes = ["tool.proposed"]
+publishes = ["turn.exhausted", "calendar.error"]
+
+# With jq -e an empty selection exits nonzero. exec-handler publishes call.invalid.
+[[handlers]]
+name = "validate-call"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "call.admitted", "--", "jq", "-ce", '''
+  .tool_calls[0] as $call
+  | select($call.id | type == "string" and length > 0)
+  | select($call.arguments | type == "object" and keys == ["time"])
+  | .context.tools[] as $tool
+  | select($tool.name == $call.name)
+  | select($call.arguments.time | IN($tool.input_schema.properties.time.enum[]))
+  | .context.messages += [{role:"assistant",content:.text,tool_calls:.tool_calls}]
+  | {id:$call.id, name:$call.name, time:$call.arguments.time, context}
+''']
+subscribes = ["call.admitted"]
+publishes = ["call.validated", "call.invalid"]
+
+[[handlers]]
+name = "select-check"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "call.validated", "--", "jq", "-c", '''
+  select(.name == "check_slot")
+''']
+subscribes = ["call.validated"]
+publishes = ["slot.requested", "calendar.error"]
+
+# Room is busy at 09:00.
+[[handlers]]
+name = "room"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "slot.requested", "--", "jq", "-c", '''
+  . + {calendar:"room", free:(.time != "09:00")}
+''']
+subscribes = ["slot.requested"]
+publishes = ["calendar.checked", "calendar.error"]
+
+# Maya is busy at 10:00.
+[[handlers]]
+name = "maya"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "slot.requested", "--", "jq", "-c", '''
+  . + {calendar:"maya", free:(.time != "10:00")}
+''']
+subscribes = ["slot.requested"]
+publishes = ["calendar.checked", "calendar.error"]
+
+# One result per calendar for this tool call. A timeout never means free.
+[[handlers]]
+name = "pair"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "-s", "calendar.checked", "--state", "./pairs.db",
+  "--key", ".id", "--key", ".context.turn", "--item-key", ".calendar",
+  "--expect", "2", "--timeout-ms", "5000",
+  "--publish-as", "calendars.paired", "--timeout-as", "calendars.partial"
+]
+subscribes = ["calendar.checked"]
+publishes = ["calendars.paired", "calendars.partial", "handler.error"]
+
+# Both calendars must agree. Either reply may arrive first.
+[[handlers]]
+name = "availability"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "calendars.paired", "--", "jq", "-c", '''
+  {id,context,result:{time,free:all(.join.results[]; .free),
+    busy:[.join.results[] | select(.free == false) | .calendar]}}
+''']
+subscribes = ["calendars.paired"]
+publishes = ["slot.checked", "calendar.error"]
+
+[[handlers]]
+name = "select-hold"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "call.validated", "--", "jq", "-c", '''
+  select(.name == "hold_slot")
+''']
+subscribes = ["call.validated"]
+publishes = ["hold.proposed", "calendar.error"]
+
+# The assistant requested a hold. Check the message immediately before it.
+[[handlers]]
+name = "verify-free"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.proposed", "--", "jq", "-ce", '''
+  .context.messages[-2] as $last
+  | select($last.role == "tool")
+  | ($last.content | fromjson) as $previous
+  | select($previous.free == true and $previous.time == .time)
+''']
+subscribes = ["hold.proposed"]
+publishes = ["hold.requested", "hold.rejected"]
+
+# Simulate another person taking the eleven o'clock slot.
+[[handlers]]
+name = "desk"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.requested", "--", "jq", "-c", '''
+  .taken = (.time == "11:00")
+''']
+subscribes = ["hold.requested"]
+publishes = ["hold.checked", "calendar.error"]
+
+[[handlers]]
+name = "conflict"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.checked", "--", "jq", "-c", '''
+  select(.taken == true) | {id, context, result:{time, status:"conflict"}}
+''']
+subscribes = ["hold.checked"]
+publishes = ["hold.conflicted", "calendar.error"]
+
+[[handlers]]
+name = "reserve"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.checked", "--", "jq", "-c", '''
+  select(.taken == false) | {id, context, result:{time, status:"held"}}
+''']
+subscribes = ["hold.checked"]
+publishes = ["hold.placed", "calendar.error"]
+
+# Only a result for the outstanding call can reenter the conversation.
+[[handlers]]
+name = "match-result"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "slot.checked", "-s", "hold.conflicted", "-s", "hold.placed", "--", "jq", "-ce", '''
+  select(.id != null and .id == .context.messages[-1].tool_calls[0].id)
+''']
+subscribes = ["slot.checked", "hold.conflicted", "hold.placed"]
+publishes = ["tool.result", "result.unmatched"]
+
+# Send the updated conversation back to the same model with its tools.
+[[handlers]]
+name = "append-result"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tool.result", "--", "jq", "-c", '''
+  .context.messages += [
+      {role:"tool",tool_call_id:.id,content:(.result | tojson)}
+    ]
+  | .context.turn += 1
+  | {messages:.context.messages, tools:.context.tools,
+     sampling:{temperature:0}, context}
+''']
+subscribes = ["tool.result"]
+publishes = ["llm.requested", "calendar.error"]
+
+# Compare the actual calendar results, including who was busy.
+[[handlers]]
+name = "grade"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "agent.answered", "--", "jq", "-c", '''
+  [.context.messages[] | select(.role == "tool") | .content | fromjson] as $trace
+  | {trace:$trace, passed:($trace == [
+      {time:"09:00", free:false, busy:["room"]},
+      {time:"10:00", free:false, busy:["maya"]},
+      {time:"11:00", free:true, busy:[]},
+      {time:"11:00", status:"conflict"},
+      {time:"12:00", free:true, busy:[]},
+      {time:"12:00", status:"held"}
+    ])}
+''']
+subscribes = ["agent.answered"]
+publishes = ["eval.completed", "calendar.error"]
+
+# Print the observable steps without repeating the conversation.
+[[sinks]]
+name = "show"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = [
+  "-s", "agent.answered", "-s", "tool.proposed", "-s", "tool.result",
+  "-s", "llm.error", "-s", "calendar.error", "-s", "reply.invalid",
+  "-s", "turn.exhausted", "-s", "call.invalid", "-s", "result.unmatched",
+  "-s", "calendars.partial", "-s", "handler.error", "-s", "hold.rejected",
+  "-s", "eval.completed",
+  "--", "jq", "-c", "del(.context)"
+]
+subscribes = [
+  "agent.answered", "tool.proposed", "tool.result",
+  "llm.error", "calendar.error", "reply.invalid",
+  "turn.exhausted", "call.invalid", "result.unmatched",
+  "calendars.partial", "handler.error", "hold.rejected",
+  "eval.completed",
+]

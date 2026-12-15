@@ -9,10 +9,14 @@ Install the engine and the primitives used by these examples:
 ```bash
 # Install all primitives used across examples
 emergent marketplace install exec-source exec-handler exec-sink \
-  http-source websocket-handler topology-viewer
+  http-source websocket-handler topology-viewer llm-handler join-handler
 ```
 
 ## Examples
+
+### [calendar-agent/](calendar-agent/)
+
+Build a tool-using calendar agent with a local Qwen model. Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.
 
 ### basic-pipeline.toml
 
