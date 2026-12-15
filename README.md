@@ -271,9 +271,19 @@ version lives under `v<version>/`.
 | [`timer-handler`](docs/primitives/durable-handlers.md) | Handler | Detect silence with a per-key deadline that progress can extend |
 | [`once-handler`](docs/primitives/durable-handlers.md) | Handler | Forward the first occurrence of a key within a retention window |
 | `jev-handler` | Handler | Ask TypeSafe System One (Jev) typed questions about each payload, publish calibrated answers |
+| [`llm-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/llm-handler/) | Handler | Run one model inference per message and publish text, tool calls and usage |
+| [`budget-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/budget-handler/) | Handler | Check a per-key inference budget before dispatch and record model usage in SQLite |
+| [`sandbox-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/sandbox-handler/) | Handler | Run one trusted, fixed JSON tool in a fresh process per call |
+| [`mcp-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/mcp-handler/) | Handler | Discover or call allowlisted MCP tools on a configured stdio or HTTP server |
+| [`cedar-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/cedar-handler/) | Handler | Evaluate Cedar authorization and distinguish default denial from explicit forbids |
+| [`permission-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/permission-handler/) | Handler | Find explicit permissions for a proposed action |
+| [`prohibition-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/prohibition-handler/) | Handler | Find prohibitions for a proposed action |
+| [`obligation-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/obligation-handler/) | Handler | Track duties through fulfillment, release, missed deadlines and late evidence |
+| [`violation-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/violation-handler/) | Handler | Report observed actions that breach a prohibition |
 | `stream-runner` | Handler | Emit a JSON collection one item at a time with ack-based flow control |
 | `websocket-handler` | Handler | Bidirectional WebSocket bridge with optional frame batching |
 | `exec-sink` | Sink | Pipe event payloads through any executable (fire-and-forget) |
+| [`audit-sink`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/audit-sink/) | Sink | Record redacted events in a tamper-evident JSON Lines trail and verify it offline |
 | `sse-sink` | Sink | Send events, stream chunks and gap reports to browsers via Server-Sent Events |
 | `topology-viewer` | Sink | Real-time D3.js pipeline visualization |
 
