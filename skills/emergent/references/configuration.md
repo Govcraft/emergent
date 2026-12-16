@@ -48,7 +48,7 @@ api_allowed_hosts = []
 # =============================================================================
 
 [event_store]
-# Directory for JSON log files (append-only, one file per day)
+# Directory for JSON Lines logs (daily by default)
 # "auto": uses XDG data directory
 json_log_dir = "auto"
 
@@ -243,20 +243,43 @@ Leave `wire_format` unset. The key still parses (`"messagepack"` or `"json"`) bu
 | `json_log_dir` | Path | `"auto"` | Directory for JSON log files. `"auto"` is `~/.local/share/emergent/<engine.name>/logs` on Linux |
 | `sqlite_path` | Path | `"auto"` | SQLite database path. `"auto"` is `~/.local/share/emergent/<engine.name>/events.db` on Linux |
 | `retention_days` | Integer | `30` | Days of events to keep. `0` keeps everything |
+| `retention` | Duration | unset | Keep recent events, for example `"15m"`. Omit `retention_days` |
+| `max_size` | Size | unset | Target for SQLite event bytes. Omit both age keys for size only |
+| `prune_interval` | Duration | automatic | Interval between maintenance passes |
+| `json_log` | Boolean | `true` | Set to `false` to skip JSONL writes and leave old files alone |
+| `json_log_max_size` | Size | `max_size` | Independent log target. Requires JSONL enabled |
 
-Both stores are always on. `~` is **not** expanded in `json_log_dir`,
-`sqlite_path`, or `socket_path`; only a primitive's `path` gets tilde expansion.
+The new limits require an engine after 0.16.0. Check the binary with
+`emergent --config emergent.toml validate`. A high-rate feed can use the following.
 
-On engine 0.10.10 and earlier `retention_days` was parsed and nothing pruned
-either store, so a fast source filled the disk. From 0.14.0 the engine prunes
-at startup and once a day: SQLite rows older than the window are deleted, and
-`events-YYYY-MM-DD.jsonl` files dated before it are removed, keeping the day at
-the edge of the window and never touching files that are not rotated event logs.
-Each pass logs what it removed. `retention_days = 0` disables pruning and keeps
-everything, which the engine states at startup.
+```toml
+[event_store]
+retention = "15m"
+max_size = "1GiB"
+prune_interval = "60s"
+json_log = false
+```
 
-The JSON log is one file per UTC day, `events-YYYY-MM-DD.jsonl`, one line per
-event: `{"timestamp": "<RFC3339>", "message": <envelope>}`.
+Use positive whole numbers with `ms`, `s`, `m`, `h` or `d` for time and
+`B`, `KiB`, `MiB`, `GiB` or `TiB` for size. Day-based retention defaults to
+30 days with pruning at startup and daily. An explicit `retention_days = 0`
+disables pruning and conflicts with limits or an interval. Duration and
+size policies default to the shorter of 60 seconds and the age window.
+
+SQLite removes oldest events first. A record larger than the target can
+expire on the next pass. Allow extra space for indexes, reusable pages, WAL,
+and arrivals between passes. An enabled JSONL copy gets a separate budget.
+It uses `events-YYYY-MM-DD.jsonl` with one line per event. With a duration
+or log budget, the engine seals the active log on each pass and evicts
+whole closed segments. The engine needs exclusive write access. Do not run
+an external cleanup job alongside it. Event pruning leaves handler state alone.
+
+Inspect `event_retention` for `last_success_ms`, `retained_bytes`,
+`deleted_total` and `evicted_through_ms`. In one read transaction, check the
+marker and read the requested rows. A start at or before that marker means
+history is incomplete. A null marker only means this engine has recorded
+no evictions. Use literal paths for storage and sockets. Tilde expansion
+applies only to primitive paths.
 
 The SQLite table is `events(id, message_type, source, correlation_id,
 causation_id, timestamp_ms, payload_json, metadata_json, created_at)`, indexed on

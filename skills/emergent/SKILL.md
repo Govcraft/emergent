@@ -476,6 +476,9 @@ falsifiable on purpose. If any fails, revise before presenting.
 
 **The log test.** Reading only the event log, could you reconstruct what the
 system did and why? Any span where nothing is published is a black box.
+For continuous feeds, size the [event store](./references/configuration.md#event_store)
+for the longest query or replay you need. Check the eviction marker before
+reporting a range as complete. A smaller size target can shorten the window.
 
 **The subscriber test.** Invent a plausible new requirement ("also notify Slack
 on high severity", "also record timing"). Can you satisfy it by adding one

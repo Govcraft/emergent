@@ -5,12 +5,12 @@
 
 use super::{EventStore, EventStoreError};
 use crate::messages::EmergentMessage;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 /// A single log entry in the JSON log file.
 #[derive(Serialize)]
@@ -28,10 +28,14 @@ struct LogEntry<'a> {
 pub struct JsonEventLog {
     /// Directory for log files.
     log_dir: PathBuf,
-    /// Current log file writer.
-    writer: Mutex<Option<BufWriter<File>>>,
-    /// Current log file date (for rotation).
-    current_date: Mutex<Option<String>>,
+    // The date and writer change together. A rotation can never unlink a
+    // file that a producer still has open.
+    writer: Mutex<Option<Active>>,
+}
+
+struct Active {
+    day: NaiveDate,
+    file: BufWriter<File>,
 }
 
 impl JsonEventLog {
@@ -47,78 +51,139 @@ impl JsonEventLog {
         Ok(Self {
             log_dir,
             writer: Mutex::new(None),
-            current_date: Mutex::new(None),
         })
     }
 
-    /// Get or create the log file for the current date.
-    fn get_writer(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, Option<BufWriter<File>>>, EventStoreError> {
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-
-        let mut writer = self
-            .writer
+    fn writer(&self) -> Result<MutexGuard<'_, Option<Active>>, EventStoreError> {
+        self.writer
             .lock()
-            .map_err(|e| EventStoreError::LockPoisoned(format!("writer lock: {e}")))?;
-        let mut current_date = self
-            .current_date
-            .lock()
-            .map_err(|e| EventStoreError::LockPoisoned(format!("current_date lock: {e}")))?;
-
-        // Check if we need to rotate to a new file
-        let needs_rotation = current_date.as_ref() != Some(&today);
-
-        if needs_rotation {
-            // Flush existing writer
-            if let Some(ref mut w) = *writer {
-                w.flush()?;
-            }
-
-            // Create new log file
-            let log_path = self.log_dir.join(format!("events-{today}.jsonl"));
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_path)?;
-
-            *writer = Some(BufWriter::new(file));
-            *current_date = Some(today);
-        }
-
-        drop(current_date);
-        Ok(writer)
+            .map_err(|e| EventStoreError::LockPoisoned(format!("writer lock: {e}")))
     }
-}
 
-impl EventStore for JsonEventLog {
-    fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.log_dir
+    }
+
+    fn daily_path(&self, day: NaiveDate) -> PathBuf {
+        self.log_dir.join(format!("events-{day}.jsonl"))
+    }
+
+    /// Seal the active segment while holding the writer lock. Include a
+    /// previous process's current-day file on the first pass after a restart.
+    /// On failure leave the writer intact and retry on the next pass.
+    pub(crate) fn rotate(
+        &self,
+        now: DateTime<Utc>,
+        segmented: bool,
+    ) -> Result<Option<(PathBuf, u64)>, EventStoreError> {
+        let mut writer = self.writer()?;
+        if !segmented {
+            // An idle daily writer can still point at a previous UTC day.
+            // Close it before pruning is allowed to inspect that file.
+            if let Some(active) = writer.as_mut()
+                && active.day < now.date_naive()
+            {
+                active.file.flush()?;
+                *writer = None;
+            }
+            return Ok(None);
+        }
+        let day = if let Some(active) = writer.as_mut() {
+            active.file.flush()?;
+            active.day
+        } else {
+            now.date_naive()
+        };
+        let path = self.daily_path(day);
+        let metadata = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && writer.is_none() => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !metadata.is_file() {
+            return Err(std::io::Error::other("active event log must be a regular file").into());
+        }
+        let closed = self
+            .log_dir
+            .join(now.format("events-%Y-%m-%dT%H%M%S%.3fZ.jsonl").to_string());
+        // A repeated clock tick must never overwrite an earlier segment.
+        match closed.symlink_metadata() {
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    closed.display().to_string(),
+                )
+                .into());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        std::fs::rename(&path, &closed)?;
+        *writer = None;
+        Ok(Some((closed, metadata.len())))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_at(
+        &self,
+        message: &EmergentMessage,
+        now: DateTime<Utc>,
+    ) -> Result<(), EventStoreError> {
+        self.store_with_clock(message, || now)
+    }
+
+    fn store_with_clock(
+        &self,
+        message: &EmergentMessage,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<(), EventStoreError> {
+        let mut writer = self.writer()?;
+        let now = clock();
         let timestamp: DateTime<Utc> = DateTime::from_timestamp_millis(
             i64::try_from(message.timestamp_ms.as_millis()).unwrap_or(i64::MAX),
         )
-        .unwrap_or_else(Utc::now);
+        .unwrap_or(now);
 
         let entry = LogEntry {
             timestamp: timestamp.to_rfc3339(),
             message,
         };
 
-        let mut writer = self.get_writer()?;
-        if let Some(ref mut w) = *writer {
-            serde_json::to_writer(&mut *w, &entry)?;
-            writeln!(w)?;
+        let day = now.date_naive();
+        if writer.as_ref().is_none_or(|active| active.day != day) {
+            if let Some(active) = writer.as_mut() {
+                active.file.flush()?;
+            }
+            let mut options = OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(nix::libc::O_NOFOLLOW);
+            }
+            let file = options.open(self.daily_path(day))?;
+            *writer = Some(Active {
+                day,
+                file: BufWriter::new(file),
+            });
         }
-
+        let active = writer.as_mut().ok_or(EventStoreError::NotInitialized)?;
+        serde_json::to_writer(&mut active.file, &entry)?;
+        writeln!(active.file)?;
         Ok(())
+    }
+}
+
+impl EventStore for JsonEventLog {
+    fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
+        self.store_with_clock(message, Utc::now)
     }
 
     fn flush(&self) -> Result<(), EventStoreError> {
-        let mut writer = self
-            .writer
-            .lock()
-            .map_err(|e| EventStoreError::LockPoisoned(format!("writer lock: {e}")))?;
-        if let Some(ref mut w) = *writer {
-            w.flush()?;
+        if let Some(active) = self.writer()?.as_mut() {
+            active.file.flush()?;
         }
         Ok(())
     }

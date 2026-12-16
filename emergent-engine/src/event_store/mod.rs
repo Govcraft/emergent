@@ -25,6 +25,17 @@ pub enum EventStoreError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// The requested start may overlap history evicted by retention.
+    #[error(
+        "History expired: request starts at {start_ms} ms, events evicted through {evicted_through_ms} ms"
+    )]
+    HistoryExpired {
+        /// Requested inclusive start.
+        start_ms: u64,
+        /// Greatest timestamp removed by retention.
+        evicted_through_ms: u64,
+    },
+
     #[error("Event store not initialized")]
     NotInitialized,
 

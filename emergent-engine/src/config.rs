@@ -248,51 +248,12 @@ impl Default for EngineConfig {
     }
 }
 
-/// Event store configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EventStoreConfig {
-    /// Directory for JSON log files.
-    #[serde(default = "default_json_log_dir")]
-    pub json_log_dir: PathBuf,
+mod event_store;
+pub use event_store::EventStoreConfig;
 
-    /// Path to SQLite database.
-    #[serde(default = "default_sqlite_path")]
-    pub sqlite_path: PathBuf,
-
-    /// Retention period in days for old events.
-    ///
-    /// The engine prunes both stores at startup and once a day afterwards.
-    /// `0` disables pruning and keeps every event forever.
-    #[serde(default = "default_retention_days")]
-    pub retention_days: u32,
-}
-
-/// Sentinel value indicating the event store path should be resolved to an XDG data directory.
+// Sentinel value indicating an XDG data directory.
 const EVENT_STORE_SENTINEL_LOG_DIR: &str = "auto";
 const EVENT_STORE_SENTINEL_SQLITE: &str = "auto";
-
-fn default_json_log_dir() -> PathBuf {
-    PathBuf::from(EVENT_STORE_SENTINEL_LOG_DIR)
-}
-
-fn default_sqlite_path() -> PathBuf {
-    PathBuf::from(EVENT_STORE_SENTINEL_SQLITE)
-}
-
-const fn default_retention_days() -> u32 {
-    30
-}
-
-impl Default for EventStoreConfig {
-    fn default() -> Self {
-        Self {
-            json_log_dir: default_json_log_dir(),
-            sqlite_path: default_sqlite_path(),
-            retention_days: default_retention_days(),
-        }
-    }
-}
 
 /// Per-primitive supervision settings.
 ///
