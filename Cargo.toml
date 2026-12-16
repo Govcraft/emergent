@@ -23,11 +23,11 @@ expect_used = "deny"
 
 [workspace.dependencies]
 # Core async runtime
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1.54.2", features = ["full"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 rmp-serde = "1"
 
 # Configuration
@@ -36,7 +36,7 @@ toml = "0.8"
 toml_edit = "0.22.27"
 
 # Database
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 
 # Tracing/Logging
 tracing = "0.1"
@@ -47,7 +47,7 @@ mti = "1.1.1"
 
 # Error handling
 thiserror = "2"
-anyhow = "1"
+anyhow = "1.0.105"
 
 # =============================================================================
 # Release Profile - Optimized for minimal binary size
