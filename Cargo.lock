@@ -489,18 +489,6 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.16.0"
-dependencies = [
- "chrono",
- "clap",
- "emergent-client",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "console"
 version = "0.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d64e8af5551369d19cf50138de61f1c42074ab970f74e99be916646777f8fc87"
@@ -509,6 +497,18 @@ dependencies = [
  "libc",
  "unicode-width",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "console"
+version = "0.17.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "emergent-client",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "emergent-client"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "acton-reactive",
  "directories 6.0.0",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "emergent-engine"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "acton-reactive",
  "agent-uri",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "exec-handler"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "clap",
  "emergent-client",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "filter"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "clap",
  "emergent-client",
@@ -1727,7 +1727,7 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 
 [[package]]
 name = "log"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "timer"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "clap",
  "emergent-client",
