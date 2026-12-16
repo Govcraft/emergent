@@ -55,12 +55,14 @@ class _TestEngine:
         self._process: subprocess.Popen[bytes] | None = None
         self.socket_path = Path(self._tmpdir.name) / "test.sock"
 
-    async def start(self) -> None:
+    async def start(self, *, max_connections: int | None = None) -> None:
+        capacity = f"max_connections = {max_connections}" if max_connections is not None else ""
         config_content = f"""\
 [engine]
 name = "test-engine"
 socket_path = "{self.socket_path}"
 api_port = 0
+{capacity}
 
 [event_store]
 json_log_dir = "{Path(self._tmpdir.name) / "logs"}"

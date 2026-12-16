@@ -5,6 +5,8 @@
 //! - [`EmergentHandler`] - subscribe and publish
 //! - [`EmergentSink`] - subscribe only
 
+pub mod reconnect;
+
 use crate::error::ClientError;
 use crate::message::EmergentMessage;
 use crate::publish_watch::{PublishStats, PublishWatcher};
@@ -19,8 +21,8 @@ use tracing::{debug, error, info, warn};
 
 use acton_reactive::ipc::protocol::Format;
 use acton_reactive::ipc::{
-    IpcClient, IpcClientConfig, IpcConfig, IpcEnvelope, IpcPushNotification, socket_exists,
-    socket_is_alive,
+    IpcClient, IpcClientConfig, IpcConfig, IpcEnvelope, IpcError, IpcPushNotification,
+    socket_exists, socket_is_alive,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -244,6 +246,13 @@ fn carries_emergent_message(message_type: &str) -> bool {
     MessageType::new(message_type).is_ok()
 }
 
+/// A matching shutdown is terminal even if the socket closes just after it.
+#[derive(Debug, PartialEq, Eq)]
+enum StreamEnd {
+    Stopped,
+    Disconnected,
+}
+
 /// Bridge push notifications from an `IpcClient` to a `MessageStream`.
 ///
 /// Handles `system.shutdown` detection and `EmergentMessage` extraction.
@@ -254,7 +263,7 @@ async fn push_to_message_stream(
     tx: mpsc::Sender<EmergentMessage>,
     name: String,
     shutdown_kind: &str,
-) {
+) -> StreamEnd {
     debug!(primitive.name = %name, "push bridge started");
 
     let auto_unwrap = parse_unwrap_flag(std::env::var("EMERGENT_UNWRAP_STDOUT").ok().as_deref());
@@ -276,7 +285,7 @@ async fn push_to_message_stream(
                     primitive.name = %name,
                     "shutting down (engine requested)"
                 );
-                break;
+                return StreamEnd::Stopped;
             }
             debug!(
                 primitive.name = %name,
@@ -328,11 +337,12 @@ async fn push_to_message_stream(
                 primitive.name = %name,
                 "message stream send failed, receiver dropped"
             );
-            break;
+            return StreamEnd::Stopped;
         }
     }
 
     debug!(primitive.name = %name, "push bridge stopped");
+    StreamEnd::Disconnected
 }
 
 /// Refuse a second `subscribe` before anything is sent.
@@ -366,47 +376,7 @@ async fn subscribe_and_stream(
     name: &str,
     shutdown_kind: &str,
 ) -> Result<(MessageStream, Vec<String>)> {
-    let partition = partition_topics(topics)?;
-
-    // Add system.shutdown to subscriptions (SDK handles it internally)
-    let mut all_types = partition.exact;
-    if !all_types.iter().any(|t| t == "system.shutdown") {
-        all_types.push("system.shutdown".to_string());
-    }
-
-    // Subscribe via IpcClient (single connection, no new socket)
-    let budget = IpcClientConfig::default().default_timeout;
-    let sub_response = crate::within_ipc_budget(budget, client.subscribe(all_types))
-        .await
-        .map_err(|e| ClientError::SubscriptionFailed(format!("subscribe failed: {e}")))?;
-
-    if !sub_response.success {
-        return Err(ClientError::SubscriptionFailed(
-            sub_response
-                .error
-                .unwrap_or_else(|| "unknown error".to_string()),
-        ));
-    }
-
-    let mut pattern_subs = Vec::new();
-    if !partition.patterns.is_empty() {
-        let pattern_response =
-            crate::within_ipc_budget(budget, client.subscribe_patterns(partition.patterns))
-                .await
-                .map_err(|e| {
-                    ClientError::SubscriptionFailed(format!("pattern subscribe failed: {e}"))
-                })?;
-
-        if !pattern_response.success {
-            return Err(ClientError::SubscriptionFailed(
-                pattern_response
-                    .error
-                    .unwrap_or_else(|| "unknown error".to_string()),
-            ));
-        }
-        pattern_subs = pattern_response.subscribed_patterns;
-    }
-
+    let user_subs = subscribe_topics(client, topics).await?;
     // Take the push receiver and bridge to MessageStream
     let push_rx = client.take_push_receiver().ok_or_else(|| {
         ClientError::SubscriptionFailed(
@@ -422,6 +392,76 @@ async fn subscribe_and_stream(
         push_to_message_stream(push_rx, tx, bridge_name, &bridge_kind).await;
     });
 
+    Ok((MessageStream::new(rx), user_subs))
+}
+
+// Keep transport failures typed until the reconnect driver has had a chance
+// to read a refusal racing the first write. The one-shot API still reports
+// the original subscription error and operation name.
+enum HandshakeFailure {
+    Client(ClientError),
+    Subscribe(&'static str, IpcError),
+    Discover(IpcError),
+}
+
+impl From<HandshakeFailure> for ClientError {
+    fn from(failure: HandshakeFailure) -> Self {
+        match failure {
+            HandshakeFailure::Client(error) => error,
+            HandshakeFailure::Subscribe(operation, error) => {
+                Self::SubscriptionFailed(format!("{operation} failed: {error}"))
+            }
+            HandshakeFailure::Discover(error) => error.into(),
+        }
+    }
+}
+
+/// Register exact and wildcard subscriptions on this socket before handing
+/// its push channel to a reader.
+async fn subscribe_topics(
+    client: &IpcClient,
+    topics: Vec<String>,
+) -> std::result::Result<Vec<String>, HandshakeFailure> {
+    let partition =
+        partition_topics(topics).map_err(|error| HandshakeFailure::Client(error.into()))?;
+
+    // Add system.shutdown to subscriptions (SDK handles it internally)
+    let mut all_types = partition.exact;
+    if !all_types.iter().any(|t| t == "system.shutdown") {
+        all_types.push("system.shutdown".to_string());
+    }
+
+    // Subscribe via IpcClient (single connection, no new socket)
+    let budget = IpcClientConfig::default().default_timeout;
+    let sub_response = crate::within_ipc_budget(budget, client.subscribe(all_types))
+        .await
+        .map_err(|e| HandshakeFailure::Subscribe("subscribe", e))?;
+
+    if !sub_response.success {
+        return Err(HandshakeFailure::Client(ClientError::SubscriptionFailed(
+            sub_response
+                .error
+                .unwrap_or_else(|| "unknown error".to_string()),
+        )));
+    }
+
+    let mut pattern_subs = Vec::new();
+    if !partition.patterns.is_empty() {
+        let pattern_response =
+            crate::within_ipc_budget(budget, client.subscribe_patterns(partition.patterns))
+                .await
+                .map_err(|e| HandshakeFailure::Subscribe("pattern subscribe", e))?;
+
+        if !pattern_response.success {
+            return Err(HandshakeFailure::Client(ClientError::SubscriptionFailed(
+                pattern_response
+                    .error
+                    .unwrap_or_else(|| "unknown error".to_string()),
+            )));
+        }
+        pattern_subs = pattern_response.subscribed_patterns;
+    }
+
     // Filter out system.shutdown from the reported subscriptions
     let user_subs: Vec<String> = sub_response
         .subscribed_types
@@ -430,7 +470,7 @@ async fn subscribe_and_stream(
         .chain(pattern_subs)
         .collect();
 
-    Ok((MessageStream::new(rx), user_subs))
+    Ok(user_subs)
 }
 
 /// Query the engine for configured subscriptions via pub/sub pattern.

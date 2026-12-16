@@ -106,9 +106,10 @@ source.publish(
 engine acknowledges it. Once the SDK detects a disconnected transport, later
 calls return `ConnectionFailed`. A call racing the disconnect can still return
 success; `publish_stats().unanswered` records queued messages whose delivery
-could not be confirmed. Messages refused before queueing are not counted. There
-is no automatic reconnection or retry. Use `publish_ack` when the caller needs
-the engine's acceptance result.
+could not be confirmed. Messages refused before queueing are not counted.
+A direct client never reconnects. The [reconnecting runners](#recovering-a-connection)
+open a fresh client without replaying publishes. Use `publish_ack` when the
+caller needs the engine's acceptance result.
 
 `publish_ack` allows 30 seconds for earlier queued publishes, writer queue
 admission and the broker reply together. The broker may still receive a
@@ -442,6 +443,82 @@ run_sink(
 
 The name argument is optional. When set to `None`, the helper reads from the
 `EMERGENT_NAME` environment variable, falling back to a default.
+
+## Recovering a connection
+
+Choose a reconnecting runner to keep state in memory across brief socket
+interruptions. Direct clients and the original helpers keep their existing
+behavior. Each function below runs a separate primitive. The source counts
+admitted sessions, the handler forwards each announcement and the sink
+receives future audit events.
+
+```rust
+use emergent_client::{
+    EmergentMessage, ReconnectPolicy, Result, run_reconnecting_handler, run_reconnecting_sink,
+    run_reconnecting_source,
+};
+
+async fn sensor() -> Result<()> {
+    let mut session = 0_u64;
+    run_reconnecting_source(
+        Some("sensor"),
+        ReconnectPolicy::default(),
+        |source, mut stop| {
+            session += 1;
+            let online = EmergentMessage::new("sensor.online").with_payload(session);
+            async move {
+                source.publish_ack(online).await?;
+                let _ = stop.changed().await;
+                Ok(())
+            }
+        },
+    )
+    .await
+}
+
+async fn transform() -> Result<()> {
+    let policy = ReconnectPolicy {
+        resubscribe: true,
+        ..Default::default()
+    };
+    run_reconnecting_handler(
+        Some("transform"),
+        "sensor.online",
+        policy,
+        |msg, handler| async move {
+            let event = EmergentMessage::new("audit.session").with_payload(msg.payload);
+            handler.publish_ack(event).await
+        },
+    )
+    .await
+}
+
+async fn audit() -> Result<()> {
+    let policy = ReconnectPolicy {
+        resubscribe: true,
+        ..Default::default()
+    };
+    run_reconnecting_sink(Some("audit"), "audit.*", policy, |msg| async move {
+        println!("{}", msg.payload);
+        Ok(())
+    })
+    .await
+}
+```
+
+The first attempt is immediate. By default the entire run gets three more
+attempts. Delays start at 100 ms and double up to two seconds. Dialing and
+admission share a 30-second deadline per attempt. During admission, only a typed
+full-engine refusal triggers a retry. Missing sockets, authorization and
+protocol errors, timeouts and callback failures end the run.
+
+After a drop, a source should finish its callback successfully when signaled.
+Handlers and sinks require `resubscribe` to restore their original topics. A
+matching shutdown, explicit close or cancellation stops recovery. No publish
+is replayed, and events sent during a gap can be missed.
+
+Use `ReconnectPolicy::default()` and override fields as needed. Drop or cancel
+the runner future to stop recovery. See the [retry limits and delivery guarantees](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md).
 
 ## Error Handling
 

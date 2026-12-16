@@ -164,3 +164,9 @@ export type {
   SinkConsumeFn,
   SourceRunFn,
 } from "./src/helpers.ts";
+export {
+  type ReconnectPolicy,
+  runReconnectingHandler,
+  runReconnectingSink,
+  runReconnectingSource,
+} from "./src/reconnect.ts";

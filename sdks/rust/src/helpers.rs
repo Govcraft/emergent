@@ -134,6 +134,9 @@
 //! }
 //! ```
 
+pub use crate::connection::reconnect::{
+    ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
+};
 use crate::connection::{EmergentHandler, EmergentSink, EmergentSource};
 use crate::message::EmergentMessage;
 use acton_reactive::ipc::IpcPushNotification;
@@ -183,7 +186,7 @@ pub type HelperResult<T> = std::result::Result<T, HelperError>;
 const EMERGENT_NAME_ENV: &str = "EMERGENT_NAME";
 
 /// Resolve the primitive name from the provided option or environment variable.
-fn resolve_name(name: Option<&str>, default: &str) -> String {
+pub(crate) fn resolve_name(name: Option<&str>, default: &str) -> String {
     name.map(ToString::to_string)
         .or_else(|| std::env::var(EMERGENT_NAME_ENV).ok())
         .unwrap_or_else(|| default.to_string())

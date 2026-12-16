@@ -315,6 +315,68 @@ dead socket unless the engine had spawned it on Linux, where the kernel signals
 the child when its parent dies. `runHandler` and `runSink` end with their
 message stream, which a lost connection closes.
 
+## Recovering a connection
+
+Choose a reconnecting runner to keep state in memory across brief socket
+interruptions. Direct clients and the original helpers keep their existing
+behavior. Each function below runs a separate primitive. The source counts
+admitted sessions, the handler forwards each announcement and the sink receives
+future audit events.
+
+```typescript
+import {
+  runReconnectingHandler,
+  runReconnectingSink,
+  runReconnectingSource,
+} from "jsr:@govcraft/emergent";
+
+const restore = { resubscribe: true };
+
+export function sensor(): Promise<void> {
+  let session = 0;
+  return runReconnectingSource("sensor", async (source, stop) => {
+    await source.publishAck("sensor.online", ++session);
+    if (!stop.aborted) {
+      await new Promise<void>((resolve) =>
+        stop.addEventListener("abort", () => resolve(), { once: true })
+      );
+    }
+  });
+}
+
+export function transform(): Promise<void> {
+  return runReconnectingHandler(
+    "transform",
+    ["sensor.online"],
+    (msg, handler) => handler.publishAck("audit.session", msg.payload),
+    restore,
+  );
+}
+
+export function audit(): Promise<void> {
+  return runReconnectingSink("audit", ["audit.*"], (msg) => {
+    console.log(msg.payload);
+    return Promise.resolve();
+  }, restore);
+}
+```
+
+The first attempt is immediate. By default the entire run gets three more
+attempts. Delays start at 100 ms and double up to two seconds. Dialing and
+admission share a 30-second deadline per attempt. During admission, only a typed
+full-engine refusal triggers a retry. Missing sockets, authorization and
+protocol errors, timeouts and callback failures end the run.
+
+After a drop, a source should finish its callback successfully when signaled.
+Handlers and sinks require `resubscribe` to restore their original topics. A
+matching shutdown, explicit close or cancellation stops recovery. No publish is
+replayed, and events sent during a gap can be missed.
+
+Pass a `ReconnectPolicy` as the last argument. Set `signal` to an `AbortSignal`
+to cancel recovery. Direct connections ignore the legacy
+`ConnectOptions.reconnect` field. See the
+[retry limits and delivery guarantees](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md).
+
 ## Error Handling
 
 All SDK errors extend `EmergentError` and include a machine-readable `code`

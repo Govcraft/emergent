@@ -14,6 +14,9 @@
 //! }
 //! ```
 
+pub use crate::connection::reconnect::{
+    ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
+};
 pub use crate::connection::{EmergentHandler, EmergentSink, EmergentSource};
 pub use crate::error::ClientError;
 pub use crate::message::{EmergentMessage, create_message};

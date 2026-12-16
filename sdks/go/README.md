@@ -300,6 +300,80 @@ against a dead socket unless the engine had spawned it on Linux, where the
 kernel signals the child when its parent dies. `RunHandler` and `RunSink` end
 with their message stream, which a lost connection closes.
 
+## Recovering a connection
+
+Choose a reconnecting runner to keep state in memory across brief socket
+interruptions. Direct clients and the original helpers keep their existing
+behavior. Each function below runs a separate primitive. The source counts
+admitted sessions, the handler forwards each announcement and the sink
+receives future audit events.
+
+```go
+package primitives
+
+import (
+	"context"
+	"fmt"
+
+	emergent "github.com/govcraft/emergent/sdks/go"
+)
+
+func sensor(ctx context.Context) error {
+	policy := emergent.DefaultReconnectPolicy()
+	session := 0
+	return emergent.RunReconnectingSource(ctx, "sensor", policy,
+		func(stop context.Context, source *emergent.EmergentSource) error {
+			session++
+			online, err := emergent.NewMessage("sensor.online")
+			if err != nil {
+				return err
+			}
+			if err := source.PublishAck(stop, online.WithPayload(session)); err != nil {
+				return err
+			}
+			<-stop.Done()
+			return nil
+		})
+}
+
+func transform(ctx context.Context) error {
+	policy := emergent.DefaultReconnectPolicy()
+	policy.Resubscribe = true
+	return emergent.RunReconnectingHandler(ctx, "transform", []string{"sensor.online"}, policy,
+		func(msg *emergent.EmergentMessage, handler *emergent.EmergentHandler) error {
+			event, err := emergent.NewMessage("audit.session")
+			if err != nil {
+				return err
+			}
+			return handler.PublishAck(ctx, event.WithPayload(msg.Payload))
+		})
+}
+
+func audit(ctx context.Context) error {
+	policy := emergent.DefaultReconnectPolicy()
+	policy.Resubscribe = true
+	return emergent.RunReconnectingSink(ctx, "audit", []string{"audit.*"}, policy,
+		func(msg *emergent.EmergentMessage) error {
+			fmt.Println(msg.Payload)
+			return nil
+		})
+}
+```
+
+The first attempt is immediate. By default the entire run gets three more
+attempts. Delays start at 100 ms and double up to two seconds. Dialing and
+admission share a 30-second deadline per attempt. During admission, only a typed
+full-engine refusal triggers a retry. Missing sockets, authorization and
+protocol errors, timeouts and callback failures end the run.
+
+After a drop, a source should finish its callback successfully when signaled.
+Handlers and sinks require `Resubscribe` to restore their original topics. A
+matching shutdown, explicit close or cancellation stops recovery. No publish
+is replayed, and events sent during a gap can be missed.
+
+Start with `DefaultReconnectPolicy()`. Cancel the parent context to stop
+recovery. The runner returns the parent context error on cancellation. See the [retry limits and delivery guarantees](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md).
+
 ## Error Handling
 
 All SDK errors implement the `EmergentError` interface with a `Code()` method

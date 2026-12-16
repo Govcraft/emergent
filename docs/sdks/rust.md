@@ -106,6 +106,12 @@ run_sink(Some("name"), &["topic"], |msg| async move {
 }).await?;
 ```
 
+## Recovering a connection
+
+Use a [reconnecting runner](reconnect.md) to keep state across a dropped
+connection. Recovery is opt-in. Set `resubscribe` to restore a handler or sink's
+original topics. See the [source, handler and sink examples](../../sdks/rust/README.md#recovering-a-connection).
+
 ## EmergentSource
 
 Sources publish messages into the system.

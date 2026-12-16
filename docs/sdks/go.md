@@ -146,6 +146,12 @@ From 0.14.0 `RunSource` also cancels `ctx` when the engine closes
 the connection. A Source subscribes to nothing, so no stream ends to tell it the
 engine is gone. On 0.13.1 and earlier only SIGTERM and SIGINT cancelled it.
 
+## Recovering a connection
+
+Use a [reconnecting runner](reconnect.md) to keep state across a dropped
+connection. Recovery is opt-in. Set `Resubscribe` to restore a handler or sink's
+original topics. See the [source, handler and sink examples](../../sdks/go/README.md#recovering-a-connection).
+
 ## Publish statistics
 
 Sources and handlers expose `PublishStats()` for fire-and-forget

@@ -333,6 +333,71 @@ running against a dead socket unless the engine had spawned it on Linux, where
 the kernel signals the child when its parent dies. `run_handler` and `run_sink`
 end with their message stream, which a lost connection closes.
 
+## Recovering a connection
+
+Choose a reconnecting runner to keep state in memory across brief socket
+interruptions. Direct clients and the original helpers keep their existing
+behavior. Each function below runs a separate primitive. The source counts
+admitted sessions, the handler forwards each announcement and the sink
+receives future audit events.
+
+```python
+import asyncio
+
+from emergent import (
+    EmergentHandler,
+    EmergentMessage,
+    EmergentSource,
+    ReconnectPolicy,
+    run_reconnecting_handler,
+    run_reconnecting_sink,
+    run_reconnecting_source,
+)
+
+restore = ReconnectPolicy(resubscribe=True)
+
+
+async def sensor() -> None:
+    session = 0
+
+    async def online(source: EmergentSource, stop: asyncio.Event) -> None:
+        nonlocal session
+        session += 1
+        await source.publish_ack("sensor.online", session)
+        await stop.wait()
+
+    await run_reconnecting_source("sensor", online)
+
+
+async def transform() -> None:
+    async def forward(msg: EmergentMessage, handler: EmergentHandler) -> None:
+        await handler.publish_ack("audit.session", msg.payload)
+
+    await run_reconnecting_handler("transform", ["sensor.online"], forward, policy=restore)
+
+
+async def audit() -> None:
+    async def record(msg: EmergentMessage) -> None:
+        print(msg.payload)
+
+    await run_reconnecting_sink("audit", ["audit.*"], record, policy=restore)
+```
+
+The first attempt is immediate. By default the entire run gets three more
+attempts. Delays start at 100 ms and double up to two seconds. Dialing and
+admission share a 30-second deadline per attempt. During admission, only a typed
+full-engine refusal triggers a retry. Missing sockets, authorization and
+protocol errors, timeouts and callback failures end the run.
+
+After a drop, a source should finish its callback successfully when signaled.
+Handlers and sinks require `resubscribe` to restore their original topics. A
+matching shutdown, explicit close or cancellation stops recovery. No publish
+is replayed, and events sent during a gap can be missed.
+
+Durations in `ReconnectPolicy` use seconds. Cancel the runner task to stop
+recovery. On the main thread, the runners handle SIGTERM and SIGINT and
+restore the previous handlers on exit. See the [retry limits and delivery guarantees](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md).
+
 ## Error Handling
 
 All SDK errors extend `EmergentError` and include a machine-readable `code`

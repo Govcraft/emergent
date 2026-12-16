@@ -127,7 +127,10 @@ export type SinkConsumeFn = (msg: EmergentMessage) => Promise<void>;
 /**
  * Resolve the primitive name from the provided option or environment variable.
  */
-function resolveName(name: string | undefined, defaultName: string): string {
+export function resolveName(
+  name: string | undefined,
+  defaultName: string,
+): string {
   if (name !== undefined) {
     return name;
   }

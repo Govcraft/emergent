@@ -249,7 +249,7 @@ export interface ConnectOptions {
   socketPath?: string;
   /** Connection timeout in milliseconds (default: 30000) */
   timeout?: number;
-  /** Auto-reconnect on disconnect (default: false) */
+  /** Reserved, ignored by connect(). Use the runReconnecting helpers for recovery. */
   reconnect?: boolean;
 }
 
