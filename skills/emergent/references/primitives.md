@@ -13,7 +13,7 @@ These primitives exist so that most topologies need no custom code at all. Befor
 writing a primitive with an SDK, check whether a composition of these expresses
 the step. Usually it does.
 
-Use the [complete flag index](marketplace.md) for marketplace v0.16.0. Engine and marketplace versions advance independently. Check the installed binary and its release when targeting earlier versions.
+Use the [complete flag index](marketplace.md) for the matching marketplace build. Engine and marketplace versions advance independently. Check the installed binary and its release when targeting earlier versions.
 
 ## Contents
 
@@ -338,7 +338,8 @@ subscribes = ["ws.connect", "ws.send", "ws.disconnect"]
 publishes = ["ws.connected", "ws.frame", "ws.closed", "ws.disconnected", "ws.error"]
 ```
 
-**Flags:** `--prefix <PREFIX>` (default `ws`)
+Use `--prefix <PREFIX>` to change the fallback topic prefix (default `ws`).
+Set `--chunk-ms` to batch inbound messages into an indexed stream.
 
 **Subscribes:** `{prefix}.connect` (payload `{url}`), `{prefix}.send`,
 `{prefix}.disconnect`
@@ -359,20 +360,26 @@ decided by intent rather than by close code:
 | Event | `cause` | Reconnect? |
 |---|---|---|
 | `{prefix}.closed` | `disconnect` (a disconnect message), `reconnect` (a newer connect replaced it), `shutdown` (the handler is stopping) | No |
-| `{prefix}.disconnected` | `remote_close` (the peer sent a close frame), `connection_lost` (dropped with no close frame), `connect_failed` (never opened) | Yes, if you want it back |
+| `{prefix}.disconnected` | `remote_close` (the peer sent a close frame), `connection_lost` (dropped with no close frame), `connect_failed` (never opened), `idle_timeout` (inbound messages stopped) | Yes, if you want it back |
 
 Both carry `{url, code, reason, was_clean, cause, opened, error}`. An ending
 with no close frame is always `code` 1006. `opened` is false when the
 connection failed before it was established. `error` is the first socket error
 seen, or null.
 
-Reconnection is a subscriber, not a flag: a handler on `{prefix}.disconnected`
-republishes `{prefix}.connect`. A dropped connection publishes `error` and then
-`disconnected`, so drive the reconnect from `disconnected` alone or the flow
-reconnects twice. Put a delay or a retry count in that handler, because a
-refused connect publishes `disconnected` at once and the loop is otherwise
-tight. A half-open connection (the network is gone with no FIN or RST) is only
-noticed when the OS gives up on it.
+For a feed with a regular application heartbeat, set `--idle-timeout-ms`
+above its longest expected gap. For example, use `45000` for a feed that
+sends a message every 15 seconds. The clock starts when the socket opens.
+Each inbound text or binary message resets it, even during batching.
+Outbound writes and protocol pings and pongs do not reset it. Expiry emits
+`{prefix}.disconnected` with cause `idle_timeout`. Omit the flag for a feed
+that can legitimately stay quiet. The timeout defaults to disabled and
+requires a build newer than marketplace 0.16.0.
+
+To reconnect, subscribe to `{prefix}.disconnected` and publish
+`{prefix}.connect` after a delay. Limit retries for repeated refusals.
+Keep `{prefix}.error` for diagnostics so a failure that produces both events
+triggers only one retry.
 
 On 0.11.0 and earlier there is no `disconnected`: `closed` carried only
 `{url, code, reason}` and covered remote closes too, a handler shutdown

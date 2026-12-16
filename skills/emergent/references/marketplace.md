@@ -367,3 +367,4 @@ Bidirectional WebSocket bridge for Emergent pipelines
 
 - `--prefix`  Message type prefix (default: ws)
 - `--chunk-ms`  Publish ordered SDK streams of decoded frames, batching for 1 to 60000 ms (default: one ordinary event per frame)
+- `--idle-timeout-ms`  Disconnect an open socket after 1 to 2147483647 ms without an inbound text or binary message (default: disabled)
