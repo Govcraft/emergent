@@ -14,6 +14,13 @@ The [connection recovery guide](sdks/reconnect.md) shows a source, handler and s
 [Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,
 tune rate limits, collect stdout logs and back up the SQLite store.
 
+## MCP events and alerts
+
+Use the [local tracker](../config/examples/mcp-events/) to turn two issues
+into a single alert. The [walkthrough](primitives/mcp-events.md) covers
+MCP delivery modes, sliding count thresholds and WebSocket idle detection.
+It uses Python 3 and marketplace 0.17.0.
+
 ## Zero-Code Pipelines
 
 These pipelines require no application code. Install the marketplace primitives, point the engine at a TOML file, and run.

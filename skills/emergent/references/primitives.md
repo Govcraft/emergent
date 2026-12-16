@@ -29,6 +29,7 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [budget-handler](#budget-handler-handler)
 - [sandbox-handler](#sandbox-handler-handler)
 - [mcp-handler](#mcp-handler-handler)
+- [mcp-source](#mcp-source-source)
 - [audit-sink](#audit-sink-sink)
 - [cedar-handler](#cedar-handler-handler)
 - [permission-handler](#permission-handler-handler)
@@ -375,7 +376,7 @@ Each inbound text or binary message resets it, even during batching.
 Outbound writes and protocol pings and pongs do not reset it. Expiry emits
 `{prefix}.disconnected` with cause `idle_timeout`. Omit the flag for a feed
 that can legitimately stay quiet. The timeout defaults to disabled and
-requires a build newer than marketplace 0.16.0.
+requires marketplace 0.17.0 or later.
 
 To reconnect, subscribe to `{prefix}.disconnected` and publish
 `{prefix}.connect` after a delay. Limit retries for repeated refusals.
@@ -495,8 +496,8 @@ plain fan-out when it is not.
 Use a sliding window to report the instant a count crosses a threshold.
 For example, publish `traffic.surged` when at least five different clients
 report errors on the same endpoint in ten seconds and the count is at least
-twice that of the preceding ten seconds. This requires a marketplace build
-newer than 0.16.0.
+twice that of the preceding ten seconds. This requires marketplace 0.17.0
+or later.
 
 ```toml
 [[handlers]]
@@ -584,6 +585,48 @@ Calls run serially in fresh temporary directories. The default timeout is 30000 
 Configure a trusted stdio server with `--command` and repeated `--arg`, or a streamable HTTP server with `--url` and optional `--auth-token-env`. Repeat `--allow-tool` for exact names. The stdio child inherits the handler environment. Use `-s mcp.requested` and declare success and failure in order, normally `mcp.completed` and `mcp.error`.
 
 Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use the same single-call shape as sandbox-handler. Each call opens a fresh session. A successful call echoes ID, name and context with `content` and optional `structured_content`. On failure inspect `error.kind`. Calls are serial with a default 60000 ms deadline. Check for effects before retrying. Allowlisting a tool name leaves argument validation to the workflow and server.
+
+## mcp-source (Source)
+
+Use one source per event and filter with marketplace 0.17.0 or later.
+The peer must advertise the SEP-3415
+Events extension on MCP 2026-07-28. Run `mcp-source --list-events` with the
+server options to see names, schemas and delivery modes before starting the
+engine. Keep the server, filter, credentials and topics under operator
+control. For tools use [mcp-handler](#mcp-handler-handler).
+
+```toml
+[[sources]]
+name = "docs_issues"
+path = "~/.local/share/emergent/primitives/bin/mcp-source"
+args = [
+    "--url", "https://tracker.example.org/mcp", "--auth-token-env", "TRACKER_TOKEN",
+    "--event", "issue.opened", "--arguments", '{"project":"docs"}',
+    "--mode", "auto", "--cursor-file", "./docs-issues.cursor",
+]
+publishes = ["tracker.opened", "tracker.gap", "tracker.error"]
+```
+
+Declare event, gap and failure topics in that order. The defaults are
+`mcp.event`, `mcp.gap` and `mcp.error`. An event carries `name`, `event_id`,
+`timestamp`, untrusted `data` and optionally `cursor` and `_meta`. Deduplicate
+side effects by source and `event_id`. A gap carries `name` and `truncated: true`.
+Reconcile with authoritative state. An error carries `name`, a safe `error`
+category and `retryable`. Terminal failures stop the source.
+
+Select `push` or `poll` explicitly, or use `auto` to prefer push. For local
+stdio replace the URL and token options with `--command` and repeated
+`--arg=VALUE`. Only use trusted executables. Use a separate private cursor
+file per source to resume across restarts. Sources without replay can lose
+events while disconnected.
+
+For `--mode webhook`, use an authenticated MCP server and add
+`--webhook-url https://hooks.example.org/issues` and
+`--webhook-listen 127.0.0.1:9081`. Forward that exact path through a TLS proxy
+without changing headers or body. The source generates the signing key,
+verifies Standard Webhooks v1 signatures and renews the grant. It waits
+for broker acknowledgment before accepting delivery. Downstream work can
+still fail. Protect payloads in the engine event store.
 
 ## audit-sink (Sink)
 

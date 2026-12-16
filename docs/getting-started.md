@@ -91,6 +91,9 @@ emergent marketplace install jev-handler
 
 Installed primitives are placed in `~/.local/share/emergent/primitives/bin/`.
 
+Try [MCP events and alerts](primitives/mcp-events.md) with a local tracker
+and a sliding count threshold. The guide also covers WebSocket idle detection.
+
 The catalog comes from the emergent-primitives release over HTTPS, so nothing
 needs git installed. Pass `--version` to install an older release: the engine
 reads that release's manifest and verifies the download against that release's

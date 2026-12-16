@@ -195,6 +195,31 @@ Discover or call allowlisted MCP tools on a configured stdio or HTTP server
 - `--publish-as`  Success topic (default mcp.completed)
 - `--error-as`, `-e`  Failure topic (default mcp.error)
 
+## [mcp-source](primitives.md#mcp-source-source)
+
+Receive MCP events by polling, push stream or signed webhook
+
+**publishes** `mcp.event`, `mcp.gap`, `mcp.error`
+
+- `--command`  Trusted stdio MCP executable, mutually exclusive with --url
+- `--arg`  One literal argument for --command, repeat as --arg=VALUE
+- `--url`  Streamable HTTP(S) MCP endpoint, required unless --command is set
+- `--auth-token-env`  Environment variable containing the HTTP bearer token
+- `--list-events`  Print the server event catalog as JSON and exit without an engine
+- `--event`  Exact event name from events/list, required unless --list-events is set
+- `--arguments`  Subscription arguments as a JSON object (default {})
+- `--mode`  Delivery preference, auto (prefer push, then poll), poll, push or webhook
+- `--max-age-ms`  Maximum replay age in milliseconds on resumption
+- `--max-events`  Requested maximum number of events per poll
+- `--poll-floor-ms`  Minimum interval between polls while caught up (default 1000 ms)
+- `--cursor-file`  Private file for the last acknowledged cursor, one per source
+- `--webhook-url`  Public HTTPS callback URL for webhook mode
+- `--webhook-listen`  Loopback IP and port behind the HTTPS proxy for webhook mode
+- `--webhook-ttl-ms`  Suggested webhook subscription lifetime in milliseconds
+- `--publish-as`  Event topic (default mcp.event)
+- `--gap-as`  Replay gap topic (default mcp.gap)
+- `--error-as`  Failure topic (default mcp.error)
+
 ## [obligation-handler](primitives.md#obligation-handler-handler)
 
 Track duties through fulfillment, release, missed deadlines and late evidence

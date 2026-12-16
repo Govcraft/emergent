@@ -14,6 +14,13 @@ emergent marketplace install exec-source exec-handler exec-sink \
 
 ## Examples
 
+### [mcp-events/](mcp-events/)
+
+Run a local Python 3 tracker, subscribe to its MCP events and write an alert
+when two distinct issues arrive in one minute. Follow the
+[walkthrough](../../docs/primitives/mcp-events.md) to install the three primitives
+and inspect the result.
+
 ### [calendar-agent/](calendar-agent/)
 
 Build a tool-using calendar agent with a local Qwen model. Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.

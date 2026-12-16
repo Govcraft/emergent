@@ -1,0 +1,33 @@
+# Run from this directory with the three marketplace primitives installed.
+# Paths assume the default Linux installation. The tracker uses only Python 3.
+[engine]
+name = "mcp-events"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "tracker"
+path = "~/.local/share/emergent/primitives/bin/mcp-source"
+args = [
+    "--command", "python3", "--arg=tracker.py",
+    "--event", "issue.opened", "--mode", "poll",
+]
+publishes = ["tracker.opened", "tracker.gap", "tracker.error"]
+
+[[handlers]]
+name = "burst"
+path = "~/.local/share/emergent/primitives/bin/threshold-handler"
+args = [
+    "-s", "tracker.opened", "--key", ".data.project",
+    "--item-key", ".data.number", "--min-count", "2",
+    "--window-ms", "60000", "--publish-as", "tracker.surge",
+]
+subscribes = ["tracker.opened"]
+publishes = ["tracker.surge", "handler.error"]
+
+[[sinks]]
+name = "alerts"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s", "tracker.surge", "--", "tee", "-a", "alerts.jsonl"]
+subscribes = ["tracker.surge"]

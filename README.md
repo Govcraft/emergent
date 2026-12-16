@@ -4,6 +4,20 @@ Compose AI-powered automations from CLI tools -- no framework required.
 
 Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a jq transformation -- becomes a composable building block. Wire them together in a TOML file. Emergent handles process lifecycle, message routing, and graceful shutdown. No Python framework. No boilerplate servers. No lock-in.
 
+## New in marketplace 0.17.0
+
+**Subscribe to MCP events.** Use `mcp-source` to receive a polling feed,
+a push stream or signed webhooks. Route replay gaps and errors separately.
+The [local tracker example](docs/primitives/mcp-events.md) runs on Emergent
+0.16.0 with Python 3 and no external account.
+
+**Alert once per burst.** [`threshold-handler`](docs/primitives/mcp-events.md#count-distinct-issues-with-threshold-handler)
+counts distinct items per key. Set a minimum count, then optionally compare
+it with the previous window to detect growth.
+
+**Detect a stalled feed.** [`websocket-handler`](docs/primitives/mcp-events.md#detect-a-quiet-websocket-feed)
+can signal a disconnect when inbound messages stop. Idle detection is opt-in.
+
 ## New in 0.16.0
 
 **Watch results arrive.** A Source or Handler can stream parts of one result
@@ -266,11 +280,12 @@ version lives under `v<version>/`.
 |-----------|------|-------------|
 | `exec-source` | Source | Run any shell command on an interval, emit output as events |
 | `http-source` | Source | Receive HTTP webhooks |
+| [`mcp-source`](docs/primitives/mcp-events.md) | Source | Subscribe to MCP events by polling, push stream or signed webhook |
 | `exec-handler` | Handler | Pipe event payloads through any executable |
 | [`join-handler`](docs/primitives/durable-handlers.md) | Handler | Collect distinct results and route incomplete joins separately |
 | [`timer-handler`](docs/primitives/durable-handlers.md) | Handler | Detect silence with a per-key deadline that progress can extend |
 | [`once-handler`](docs/primitives/durable-handlers.md) | Handler | Forward the first occurrence of a key within a retention window |
-| [`threshold-handler`](skills/emergent/references/primitives.md#threshold-handler-handler) | Handler | Report count or growth crossings in adjacent sliding windows (next marketplace release) |
+| [`threshold-handler`](docs/primitives/mcp-events.md#count-distinct-issues-with-threshold-handler) | Handler | Report count or growth crossings in adjacent sliding windows |
 | `jev-handler` | Handler | Ask TypeSafe System One (Jev) typed questions about each payload, publish calibrated answers |
 | [`llm-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/llm-handler/) | Handler | Run one model inference per message and publish text, tool calls and usage |
 | [`budget-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/budget-handler/) | Handler | Check a per-key inference budget before dispatch and record model usage in SQLite |
@@ -282,7 +297,7 @@ version lives under `v<version>/`.
 | [`obligation-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/obligation-handler/) | Handler | Track duties through fulfillment, release, missed deadlines and late evidence |
 | [`violation-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/violation-handler/) | Handler | Report observed actions that breach a prohibition |
 | `stream-runner` | Handler | Emit a JSON collection one item at a time with ack-based flow control |
-| `websocket-handler` | Handler | Bidirectional WebSocket bridge with optional frame batching |
+| `websocket-handler` | Handler | Bidirectional WebSocket bridge with optional frame batching and idle detection |
 | `exec-sink` | Sink | Pipe event payloads through any executable (fire-and-forget) |
 | [`audit-sink`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/audit-sink/) | Sink | Record redacted events in a tamper-evident JSON Lines trail and verify it offline |
 | `sse-sink` | Sink | Send events, stream chunks and gap reports to browsers via Server-Sent Events |
@@ -521,6 +536,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[Concepts](docs/concepts.md)** -- Architecture, message flow, event sourcing
 - **[Primitives](docs/primitives/)** -- Reference for Sources, Handlers, Sinks
 - **[Durable handlers](docs/primitives/durable-handlers.md)** for joins, deadlines, deduplication and restart behavior
+- **[MCP events and alerts](docs/primitives/mcp-events.md)** for subscriptions, threshold crossings and WebSocket idle detection
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner
 - **[Configuration](docs/configuration.md)** -- All configuration options
