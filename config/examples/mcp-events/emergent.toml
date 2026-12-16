@@ -29,5 +29,5 @@ publishes = ["tracker.surge", "handler.error"]
 [[sinks]]
 name = "alerts"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "tracker.surge", "--", "tee", "-a", "alerts.jsonl"]
+args = ["-s", "tracker.surge", "--", "python3", "write_alert.py"]
 subscribes = ["tracker.surge"]

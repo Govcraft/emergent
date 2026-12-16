@@ -26,7 +26,8 @@ with Ctrl+C, then inspect the file the sink appended to in this directory.
 cat alerts.jsonl
 ```
 
-Each run adds one alert. Look for `threshold.key` equal to `["docs"]`,
+On each run, [the sink script](../../config/examples/mcp-events/write_alert.py)
+appends one JSON line. Look for `threshold.key` equal to `["docs"]`,
 `current` equal to 2, `previous` equal to 0 and `trigger` equal to `input`.
 The example starts from the beginning on each run.
 
