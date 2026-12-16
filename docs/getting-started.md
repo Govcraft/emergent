@@ -291,7 +291,9 @@ sqlite_path = "./events.db"       # Structured storage for queries
 retention_days = 30                # Days of events to keep (0 keeps everything)
 ```
 
-Use the event store to trace causation chains and audit recorded messages. A broker reply alone cannot confirm storage or subscriber delivery. On engine 0.10.10 and earlier `retention_days` was never enforced and both stores grew without bound; from 0.14.0 the engine prunes them at startup and once a day.
+Use the event store to trace causation chains and inspect recorded messages. A broker reply alone cannot confirm storage or subscriber delivery. Day-based retention runs at startup and once a day.
+
+For a fast feed, replace `retention_days` with `retention = "15m"`, add `max_size = "1GiB"` and set `json_log = false` if you only need SQLite. The [event store guide](configuration.md#event-store-section) covers version requirements, disk space and detecting expired history.
 
 ### The Three Primitive Types
 

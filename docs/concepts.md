@@ -132,25 +132,16 @@ Both IDs are set by the publishing primitive. The engine routes messages regardl
 
 ## Event Sourcing
 
-Every message is persisted to the event store before routing. The store provides:
-
-- **JSON logs**: Append-only files (one per day) for fast writes and human readability
-- **SQLite database**: Structured storage for queries, filtering, and replay
-
-This enables:
-
-- **Replay**: Re-process historical events through new or modified handlers
-- **Debugging**: Trace any event through its entire causation chain
-- **Audit**: Complete record of all system activity with timestamps
+The engine records events in SQLite for time-range queries and causation tracing. It also writes a human-readable JSON Lines copy by default. A write failure is logged separately from routing. A publish acknowledgement alone cannot prove that an event reached storage or a subscriber.
 
 ```toml
 [event_store]
-json_log_dir = "./logs"
-sqlite_path = "./events.db"
 retention_days = 30
 ```
 
-`retention_days` is the window both stores keep. On engine 0.10.10 and earlier it was parsed and never enforced; from 0.14.0 the engine prunes at startup and once a day, and `retention_days = 0` keeps everything.
+Legacy settings prune at startup and once a day. Set `retention_days = 0` to keep all events. For a busy feed, [configure a shorter window or a byte budget](configuration.md#event-store-section) and optionally disable the duplicate log. The engine removes the oldest history first. Durable handler state has its own lifetime.
+
+A reader that needs a complete time range should check for expired history. Rust's `query_by_time_range` returns `HistoryExpired` if the request overlaps recorded evictions. SQL readers can [check the eviction marker in the same transaction](configuration.md#check-retention-and-detect-expired-history) as their query.
 
 ---
 

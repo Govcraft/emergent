@@ -464,24 +464,74 @@ A broker acknowledgment cannot confirm subscriber receipt or successful storage.
 
 ## Event Store Section
 
+SQLite holds queryable event history. By default the engine also writes a human-readable JSON Lines copy. Each engine should have its own database and log directory. Event retention leaves durable handler state alone.
+
+For a high-rate feed, the following configuration targets the most recent 15 minutes and 1 GiB of SQLite event data, checks every minute and disables the second copy. These options require a build from `main` or a release after 0.16.0.
+
 ```toml
 [event_store]
-json_log_dir = "./logs"
-sqlite_path = "./events.db"
-retention_days = 30
+retention = "15m"
+max_size = "1GiB"
+prune_interval = "60s"
+json_log = false
 ```
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `json_log_dir` | `"./logs"` | Directory for append-only JSON log files (one per day) |
-| `sqlite_path` | `"./events.db"` | Path to SQLite database for structured queries |
-| `retention_days` | `30` | Days of events to keep. `0` keeps everything |
+| Option | Default | Behavior |
+|--------|---------|----------|
+| `sqlite_path` | `"auto"` | SQLite file under the engine's XDG data directory, normally `~/.local/share/emergent/<engine.name>/events.db` on Linux |
+| `json_log_dir` | `"auto"` | Directory for JSONL files, normally `logs/` beside the default database |
+| `retention_days` | `30` | Whole days to keep with legacy settings. Explicit `0` disables all pruning |
+| `retention` | unset | Positive duration such as `"15m"`. Replaces `retention_days` |
+| `max_size` | unset | Target for live SQLite event bytes. Omit both age settings for size-only eviction |
+| `prune_interval` | see below | Positive duration between completed passes |
+| `json_log` | `true` | Write the duplicate log. When disabled the engine leaves existing JSONL files untouched |
+| `json_log_max_size` | inherits `max_size` | Separate target for the JSONL copy. Requires logging enabled |
 
-Both paths support `"auto"` for XDG data directory placement.
+Use a positive whole number followed by `ms`, `s`, `m`, `h` or `d` for durations, and `B`, `KiB`, `MiB`, `GiB` or `TiB` for sizes. Paths accept `"auto"` or a literal path. Use an absolute path in place of `~`.
 
-The SQLite database is opened in write-ahead-log mode (`journal_mode = WAL`, `synchronous = NORMAL`), so another process can read it while the engine runs, whether `sqlite3` or a dashboard tailing new events, without making the engine's inserts fail with `database is locked`. A reader sees the last committed events. SQLite keeps `events.db-wal` and `events.db-shm` next to the database while it is open. Do not back it up by copying those files while the engine runs: a commit or checkpoint between copies leaves a backup that is inconsistent and can be corrupt ([SQLite: backup while a transaction is active](https://sqlite.org/howtocorrupt.html#backup_or_restore_while_a_transaction_is_active)). Take a consistent snapshot instead, with the online backup API (`sqlite3 events.db ".backup events-backup.db"`) or `sqlite3 events.db "VACUUM INTO 'events-backup.db'"`, or stop the engine first and then copy the database, together with any `-wal` file still beside it. `NORMAL` can lose the last few events on a power failure or OS crash, never on an engine crash, and never corrupts the file.
+Existing day-based configurations prune at startup and once a day. A duration or a size target changes the default interval to the shorter of 60 seconds and the age window. The engine rejects both age keys together, zero or malformed quantities, and `retention_days = 0` combined with a size target or interval. Set a positive `retention_days` alongside `max_size` to keep a whole-day age limit too.
 
-**Retention:** on engine 0.10.10 and earlier `retention_days` was parsed and never enforced, so both stores grew without bound. From 0.14.0 the engine prunes at startup and once a day afterwards: SQLite rows older than the window are deleted, and `events-YYYY-MM-DD.jsonl` files dated before the window are removed. The day at the edge of the window is kept, and files that are not rotated event logs are never touched. Each pass logs what it removed. `retention_days = 0` disables pruning and keeps every event, which the engine states at startup.
+### What survives each pass
+
+SQLite removes the oldest events first, ordered by `timestamp_ms` with insertion order breaking ties. It keeps events exactly at the age cutoff unless the size target also requires eviction. A late event with an old timestamp can expire on the next pass. An individual event larger than the target goes through normal publishing, then maintenance evicts it and any older rows. Live delivery continues independently of retention. A publish acknowledgement alone cannot guarantee persistence or subscriber delivery. Check the engine log for write errors.
+
+With the legacy policy, the JSONL writer uses `events-YYYY-MM-DD.jsonl` and keeps the UTC day containing the cutoff. A duration or a log size target also rotates the active file at each pass, including at startup. The engine flushes and renames it to `events-YYYY-MM-DDTHHMMSS.sssZ.jsonl` before allowing fresh appends. It removes whole closed segments by close time, oldest first. A size limit can evict an entire recent segment. Age alone keeps the segment containing the cutoff. Unrelated files and symlinks are skipped.
+
+### Plan disk space
+
+**Treat each size as a maintenance target.** Reserve additional disk space or enforce a filesystem quota separately.
+
+- SQLite counts the encoded bytes of the ID, source, message type, correlation and causation IDs, JSON payload and metadata, plus eight bytes for the timestamp. The target excludes `created_at`, row and page overhead, indexes, free pages, the write-ahead log (WAL) and shared memory. Deleting rows frees pages for reuse. The database file can remain at its high-water mark.
+- JSONL counts file lengths including envelopes and line endings. With `max_size = "1GiB"` and logging enabled, budget for **two** independent 1 GiB targets plus overhead. Set `json_log_max_size = "128MiB"` for a smaller copy, or disable it.
+- Allow for the peak incoming byte rate times the interval, plus writes during a pass. For example, at 2 MiB/s a minute adds roughly 120 MiB to that store before the next check. A large event, a backlog, a failed rotation or a blocked writer can increase the overshoot. Keep reader transactions short. An open snapshot can pin WAL frames until the reader finishes and checkpointing catches up.
+
+The engine releases the SQLite connection after each batch of up to 256 rows. A pass handles up to 8,192 rows and 256 closed files. A backlog schedules another pass within 50 ms. A failure logs a warning and retries within five seconds, sooner with a shorter interval or pending work. The engine inventories logs at startup and when the UTC date changes. It tracks subsequent rotations in memory. Maintenance never runs a full database rewrite.
+
+### Check retention and detect expired history
+
+Each pass logs its time, completion status, rows and files removed, size pressure, retained event bytes when tracked, sealed log bytes and the database and WAL file sizes. Query the following row from the same read transaction as your history query.
+
+```sql
+BEGIN;
+SELECT last_success_ms, deleted_total, retained_bytes, evicted_through_ms
+FROM event_retention WHERE singleton = 1;
+-- Check the marker before accepting the following rows as a complete range.
+SELECT * FROM events WHERE timestamp_ms BETWEEN :start_ms AND :end_ms
+ORDER BY timestamp_ms, rowid;
+COMMIT;
+```
+
+If `:start_ms` is at or before `evicted_through_ms`, treat the requested history as incomplete, even if some rows remain at that millisecond. The Rust `query_by_time_range` method returns `HistoryExpired` in this case. Type and correlation queries return retained rows only. The marker survives restarts and covers evictions recorded by this engine. A null marker cannot rule out earlier cleanup, failed writes or upstream gaps. `last_success_ms` advances only after both enabled stores complete a pass. Times are UTC milliseconds since the Unix epoch.
+
+### Migrate an existing store
+
+1. Back up any history you need before shortening a window. The first pass runs before producers start. Run `emergent --config emergent.toml validate` with the new binary to check the settings without opening the store.
+2. Stop any external SQL cleanup or log truncation when switching to engine-managed retention. Give the engine exclusive write access. It creates the status table in place and scans existing rows once when byte accounting first starts. Allow extra startup time for a large store. Rust callers constructing `EventStoreConfig` can fill newly added fields with `..Default::default()`. For size-only retention in a Rust struct, set `retention_days` to zero and supply `max_size`. In TOML, omit `retention_days` for that policy.
+3. Watch completed passes and disk usage under normal load. For a disabled JSONL copy, archive or remove old files separately if needed. Increasing a window later cannot restore evicted history.
+
+### Back up a running store
+
+SQLite uses WAL mode with `synchronous = NORMAL`. Readers can query a committed snapshot during ingestion. A power failure or OS crash can lose recent commits. Use the online backup API, for example `sqlite3 events.db ".backup events-backup.db"`, or `sqlite3 events.db "VACUUM INTO 'events-backup.db'"`. Copying database and WAL files at different moments can [corrupt the backup](https://sqlite.org/howtocorrupt.html#backup_or_restore_while_a_transaction_is_active). For a file copy, first stop the engine and include any remaining `-wal` file alongside the database.
 
 ## Sources
 

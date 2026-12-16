@@ -3,6 +3,8 @@
 //! Provides persistent storage with querying capabilities for
 //! replaying events by time range, message type, or source.
 
+mod maintenance;
+
 use super::{EventStore, EventStoreError};
 use crate::messages::{
     CausationId, CorrelationId, EmergentMessage, MessageId, MessageType, PrimitiveName, Timestamp,
@@ -28,10 +30,19 @@ impl SqliteEventStore {
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self, EventStoreError> {
         let conn = Connection::open(db_path)?;
         configure_journal(&conn)?;
+        Self::initialize(conn)
+    }
 
-        // Create tables
+    /// Create a transient store with the same schema as a file-backed store.
+    pub fn in_memory() -> Result<Self, EventStoreError> {
+        Self::initialize(Connection::open_in_memory()?)
+    }
+
+    fn initialize(conn: Connection) -> Result<Self, EventStoreError> {
         conn.execute_batch(
             r"
+            -- SQLite fires DELETE triggers on REPLACE only with recursion enabled.
+            PRAGMA recursive_triggers = ON;
             CREATE TABLE IF NOT EXISTS events (
                 id TEXT PRIMARY KEY,
                 message_type TEXT NOT NULL,
@@ -51,38 +62,7 @@ impl SqliteEventStore {
             ",
         )?;
 
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
-    }
-
-    /// Create an in-memory SQLite event store (for testing).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database cannot be initialized.
-    pub fn in_memory() -> Result<Self, EventStoreError> {
-        let conn = Connection::open_in_memory()?;
-
-        conn.execute_batch(
-            r"
-            CREATE TABLE events (
-                id TEXT PRIMARY KEY,
-                message_type TEXT NOT NULL,
-                source TEXT NOT NULL,
-                correlation_id TEXT,
-                causation_id TEXT,
-                timestamp_ms INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                metadata_json TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            );
-
-            CREATE INDEX idx_events_message_type ON events(message_type);
-            CREATE INDEX idx_events_timestamp ON events(timestamp_ms);
-            ",
-        )?;
-
+        maintenance::initialize(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -120,7 +100,8 @@ impl SqliteEventStore {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query fails.
+    /// Returns [`EventStoreError::HistoryExpired`] if retention has removed
+    /// any history at or after the requested start, even across restarts.
     pub fn query_by_time_range(
         &self,
         start_ms: u64,
@@ -130,13 +111,26 @@ impl SqliteEventStore {
             .conn
             .lock()
             .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
-        let mut stmt = conn.prepare(
+        // The eviction marker and results must come from the same snapshot.
+        let snapshot = conn.unchecked_transaction()?;
+        let evicted: Option<u64> = snapshot.query_row(
+            "SELECT evicted_through_ms FROM event_retention WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if let Some(evicted_through_ms) = evicted.filter(|last| start_ms <= *last) {
+            return Err(EventStoreError::HistoryExpired {
+                start_ms,
+                evicted_through_ms,
+            });
+        }
+        let mut stmt = snapshot.prepare(
             r"
             SELECT id, message_type, source, correlation_id, causation_id,
                    timestamp_ms, payload_json, metadata_json
             FROM events
             WHERE timestamp_ms >= ? AND timestamp_ms <= ?
-            ORDER BY timestamp_ms ASC
+            ORDER BY timestamp_ms, rowid
             ",
         )?;
 
@@ -193,12 +187,14 @@ impl SqliteEventStore {
     ///
     /// Returns an error if the deletion fails.
     pub fn delete_before(&self, timestamp_ms: u64) -> Result<u64, EventStoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
-        let deleted = conn.execute("DELETE FROM events WHERE timestamp_ms < ?", [timestamp_ms])?;
-        Ok(u64::try_from(deleted).unwrap_or(0))
+        let mut deleted = 0;
+        loop {
+            let batch = self.prune_batch(Some(timestamp_ms), None)?;
+            deleted += batch.deleted;
+            if !batch.more {
+                return Ok(deleted);
+            }
+        }
     }
 }
 
@@ -300,11 +296,6 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> Result<EmergentMessage, rusqlite::
 
 impl EventStore for SqliteEventStore {
     fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
-
         let payload_json = serde_json::to_string(&message.payload)?;
         let metadata_json = message
             .metadata
@@ -322,13 +313,18 @@ impl EventStore for SqliteEventStore {
         let timestamp_ms = i64::try_from(message.timestamp_ms.as_millis())
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
-        conn.execute(
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
+        // Reuse the compiled insert (including any byte-accounting triggers).
+        conn.prepare_cached(
             r"
             INSERT OR REPLACE INTO events
             (id, message_type, source, correlation_id, causation_id, timestamp_ms, payload_json, metadata_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ",
-            params![
+        )?.execute(params![
                 id_str,
                 message_type_str,
                 source_str,
@@ -337,8 +333,7 @@ impl EventStore for SqliteEventStore {
                 timestamp_ms,
                 payload_json,
                 metadata_json,
-            ],
-        )?;
+            ])?;
 
         Ok(())
     }
@@ -349,7 +344,10 @@ impl EventStore for SqliteEventStore {
             .conn
             .lock()
             .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let busy: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy {
+            tracing::warn!("Event store checkpoint busy. Keep the WAL alongside the database");
+        }
         Ok(())
     }
 }

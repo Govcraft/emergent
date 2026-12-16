@@ -1,20 +1,11 @@
-//! Event retention: what `[event_store].retention_days` actually removes.
-//!
-//! Retention is enforced in two places, the SQLite store and the JSON log
-//! directory, and both decisions are pure:
-//!
-//! - [`sqlite_cutoff_ms`] turns "now" and a window into the timestamp below
-//!   which rows are deleted.
-//! - [`expired_log_files`] turns today's UTC date and the same window into the
-//!   `events-YYYY-MM-DD.jsonl` file names that are wholly outside it.
-//!
-//! A window of `0` days disables pruning entirely: nothing is deleted and the
-//! stores keep every event. Both pure functions report that as `None`.
-//!
-//! [`prune`] is the only impure part. It applies those decisions and reports
-//! what it removed so the caller can log it.
+//! Bounded SQLite and JSONL maintenance. The scheduler supplies the clock.
+//! Each pass yields between small transactions. The legacy day-based API
+//! remains available to callers that maintain their own stores.
 
-use crate::event_store::SqliteEventStore;
+mod segments;
+
+use crate::config::EventStoreConfig;
+use crate::event_store::{JsonEventLog, SqliteEventStore};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +27,14 @@ pub struct PruneReport {
     /// JSON log files that were deleted.
     pub files_deleted: Vec<PathBuf>,
 
+    /// Live SQLite event bytes when byte accounting is enabled.
+    pub retained_bytes: Option<u64>,
+    /// Bytes remaining in sealed log segments.
+    pub log_bytes: u64,
+    /// One or more byte budgets were exceeded on this pass.
+    pub storage_pressure: bool,
+    /// More work may remain after this pass reached its batch limit.
+    pub more: bool,
     /// Failures that did not stop the pass, rendered for logging.
     pub errors: Vec<String>,
 }
@@ -126,7 +125,8 @@ pub fn oldest_retained_log_date(today: NaiveDate, retention_days: u32) -> Option
 pub fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
     let rest = file_name.strip_prefix(LOG_FILE_PREFIX)?;
     let date = rest.strip_suffix(LOG_FILE_SUFFIX)?;
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+    let parsed = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    (parsed.to_string() == date).then_some(parsed)
 }
 
 /// Select the log file names that fall outside the retention window (pure function).
@@ -178,45 +178,89 @@ pub fn prune(
         }
     }
 
-    prune_log_dir(log_dir, now.date_naive(), retention_days, &mut report);
-
+    segments::Inventory::default().prune(
+        log_dir,
+        now,
+        None,
+        sqlite_cutoff_ms(now_ms, retention_days),
+        None,
+        &mut report,
+    );
     report
 }
 
-/// Delete expired JSON log files, recording outcomes in the report.
-fn prune_log_dir(log_dir: &Path, today: NaiveDate, retention_days: u32, report: &mut PruneReport) {
-    let entries = match std::fs::read_dir(log_dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                report.errors.push(format!(
-                    "Reading log directory {} failed: {error}",
-                    log_dir.display()
-                ));
+/// State shared across successive passes for one event store.
+#[derive(Default)]
+pub struct Maintenance {
+    segments: segments::Inventory,
+}
+
+impl Maintenance {
+    /// Run one bounded maintenance pass at startup or at a scheduled instant.
+    /// Failures in either backend do not prevent progress in the other.
+    pub fn run(
+        &mut self,
+        sqlite: &SqliteEventStore,
+        log: Option<&JsonEventLog>,
+        policy: &EventStoreConfig,
+        now: DateTime<Utc>,
+    ) -> PruneReport {
+        let mut report = PruneReport::default();
+        if policy.interval().is_none() {
+            return report;
+        }
+        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
+        let cutoff = policy.window().map(|duration| {
+            now_ms.saturating_sub(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        });
+        let budget = policy.max_size.map(std::num::NonZeroU64::get);
+        // At most 8192 rows per pass. Release the connection every 256 rows.
+        for _ in 0..32 {
+            match sqlite.prune_batch(cutoff, budget) {
+                Ok(batch) => {
+                    report.events_deleted += batch.deleted;
+                    report.retained_bytes = batch.retained_bytes;
+                    report.storage_pressure |= batch.pressure;
+                    report.more = batch.more;
+                    if !batch.more {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    report.more = false;
+                    report.errors.push(format!("SQLite prune failed: {error}"));
+                    break;
+                }
             }
-            return;
         }
-    };
 
-    let mut names = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
-            Err(error) => report
-                .errors
-                .push(format!("Reading a log directory entry failed: {error}")),
+        if policy.json_log
+            && let Some(log) = log
+        {
+            let segmented = policy.retention.is_some() || policy.log_budget().is_some();
+            match log.rotate(now, segmented) {
+                Err(error) => report
+                    .errors
+                    .push(format!("JSONL rotation failed: {error}")),
+                Ok(closed) => self.segments.prune(
+                    log.directory(),
+                    now,
+                    closed,
+                    cutoff,
+                    policy.log_budget(),
+                    &mut report,
+                ),
+            }
         }
-    }
-
-    let expired = expired_log_files(names.iter().map(String::as_str), today, retention_days);
-    for name in expired {
-        let path = log_dir.join(name);
-        match std::fs::remove_file(&path) {
-            Ok(()) => report.files_deleted.push(path),
-            Err(error) => report
+        if !report.more
+            && report.errors.is_empty()
+            && let Err(error) = sqlite.record_success(now_ms)
+        {
+            report
                 .errors
-                .push(format!("Deleting {} failed: {error}", path.display())),
+                .push(format!("Recording retention status failed: {error}"));
         }
+        report
     }
 }
 
@@ -397,3 +441,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod maintenance_tests;

@@ -14,6 +14,7 @@ use axum::{Json, Router, routing::get};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -230,37 +231,28 @@ struct MessageBrokerState {
 /// Event store wrapper for async operations.
 struct EventStoreWrapper {
     json_log: Option<JsonEventLog>,
-    sqlite: Option<SqliteEventStore>,
+    sqlite: SqliteEventStore,
 }
 
 impl EventStoreWrapper {
-    fn new(json_log: Option<JsonEventLog>, sqlite: Option<SqliteEventStore>) -> Self {
-        Self { json_log, sqlite }
-    }
-
-    /// Returns the SQLite store, when one is configured, for retention pruning.
-    fn sqlite(&self) -> Option<&SqliteEventStore> {
-        self.sqlite.as_ref()
-    }
-
     fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
-        if let Some(ref json_log) = self.json_log {
-            json_log.store(message)?;
+        let primary = self.sqlite.store(message);
+        // A failing replica must never suppress the primary write (or vice versa).
+        if let Some(log) = &self.json_log
+            && let Err(e) = log.store(message)
+        {
+            error!("Failed to append JSON event log: {e}");
         }
-        if let Some(ref sqlite) = self.sqlite {
-            sqlite.store(message)?;
-        }
-        Ok(())
+        primary
     }
 
     fn flush(&self) -> Result<(), EventStoreError> {
-        if let Some(ref json_log) = self.json_log {
-            json_log.flush()?;
+        if let Some(log) = &self.json_log
+            && let Err(e) = log.flush()
+        {
+            error!("Failed to flush JSON event log: {e}");
         }
-        if let Some(ref sqlite) = self.sqlite {
-            sqlite.flush()?;
-        }
-        Ok(())
+        self.sqlite.flush()
     }
 }
 
@@ -309,97 +301,117 @@ fn report_rejection(
 
 /// Initialize the event stores based on configuration.
 fn init_event_stores(config: &EmergentConfig) -> Result<EventStoreWrapper> {
-    info!(
-        "Initializing JSON event log at {}",
-        config.event_store.json_log_dir.display()
-    );
-    let json_log = Some(
-        JsonEventLog::new(&config.event_store.json_log_dir)
-            .context("Failed to create JSON event log")?,
-    );
+    let policy = &config.event_store;
+    let json_log = if policy.json_log {
+        info!(
+            "Initializing JSON event log at {}",
+            policy.json_log_dir.display()
+        );
+        Some(JsonEventLog::new(&policy.json_log_dir).context("Failed to create JSON event log")?)
+    } else {
+        info!("JSON event log disabled");
+        None
+    };
 
     info!(
         "Initializing SQLite event store at {}",
-        config.event_store.sqlite_path.display()
+        policy.sqlite_path.display()
     );
-    let sqlite = Some(
-        SqliteEventStore::new(&config.event_store.sqlite_path)
-            .context("Failed to create SQLite event store")?,
-    );
-
-    Ok(EventStoreWrapper::new(json_log, sqlite))
+    // With JSONL disabled the XDG parent may not have been created yet.
+    if let Some(parent) = policy.sqlite_path.parent() {
+        std::fs::create_dir_all(parent).context("Failed to create SQLite event store directory")?;
+    }
+    let sqlite = SqliteEventStore::new(&policy.sqlite_path)
+        .context("Failed to create SQLite event store")?;
+    Ok(EventStoreWrapper { json_log, sqlite })
 }
 
-/// Interval between retention passes after the one at startup.
-const RETENTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// The periodic task never overlaps a previous pass. An orderly shutdown
+/// cancels its timer and lets a transaction already in flight finish.
+struct RetentionTask {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
 
-/// Run one retention pass and log what it removed.
-fn run_retention_pass(event_store: &EventStoreWrapper, log_dir: &Path, retention_days: u32) {
-    let report = retention::prune(
-        event_store.sqlite(),
-        log_dir,
-        retention_days,
-        chrono::Utc::now(),
-    );
-
-    for failure in &report.errors {
-        warn!("Retention prune problem: {}", failure);
-    }
-
-    if report.is_empty() {
-        debug!("Retention prune found nothing older than {retention_days} day(s)");
-        return;
-    }
-
-    let files: Vec<String> = report
-        .files_deleted
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    info!(
-        "Retention prune removed {} event(s) from SQLite and {} JSON log file(s) older than {} day(s){}",
-        report.events_deleted,
-        files.len(),
-        retention_days,
-        if files.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", files.join(", "))
+impl RetentionTask {
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        if let Err(error) = self.task.await {
+            warn!("Stopping event retention failed: {error}");
         }
-    );
+    }
 }
 
-/// Prune at startup, then once a day, unless retention is disabled.
-fn start_retention(event_store: &Arc<EventStoreWrapper>, config: &EmergentConfig) {
-    let retention_days = config.event_store.retention_days;
-    let log_dir = config.event_store.json_log_dir.clone();
-
-    if !retention::is_pruning_enabled(retention_days) {
-        info!("Event retention disabled (retention_days = 0): nothing is pruned");
-        return;
+fn next_pass(report: &retention::PruneReport, interval: Duration) -> Duration {
+    // A failure in one store must not stall catch-up in the other.
+    if report.more {
+        interval.min(Duration::from_millis(50))
+    } else if !report.errors.is_empty() {
+        interval.min(Duration::from_secs(5))
+    } else {
+        interval
     }
+}
 
-    info!("Event retention: keeping {retention_days} day(s), pruning now and once a day");
-    run_retention_pass(event_store, &log_dir, retention_days);
-
+fn start_retention(
+    event_store: &Arc<EventStoreWrapper>,
+    config: &EmergentConfig,
+) -> Option<RetentionTask> {
+    let policy = config.event_store.clone();
+    let Some(interval) = policy.interval() else {
+        info!("Event retention disabled (retention_days = 0): nothing is pruned");
+        return None;
+    };
+    info!(window = ?policy.window(), max_size = ?policy.max_size, json_log_max_size = ?policy.log_budget(), ?interval, "Event retention enabled");
     let store = event_store.clone();
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(RETENTION_INTERVAL);
-        // The first tick completes immediately and is the startup pass already run.
-        ticker.tick().await;
+    let mut wal = policy.sqlite_path.as_os_str().to_owned();
+    wal.push("-wal");
+    let run = move |mut maintenance: retention::Maintenance| {
+        let now = chrono::Utc::now();
+        let report = maintenance.run(&store.sqlite, store.json_log.as_ref(), &policy, now);
+        let delay = next_pass(&report, interval);
+        for error in &report.errors {
+            warn!(?delay, "Event retention failed, retrying: {error}");
+        }
+        info!(
+            at_ms = now.timestamp_millis(),
+            complete = report.errors.is_empty() && !report.more,
+            events_deleted = report.events_deleted,
+            files_deleted = report.files_deleted.len(),
+            retained_bytes = ?report.retained_bytes,
+            database_bytes = ?std::fs::metadata(&policy.sqlite_path).ok().map(|file| file.len()),
+            wal_bytes = ?std::fs::metadata(&wal).ok().map(|file| file.len()),
+            sealed_log_bytes = report.log_bytes,
+            pressure = report.storage_pressure,
+            "Event retention pass"
+        );
+        (maintenance, delay)
+    };
+    // Run one bounded pass before producers start.
+    let (mut maintenance, mut delay) = run(retention::Maintenance::default());
+    let (stop, mut cancelled) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
         loop {
-            ticker.tick().await;
-            let store = store.clone();
-            let log_dir = log_dir.clone();
-            // Deleting rows and files blocks, so keep it off the async runtime.
-            let pass = tokio::task::spawn_blocking(move || {
-                run_retention_pass(&store, &log_dir, retention_days);
-            });
-            if let Err(e) = pass.await {
-                warn!("Retention prune task failed: {}", e);
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => break,
+                _ = tokio::time::sleep(delay) => {}
             }
+            let pass = run.clone();
+            (maintenance, delay) =
+                match tokio::task::spawn_blocking(move || pass(maintenance)).await {
+                    Ok(next) => next,
+                    Err(e) => {
+                        warn!("Retention task failed: {e}");
+                        (
+                            retention::Maintenance::default(),
+                            interval.min(Duration::from_secs(5)),
+                        )
+                    }
+                };
         }
     });
+    Some(RetentionTask { stop, task })
 }
 
 /// Find the configuration file: the given path, else `./emergent.toml`, else
@@ -728,8 +740,7 @@ async fn main() -> Result<()> {
     // Initialize event stores
     let event_store = Arc::new(init_event_stores(&config)?);
 
-    // Enforce [event_store].retention_days: prune now, then once a day
-    start_retention(&event_store, &config);
+    let retention_task = start_retention(&event_store, &config);
 
     // Initialize process manager.
     //
@@ -1179,6 +1190,10 @@ async fn main() -> Result<()> {
         .graceful_shutdown(&broker, ShutdownTimings::from_engine(&config.engine))
         .await;
 
+    if let Some(task) = retention_task {
+        task.stop().await;
+    }
+
     // Flush event stores
     info!("Flushing event stores...");
     if let Err(e) = event_store.flush() {
@@ -1202,6 +1217,60 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener as StdUnixListener;
     use tempfile::TempDir;
+
+    #[test]
+    fn sqlite_is_writable_without_a_duplicate_log() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut config = EmergentConfig::default();
+        config.event_store.sqlite_path = dir.path().join("nested/events.db");
+        config.event_store.json_log_dir = dir.path().join("logs");
+        config.event_store.json_log = false;
+        let store = init_event_stores(&config)?;
+        assert!(store.json_log.is_none());
+        store.store(&EmergentMessage::new("test.message"))?;
+        store.flush()?;
+        assert_eq!(store.sqlite.count()?, 1);
+        assert!(!config.event_store.json_log_dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_log_append_does_not_suppress_the_sqlite_write() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut config = EmergentConfig::default();
+        config.event_store.sqlite_path = dir.path().join("events.db");
+        config.event_store.json_log_dir = dir.path().join("logs");
+        let store = init_event_stores(&config)?;
+        std::fs::remove_dir(&config.event_store.json_log_dir)?;
+        store.store(&EmergentMessage::new("test.message"))?;
+        assert_eq!(store.sqlite.count()?, 1);
+        std::fs::create_dir(&config.event_store.json_log_dir)?;
+        store.store(&EmergentMessage::new("test.message"))?;
+        store.flush()?;
+        assert_eq!(store.sqlite.count()?, 2);
+        assert_eq!(
+            std::fs::read_dir(&config.event_store.json_log_dir)?.count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retention_retries_backlogs_and_errors_before_the_next_regular_pass() {
+        let interval = Duration::from_secs(60);
+        let mut report = retention::PruneReport::default();
+        assert_eq!(next_pass(&report, interval), interval);
+        report.more = true;
+        assert_eq!(next_pass(&report, interval), Duration::from_millis(50));
+        report.errors.push(String::from("busy"));
+        assert_eq!(next_pass(&report, interval), Duration::from_millis(50));
+        report.more = false;
+        assert_eq!(next_pass(&report, interval), Duration::from_secs(5));
+        assert_eq!(
+            next_pass(&report, Duration::from_millis(10)),
+            Duration::from_millis(10)
+        );
+    }
 
     #[test]
     fn ipc_idle_override_keeps_default_admission_deadline() {

@@ -28,7 +28,7 @@ socket_path = "auto"
 # Event Store
 # =============================================================================
 # Events are stored at ~/.local/share/emergent/{{ name }}/
-#   logs/       - JSON log files (append-only, one file per day)
+#   logs/       - Optional JSON Lines copy (daily by default)
 #   events.db   - SQLite database for structured queries and replay
 #
 # To override, uncomment the [event_store] section below:
@@ -36,6 +36,13 @@ socket_path = "auto"
 # json_log_dir = "/custom/path/to/logs"
 # sqlite_path = "/custom/path/to/events.db"
 # retention_days = 30
+#
+# For a busy feed, omit retention_days and use any applicable options below.
+# Size targets exclude indexes, reusable pages and WAL.
+# retention = "15m"
+# max_size = "1GiB"
+# prune_interval = "60s"
+# json_log = false
 
 # =============================================================================
 # Sources

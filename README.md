@@ -499,7 +499,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **Built-in marketplace**: Install pre-built primitives as binaries with `emergent marketplace install`
 - **Calibrated judgment**: `jev-handler` turns typed questions about an event into confidence-scored answers you route on with `jq`
 - **Process isolation**: Each primitive runs as its own process -- a crashed model call cannot take down the pipeline
-- **Built-in event sourcing**: SQLite and JSON logs with causation chains for tracing and audits
+- **[Event history](docs/configuration.md#event-store-section)** in SQLite with optional JSON Lines logs, age and size limits, and an eviction marker for readers
 - **Graceful lifecycle management**: Three-phase shutdown (sources stop, handlers drain, sinks drain)
 - **Polyglot SDKs**: Write custom primitives in Rust, TypeScript, Python, or Go when exec is not enough
 - **Simple IPC protocol**: MessagePack over Unix sockets -- no distributed systems setup

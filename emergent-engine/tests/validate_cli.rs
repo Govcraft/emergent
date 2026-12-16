@@ -75,6 +75,42 @@ fn a_valid_config_exits_zero_with_ok_true() -> TestResult {
 }
 
 #[test]
+fn event_store_limits_are_validated_without_opening_a_store() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = format!(
+        "{VALID}\n[event_store]\nsqlite_path = 'test/events.db'\njson_log_dir = 'test/logs'\n\
+         retention = '15m'\nmax_size = '1GiB'\nprune_interval = '60s'\njson_log = false\n"
+    );
+    let path = write_config(dir.path(), &config)?;
+    let (report, code) = validate_json(dir.path(), &path, &[])?;
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["ok"], true);
+    assert!(!dir.path().join("test").exists());
+    for (extra, diagnostic) in [
+        (
+            "retention_days = 1",
+            "choose either retention_days or retention",
+        ),
+        (
+            "json_log_max_size = '2MiB'",
+            "json_log_max_size requires json_log",
+        ),
+        ("max_szie = '1B'", "max_szie"),
+    ] {
+        let path = write_config(dir.path(), &format!("{config}{extra}\n"))?;
+        let (report, code) = validate_json(dir.path(), &path, &[])?;
+        assert_eq!(code, 1, "{report}");
+        assert_eq!(report["ok"], false);
+        assert!(
+            report["errors"].to_string().contains(diagnostic),
+            "{report}"
+        );
+        assert!(!dir.path().join("test").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unknown_key_exits_one_naming_the_key() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = write_config(
