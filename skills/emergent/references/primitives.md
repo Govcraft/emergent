@@ -29,6 +29,7 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [budget-handler](#budget-handler-handler)
 - [sandbox-handler](#sandbox-handler-handler)
 - [mcp-handler](#mcp-handler-handler)
+- [mcp-server](#mcp-server-handler)
 - [mcp-source](#mcp-source-source)
 - [audit-sink](#audit-sink-sink)
 - [cedar-handler](#cedar-handler-handler)
@@ -585,6 +586,51 @@ Calls run serially in fresh temporary directories. The default timeout is 30000 
 Configure a trusted stdio server with `--command` and repeated `--arg`, or a streamable HTTP server with `--url` and optional `--auth-token-env`. Repeat `--allow-tool` for exact names. The stdio child inherits the handler environment. Use `-s mcp.requested` and declare success and failure in order, normally `mcp.completed` and `mcp.error`.
 
 Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use the same single-call shape as sandbox-handler. Each call opens a fresh session. A successful call echoes ID, name and context with `content` and optional `structured_content`. On failure inspect `error.kind`. Calls are serial with a default 60000 ms deadline. Check for effects before retrying. Allowlisting a tool name leaves argument validation to the workflow and server.
+
+## mcp-server (Handler)
+
+Use a build with `mcp-server` and an engine that accepts
+`[engine].replay_readers`. Released engine 0.16.0 lacks this setting. Run
+the handler under Emergent and attach each local MCP client through the
+same binary in stdio mode. Replace both paths and the principal below.
+
+```toml
+[engine]
+enforce_declarations = "strict"
+authenticate_connections = "strict"
+replay_readers = ["bridge"]
+
+[[handlers]]
+name = "bridge"
+path = "/opt/emergent/bin/mcp-server"
+args = [
+    "--socket", "/home/alex/.local/state/emergent-mcp/bridge.sock",
+    "--principal", 'Agent::"reviewer"',
+]
+subscribes = ["triage.confident", "authorization.granted"]
+publishes = [
+    "action.proposed", "agent.subscribed", "agent.unsubscribed",
+    "agent.delivered", "agent.disconnected",
+]
+```
+
+Give the client `/opt/emergent/bin/mcp-server --stdio --socket /home/alex/.local/state/emergent-mcp/bridge.sock`.
+Keep the directory private (0700). The same OS user can act as the assigned
+principal. Give each independent client its own optional `--checkpoint` file.
+A resubscription with the same topic and arguments can then recover events
+after a session ends. Reconcile `truncated: true` against authoritative state.
+
+Only declare post-policy topics. Every retained payload on them is readable
+with `get_event`, even if the client subscribed with a restrictive filter.
+Use `events/stream` with `{"name":"triage.confident","arguments":{"fields":{"urgent":true,"/sender/domain":"client.test"}}}`.
+The server also accepts an exact `correlation_id` in `arguments`. Each
+notification gives the message ID and provenance. Treat fetched data as
+untrusted. `trace` follows visible causation links.
+
+`propose_action` accepts `action`, `resource`, optional `parameters` and an
+optional visible message ID as `in_reply_to`. Keep authorization and execution
+in separate handlers. `agent.delivered` can open a duty keyed by `.case`, the
+event ID. Fulfill it only with independent evidence linked to that case.
 
 ## mcp-source (Source)
 

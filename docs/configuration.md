@@ -90,6 +90,7 @@ shutdown_grace_ms = 2000       # Post-SIGTERM window before SIGKILL
 startup_ready_timeout_ms = 5000 # Deadline for one startup tier to reach the engine
 enforce_declarations = "off"   # Whether declarations bind: off, warn, strict
 authenticate_connections = "off" # Peers the engine did not spawn: off, warn, strict
+replay_readers = []            # Managed subscribers allowed to read retained events
 ```
 
 | Option | Default | Description |
@@ -105,6 +106,7 @@ authenticate_connections = "off" # Peers the engine did not spawn: off, warn, st
 | `shutdown_grace_ms` | `2000` | How long a shutdown phase waits after SIGTERM before sending SIGKILL to whatever is still running. |
 | `startup_ready_timeout_ms` | `5000` | How long startup waits for one tier of primitives to reach the engine before starting the next. `0` disables the wait. |
 | `enforce_declarations` | `"off"` | From 0.14.0. Whether a primitive's `publishes` and `subscribes` lists bind it. `"off"`, `"warn"` or `"strict"`. |
+| `replay_readers` | `[]` | Grant named, managed handlers and sinks [private replay](#private-event-replay) of their exact application topics. |
 | `authenticate_connections` | `"off"` | From 0.14.0. What to do about an IPC connection from a process the engine did not spawn. `"off"`, `"warn"` or `"strict"`. |
 
 **Startup timing:** `startup_ready_timeout_ms` is a deadline, not a sleep. The
@@ -490,6 +492,32 @@ to a self-reported name, including on systems without `/proc`.
 Reserve `metadata.verified_agent` for the engine. It strips client-supplied
 values even when the policy is absent. See [Verify agent identities](agent-identity.md)
 for credential issuance, client code, expiry, revocation and the wire format.
+
+## Private event replay
+
+Set `[engine].replay_readers` to the names of managed handlers or sinks that
+need to resume after an interruption. Every subscription on a listed primitive
+must be an exact application topic. The engine rejects wildcard and `system.*`
+subscriptions for these readers. The setting defaults to an empty array and
+requires an engine build with replay support after 0.16.0. Rust callers
+constructing `EngineConfig` directly can add `replay_readers: Vec::new()` or use
+`..Default::default()`. Exhaustive matches on `IssueCode` must handle
+`InvalidReplayReader`.
+
+A reader can fetch **full retained payloads** on the topics it declares. Choose
+topics downstream of policy decisions and protect their publishers with
+`enforce_declarations = "strict"`. The engine checks read access against the
+kernel identity and the complete requested topic set in every enforcement mode.
+Ordinary managed peers, external agents and clients launched by hand cannot
+borrow a reader's name. A reader configured for [agent identity](#agent-identity)
+must also prove its key on each connection it uses.
+
+The first grant creates a durable insertion index alongside the SQLite events
+table. Allow time and disk space for one pass over retained rows. Removing all
+readers disables the IPC operation. The index continues tracking inserts and
+deletions so a later grant can detect gaps. Its storage counts as index overhead
+outside the event data target. See [Event replay over IPC](event-replay.md) for
+the request format, cursor rules and retention behavior.
 
 ## Event Store Section
 
@@ -948,9 +976,10 @@ The engine validates configuration at startup:
 - Unknown keys are a load error that names the key and its table (from 0.14.0). That is what rejects `subscribes` on a source and `publishes` on a sink, since neither table has that key
 
 - `[engine].requests_per_second` and `[engine].burst_size`, when present, must be integers from 1 through 4,294,967,295
+- Every `[engine].replay_readers` entry must identify a distinct, enabled handler or sink with at least one exact application subscription and no wildcard or system subscriptions
 - The IPC connection limit (`[engine].max_connections`, else acton's `ipc.toml`, else its default) must cover every enabled primitive plus 4 reserved connections (from 0.14.0)
 
-`subscribes` and `publishes` may be empty or omitted. The engine does not require them, and an empty `subscribes` on a handler or sink loads and receives nothing.
+Outside the replay reader requirement, `subscribes` and `publishes` may be empty or omitted. An empty `subscribes` on a handler or sink loads and receives nothing.
 
 ### Checking a config without starting it
 
@@ -979,7 +1008,7 @@ emergent validate --config ./emergent.toml --json --skip-path-check
 }
 ```
 
-`path` locates the problem in the file (`sinks[0]` is the first `[[sinks]]` table) and is omitted when there is nothing to point at. `code` is one of `config_not_found`, `read_error`, `parse_error`, `unknown_field`, `invalid_name`, `duplicate_name`, `invalid_restart_policy`, `invalid_subscription_topic`, `invalid_api_allowed_host`, `path_not_found` and `connection_capacity` for errors, and `wire_format_ignored` for warnings. TOML parsing stops at the first unknown key or syntax error, so a file with several gets one of them reported per run; everything checked after parsing is reported in full.
+`path` locates the problem in the file (`sinks[0]` is the first `[[sinks]]` table) and is omitted when there is nothing to point at. `code` is one of `config_not_found`, `read_error`, `parse_error`, `unknown_field`, `invalid_name`, `duplicate_name`, `invalid_restart_policy`, `invalid_subscription_topic`, `invalid_api_allowed_host`, `invalid_agent_identity`, `invalid_replay_reader`, `path_not_found` and `connection_capacity` for errors, and `wire_format_ignored` for warnings. TOML parsing stops at the first unknown key or syntax error, so a file with several gets one of them reported per run; everything checked after parsing is reported in full.
 
 When `[engine].max_connections` is absent, `validate` resolves the connection limit using the Acton IPC configuration on the host that runs it.
 

@@ -4,6 +4,7 @@
 //! replaying events by time range, message type, or source.
 
 mod maintenance;
+pub(crate) mod replay;
 
 use super::{EventStore, EventStoreError};
 use crate::messages::{
@@ -19,6 +20,7 @@ use std::sync::Mutex;
 pub struct SqliteEventStore {
     /// Database connection.
     conn: Mutex<Connection>,
+    replay_indexed: bool,
 }
 
 impl SqliteEventStore {
@@ -64,6 +66,7 @@ impl SqliteEventStore {
 
         maintenance::initialize(&conn)?;
         Ok(Self {
+            replay_indexed: replay::indexed(&conn)?,
             conn: Mutex::new(conn),
         })
     }
@@ -294,8 +297,17 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> Result<EmergentMessage, rusqlite::
     })
 }
 
-impl EventStore for SqliteEventStore {
-    fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
+impl SqliteEventStore {
+    /// Store the broker's sanitized envelope. A persisted proof of origin
+    /// requires an authenticated IPC context, never a client-supplied field.
+    ///
+    /// # Errors
+    /// Returns an error if serialization or the atomic insert fails.
+    pub fn store_ingress(
+        &self,
+        message: &EmergentMessage,
+        context: Option<&acton_reactive::ipc::IpcConnectionContext>,
+    ) -> Result<(), EventStoreError> {
         let payload_json = serde_json::to_string(&message.payload)?;
         let metadata_json = message
             .metadata
@@ -317,6 +329,16 @@ impl EventStore for SqliteEventStore {
             .conn
             .lock()
             .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
+        // Keep provenance in the same transaction as its event. A legacy
+        // writer or an unbound sender leaves the index unverified.
+        let attribution = if self.replay_indexed
+            && let Some(proof) =
+                crate::agent_identity::VerifiedSource::at_ingress(context, &message.source)
+        {
+            Some((conn.unchecked_transaction()?, proof))
+        } else {
+            None
+        };
         // Reuse the compiled insert (including any byte-accounting triggers).
         conn.prepare_cached(
             r"
@@ -334,8 +356,17 @@ impl EventStore for SqliteEventStore {
                 payload_json,
                 metadata_json,
             ])?;
-
+        if let Some((tx, proof)) = attribution {
+            replay::record_origin(&tx, &id_str, proof)?;
+            tx.commit()?;
+        }
         Ok(())
+    }
+}
+
+impl EventStore for SqliteEventStore {
+    fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
+        self.store_ingress(message, None)
     }
 
     fn flush(&self) -> Result<(), EventStoreError> {

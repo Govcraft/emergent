@@ -548,6 +548,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[Concepts](docs/concepts.md)** -- Architecture, message flow, event sourcing
 - **[Primitives](docs/primitives/)** -- Reference for Sources, Handlers, Sinks
 - **[Durable handlers](docs/primitives/durable-handlers.md)** for joins, deadlines, deduplication and restart behavior
+- **[Private event replay](docs/event-replay.md)** for managed subscribers and the local MCP server in replay-enabled builds
 - **[MCP events and alerts](docs/primitives/mcp-events.md)** for subscriptions, threshold crossings and WebSocket idle detection
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner

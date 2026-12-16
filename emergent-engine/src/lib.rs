@@ -38,6 +38,7 @@ pub mod primitives;
 pub mod process_manager;
 pub mod publish_reply;
 pub mod readiness;
+pub mod replay;
 pub mod retention;
 pub mod scaffold;
 pub mod supervision;

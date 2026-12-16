@@ -195,6 +195,19 @@ Discover or call allowlisted MCP tools on a configured stdio or HTTP server
 - `--publish-as`  Success topic (default mcp.completed)
 - `--error-as`, `-e`  Failure topic (default mcp.error)
 
+## [mcp-server](primitives.md#mcp-server-handler)
+
+Expose approved Emergent events and action proposals to local MCP clients
+
+**subscribes** `triage.confident`, `authorization.granted`
+
+**publishes** `action.proposed`, `agent.subscribed`, `agent.unsubscribed`, `agent.delivered`, `agent.disconnected`
+
+- `--socket` (required)  Unix socket in a private directory shared with the local stdio relay
+- `--principal`  Cedar principal assigned by the operator, required in managed mode
+- `--stdio`  Relay one local MCP session to the managed endpoint
+- `--checkpoint`  Private per-client cursor file for --stdio
+
 ## [mcp-source](primitives.md#mcp-source-source)
 
 Receive MCP events by polling, push stream or signed webhook

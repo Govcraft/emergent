@@ -133,6 +133,7 @@ subscribes = ["system.started.ticker", "system.stopped.ticker", "system.error.ti
 | `shutdown_grace_ms` | Integer | `2000` | From 0.14.0. How long a phase waits after SIGTERM before it SIGKILLs whatever is still running |
 | `enforce_declarations` | String | `"off"` | From 0.14.0. Whether a primitive's `publishes` and `subscribes` lists bind it: `"off"`, `"warn"` or `"strict"` |
 | `authenticate_connections` | String | `"off"` | From 0.14.0. What becomes of an IPC connection from a process the engine did not spawn: `"off"` admits it, `"warn"` admits it with a WARN, `"strict"` admits it only if it runs as the same user |
+| `replay_readers` | Array of names | `[]` | Requires a replay-enabled engine after 0.16.0. Each named, enabled handler or sink can read retained events on all its exact application subscriptions. Wildcard and system subscriptions invalidate the grant. |
 
 A primitive's `publishes` and `subscribes` lists were advisory up to engine
 0.10.10: the broker stored and forwarded whatever a client sent, and the IPC

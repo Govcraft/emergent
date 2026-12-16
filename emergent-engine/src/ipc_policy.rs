@@ -311,6 +311,23 @@ impl EnginePolicy {
         identity: &ConnectionIdentity,
         envelope: &IpcEnvelope,
     ) -> Result<(), IpcAccessDenied> {
+        if envelope.message_type == crate::replay::EventReplay::NAME {
+            // No broadcasts, fire-and-forget or stream replies. The broker
+            // validates the exact grant on the admitted IPC context. Bound
+            // the echoed request ID to stay within the reply frame reserve.
+            if identity.is_managed()
+                && envelope.target == "message_broker"
+                && envelope.correlation_id.len() <= 256
+                && envelope.expects_reply
+                && !envelope.expects_stream
+                && envelope.payload["topics"]
+                    .as_array()
+                    .is_some_and(|topics| (1..=crate::replay::MAX_TOPICS).contains(&topics.len()))
+            {
+                return Ok(());
+            }
+            return Err(IpcAccessDenied::new("replay refused"));
+        }
         // Anything that is not an Emergent publish is not a declaration
         // question: acton's own traffic passes straight through.
         let Some(message_type) = Self::published_type(envelope) else {
@@ -871,6 +888,38 @@ mod tests {
     // ========================================================================
     // Everything else acton can ask
     // ========================================================================
+
+    #[test]
+    fn replay_requires_a_private_bounded_request_from_a_managed_socket() {
+        let (policy, _) = policy(EnforcementMode::Off);
+        let mut frame = IpcEnvelope::new_request(
+            "message_broker",
+            "EventReplay",
+            serde_json::json!({"topics":["timer.tick"]}),
+        );
+        let refused = |frame: &IpcEnvelope| {
+            policy
+                .authorize_request(&managed("console"), frame)
+                .is_err()
+        };
+        assert!(policy.authorize_request(&unmanaged(), &frame).is_err());
+        frame.expects_stream = true;
+        assert!(refused(&frame));
+        frame.expects_stream = false;
+        frame.expects_reply = false;
+        assert!(refused(&frame));
+        frame.expects_reply = true;
+        frame.target = "other".into();
+        assert!(refused(&frame));
+        frame.target = "message_broker".into();
+        frame.payload = serde_json::json!({"topics":[]});
+        assert!(refused(&frame));
+        frame.payload = serde_json::json!({"topics":vec!["x";65]});
+        assert!(refused(&frame));
+        frame.payload = serde_json::json!({"topics":["timer.tick"]});
+        frame.correlation_id = "x".repeat(257);
+        assert!(refused(&frame));
+    }
 
     #[test]
     fn a_rejection_that_names_nobody_is_logged_and_not_reported_as_an_event() {

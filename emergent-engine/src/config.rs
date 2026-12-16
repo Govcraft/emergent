@@ -159,6 +159,10 @@ pub struct EngineConfig {
     #[serde(default)]
     pub authenticate_connections: AuthenticationMode,
 
+    /// Managed handlers or sinks permitted to read their exact topic history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replay_readers: Vec<String>,
+
     /// Host names the HTTP API answers to, beyond an IP literal and
     /// `localhost`.
     ///
@@ -242,6 +246,7 @@ impl Default for EngineConfig {
             startup_ready_timeout_ms: default_startup_ready_timeout_ms(),
             enforce_declarations: EnforcementMode::default(),
             authenticate_connections: AuthenticationMode::default(),
+            replay_readers: Vec::new(),
 
             api_allowed_hosts: Vec::new(),
         }
@@ -613,6 +618,8 @@ pub enum IssueCode {
     InvalidApiAllowedHost,
     /// The agent trust policy or one of its name bindings is invalid.
     InvalidAgentIdentity,
+    /// A replay reader is not an enabled, exact-topic subscriber.
+    InvalidReplayReader,
     /// An enabled primitive's executable does not exist.
     PathNotFound,
     /// The IPC connection limit cannot host every enabled primitive.
@@ -636,6 +643,7 @@ impl IssueCode {
             Self::InvalidSubscriptionTopic => "invalid_subscription_topic",
             Self::InvalidApiAllowedHost => "invalid_api_allowed_host",
             Self::InvalidAgentIdentity => "invalid_agent_identity",
+            Self::InvalidReplayReader => "invalid_replay_reader",
             Self::PathNotFound => "path_not_found",
             Self::ConnectionCapacity => "connection_capacity",
             Self::WireFormatIgnored => "wire_format_ignored",
@@ -1160,6 +1168,9 @@ impl EmergentConfig {
         issues.extend(restart_policy_issues(&primitives));
         issues.extend(self.subscription_topic_issues());
         issues.extend(self.allowed_host_issues());
+        if let Err(issue) = self.replay_policy() {
+            issues.push(issue);
+        }
         if let Err(issue) = self.agent_policy() {
             issues.push(issue);
         }

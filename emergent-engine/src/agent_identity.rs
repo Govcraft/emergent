@@ -7,7 +7,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 pub use config::{AgentIdentityConfig, AgentPolicy};
-pub(crate) use session::AgentConnection;
+pub(crate) use session::{AgentConnection, VerifiedSource};
 
 use acton_reactive::ipc::IpcConnectionContext;
 use agent_uri_attestation::{MAX_TOKEN_LENGTH, RevocationCheck};

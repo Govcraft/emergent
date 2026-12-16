@@ -162,6 +162,7 @@ use emergent_engine::primitive_actor::IpcSystemEvent;
 use emergent_engine::process_manager::{ProcessManager, ShutdownTimings, StartupReadiness};
 use emergent_engine::publish_reply::should_reply;
 use emergent_engine::readiness::StartupObserver;
+use emergent_engine::replay::{EventReplay, ReplayReply};
 use emergent_engine::retention;
 use emergent_engine::topology::build_topology_payload;
 
@@ -239,7 +240,15 @@ struct EventStoreWrapper {
 
 impl EventStoreWrapper {
     fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
-        let primary = self.sqlite.store(message);
+        self.store_ingress(message, None)
+    }
+
+    fn store_ingress(
+        &self,
+        message: &EmergentMessage,
+        ctx: Option<&acton_reactive::ipc::IpcConnectionContext>,
+    ) -> Result<(), EventStoreError> {
+        let primary = self.sqlite.store_ingress(message, ctx);
         // A failing replica must never suppress the primary write (or vice versa).
         if let Some(log) = &self.json_log
             && let Err(e) = log.store(message)
@@ -743,7 +752,14 @@ async fn main() -> Result<()> {
         .context("Socket pre-flight check failed")?;
 
     // Initialize event stores
-    let event_store = Arc::new(init_event_stores(&config)?);
+    let mut event_store = init_event_stores(&config)?;
+    let replay = config
+        .replay_policy()
+        .map_err(ConfigIssue::into_error)?
+        .map(|policy| policy.open(&mut event_store.sqlite))
+        .transpose()
+        .context("Failed to initialize event replay")?;
+    let event_store = Arc::new(event_store);
 
     let retention_task = start_retention(&event_store, &config);
 
@@ -764,6 +780,10 @@ async fn main() -> Result<()> {
     let registry = runtime.ipc_registry();
     registry.register::<IpcEmergentMessage>("EmergentMessage");
     registry.register::<IpcSystemEvent>("SystemEvent");
+    if replay.is_some() {
+        registry.register::<EventReplay>(EventReplay::NAME);
+        registry.register::<ReplayReply>("ReplayReply");
+    }
     if agent_policy.is_some() {
         registry.register::<AgentChallenge>("AgentChallenge");
         registry.register::<AgentAuthenticate>("AgentAuthenticate");
@@ -876,6 +896,24 @@ async fn main() -> Result<()> {
     let mut broker_actor =
         runtime.new_actor_with_name::<MessageBrokerState>("message_broker".to_string());
 
+    // No history request or result ever enters pub/sub or the event store.
+    if let Some(reader) = replay {
+        let reader = Arc::new(reader);
+        broker_actor.act_on::<EventReplay>(move |_, envelope| {
+            let reader = Arc::clone(&reader);
+            let ctx = envelope.ipc_context().cloned();
+            let request = envelope.message().clone();
+            let reply = envelope.reply_envelope();
+            Reply::pending(async move {
+                let response =
+                    tokio::task::spawn_blocking(move || reader.reply(ctx.as_ref(), &request))
+                        .await
+                        .unwrap_or_else(|_| ReplayReply::failed());
+                let _ = reply.reply(response);
+            })
+        });
+    }
+
     // These are private, addressed IPC exchanges. Neither credentials nor
     // challenges may pass through the event store or wildcard subscriptions.
     if let Some(agents) = agent_policy {
@@ -917,7 +955,7 @@ async fn main() -> Result<()> {
         // strict rejection leaves no trace in the store or the subscribers.
 
         // Log to event store
-        if let Err(e) = event_store_for_emergent.store(&msg) {
+        if let Err(e) = event_store_for_emergent.store_ingress(&msg, envelope.ipc_context()) {
             error!("Failed to store event: {}", e);
         }
 

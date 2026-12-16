@@ -1,4 +1,5 @@
 //! Full IPC boundary tests with real PASETO tokens and a private engine.
+use acton_reactive::ipc::{IpcClient, IpcEnvelope};
 use agent_uri_attestation::{AttestationClaims, Issuer, SigningKey};
 use emergent_client::{EmergentHandler, EmergentMessage, EmergentSink, EmergentSource};
 use nix::{
@@ -77,6 +78,10 @@ subscribes = ["{TOPIC}"]
     }
 
     async fn launch(mode: &str, policy: &str) -> anyhow::Result<Self> {
+        Self::with_readers(mode, policy, &[]).await
+    }
+
+    async fn with_readers(mode: &str, policy: &str, readers: &[&str]) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let socket = dir.path().join("engine.sock");
         let config = dir.path().join("emergent.toml");
@@ -90,6 +95,7 @@ socket_path = "{}"
 api_port = 0
 enforce_declarations = "{mode}"
 authenticate_connections = "strict"
+replay_readers = {readers:?}
 
 [event_store]
 json_log_dir = "{}"
@@ -467,5 +473,174 @@ async fn expiry_blocks_both_publish_and_delivery_on_open_subscriptions() -> anyh
             .is_err()
     );
     engine.stop().await?;
+    Ok(())
+}
+
+async fn replay_query(client: &IpcClient, body: Value) -> anyhow::Result<Value> {
+    let request = IpcEnvelope::new_request("message_broker", "EventReplay", body);
+    let response = client.request(request).await?;
+    anyhow::ensure!(response.success, "unexpected refusal {response:?}");
+    response
+        .payload
+        .ok_or_else(|| anyhow::anyhow!("no response payload"))
+}
+
+async fn probe_reads(result: PathBuf) -> anyhow::Result<()> {
+    // Executed as an engine child. Two distinct IPC connections must receive
+    // the same kernel identity, without relying on a client-supplied name.
+    let client = IpcClient::connect(std::env::var("EMERGENT_SOCKET")?).await?;
+    let head = replay_query(&client, json!({"topics":[TOPIC]})).await?;
+    let mut reader = EmergentHandler::connect("reader").await?;
+    let mut input = reader.subscribe([TOPIC]).await?;
+    let event = timeout(Duration::from_secs(10), input.next())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("expected a live event"))?;
+    let page = replay_query(&client, json!({"topics":[TOPIC],"after":head["head"]})).await?;
+    let by_id = replay_query(&client, json!({"topics":[TOPIC],"id":event.id})).await?;
+    let denied = replay_query(
+        &client,
+        json!({"topics":[TOPIC,"mail.received"], "after":0}),
+    )
+    .await?;
+    // Reuse the authenticated ID with a copied envelope on an ordinary
+    // connection. Then move it to a topic this reader cannot retrieve.
+    let copied = event
+        .clone()
+        .with_source("reader")
+        .with_payload(json!({"action":"copy"}));
+    reader.publish_ack(copied.clone()).await?;
+    let replaced = replay_query(&client, json!({"topics":[TOPIC],"id":event.id})).await?;
+    // With warn/off a client may lie about its source. A managed
+    // connection alone is insufficient when that name does not match.
+    let attempted = copied
+        .clone()
+        .with_source("someone_else")
+        .with_metadata(json!({"source_verified":true, "verified_agent":{"uri":"forged"}}));
+    let mismatch = if reader.publish_ack(attempted).await.is_ok() {
+        replay_query(&client, json!({"topics":[TOPIC],"id":event.id})).await?
+    } else {
+        Value::Null
+    };
+    let mut private = EmergentMessage::new("mail.received").with_payload("hidden message");
+    private.id = copied.id;
+    reader.publish_ack(private).await?;
+    let hidden = replay_query(&client, json!({"topics":[TOPIC],"id":event.id})).await?;
+    let output = json!({"head":head, "page":page, "by_id":by_id, "denied":denied,
+                        "replaced":replaced, "hidden":hidden, "mismatch":mismatch});
+    let staging = result.with_extension("pending");
+    fs::write(&staging, serde_json::to_vec(&output)?)?;
+    fs::rename(staging, result)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_replay_obeys_grants_and_preserves_only_verified_origins() -> anyhow::Result<()> {
+    const FIXTURE: &str = "EMERGENT_REPLAY_PROBE_RESULT";
+    if let Some(result) = std::env::var_os(FIXTURE) {
+        return probe_reads(PathBuf::from(result)).await;
+    }
+    for mode in ["off", "warn", "strict"] {
+        let fixture = tempfile::tempdir()?;
+        let result = fixture.path().join("result.json");
+        let issuer = Issuer::generate(ROOT, Duration::from_secs(60));
+        let mut policy = format!(
+            r#"
+[[handlers]]
+name = "reader"
+path = "{}"
+args = ["--exact","private_replay_obeys_grants_and_preserves_only_verified_origins","--nocapture"]
+subscribes = ["{TOPIC}"]
+publishes = ["{TOPIC}","mail.received"]
+env = {{ {FIXTURE} = "{}" }}
+"#,
+            std::env::current_exe()?.display(),
+            result.display()
+        );
+        if mode == "strict" {
+            policy.push_str(&format!(
+                r#"
+[agent_identity]
+audience = "{AUDIENCE}"
+trusted_roots = {{ "{ROOT}" = ["{}"] }}
+
+[agent_identity.external.assistant]
+uri = "{URI}"
+capability = "assistant/chat/propose"
+publishes = ["{TOPIC}"]
+"#,
+                issuer.verifying_key().to_base64()
+            ));
+        }
+        let engine = Engine::with_readers(mode, &policy, &["reader"]).await?;
+        let outsider = IpcClient::connect(&engine.socket).await?;
+        let unauthorized = IpcEnvelope::new_request(
+            "message_broker",
+            "EventReplay",
+            json!({"topics":[TOPIC],"after":0}),
+        );
+        assert!(
+            !outsider
+                .request(unauthorized)
+                .await
+                .is_ok_and(|reply| reply.success)
+        );
+        let source = EmergentSource::connect_to("assistant", &engine.socket).await?;
+        if mode == "strict" {
+            let peer = Peer::issue(&issuer, Duration::from_secs(60))?;
+            source
+                .authenticate_agent(AUDIENCE, &peer.token, |bytes| peer.sign(bytes))
+                .await?;
+        }
+        let proposal = EmergentMessage::new(TOPIC)
+            .with_metadata(json!({"verified_agent":{"uri":"forged"}}))
+            .with_payload(json!({"action":"consider"}));
+        source.publish_ack(proposal.clone()).await?;
+        timeout(Duration::from_secs(10), async {
+            while !result.exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let response: Value = serde_json::from_slice(&fs::read(result)?)?;
+        assert_eq!(response["head"]["events"], json!([]));
+        assert_eq!(response["page"]["events"], response["by_id"]["events"]);
+        assert_eq!(response["page"]["store_id"], response["by_id"]["store_id"]);
+        assert_eq!(
+            response["page"]["events"][0]["source_verified"],
+            mode == "strict"
+        );
+        let row = &response["page"]["events"][0]["message"];
+        assert_eq!(row["id"], proposal.id.to_string());
+        assert_eq!(row["payload"], proposal.payload);
+        let uri = &row["metadata"]["verified_agent"]["uri"];
+        if mode == "strict" {
+            assert_eq!(uri, URI);
+        } else {
+            assert!(uri.is_null());
+        }
+        assert_eq!(response["denied"], json!({"error":"replay unavailable"}));
+        let copied = &response["replaced"]["events"][0]["message"];
+        assert_eq!(response["replaced"]["events"][0]["source_verified"], true);
+        assert_eq!(copied["source"], "reader");
+        if mode == "strict" {
+            assert!(response["mismatch"].is_null());
+        } else {
+            let mismatch = &response["mismatch"]["events"][0];
+            assert_eq!(mismatch["source_verified"], false);
+            assert!(mismatch["message"]["metadata"]["verified_agent"].is_null());
+        }
+        assert_eq!(copied["payload"]["action"], "copy");
+        assert!(copied["metadata"]["verified_agent"].is_null());
+        assert_eq!(response["hidden"]["events"], json!([]));
+        assert!(!response.to_string().contains("hidden message"));
+        let dir = engine.stop().await?;
+        let db = Connection::open(dir.path().join("events.db"))?;
+        let count: u64 = db.query_row(
+            "SELECT COUNT(*) FROM events WHERE message_type NOT LIKE 'system.%'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1, "replay requests and replies stay private");
+    }
     Ok(())
 }

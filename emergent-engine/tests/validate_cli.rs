@@ -112,6 +112,26 @@ publishes = ["action.proposed"]
 }
 
 #[test]
+fn a_replay_grant_is_validated_without_opening_the_store() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = format!(
+        "{}\n[event_store]\nsqlite_path = 'history/events.db'\njson_log_dir = 'history/logs'",
+        VALID.replace("[engine]", "[engine]\nreplay_readers = ['out']")
+    );
+    let path = write_config(dir.path(), &config)?;
+    let (report, code) = validate_json(dir.path(), &path, &[])?;
+    assert_eq!(code, 0, "{report}");
+    let wildcard = config.replace("subscribes = [\"tick\"]", "subscribes = ['*']");
+    let path = write_config(dir.path(), &wildcard)?;
+    let (report, code) = validate_json(dir.path(), &path, &[])?;
+    assert_eq!(code, 1);
+    assert_eq!(report["errors"][0]["code"], "invalid_replay_reader");
+    assert_eq!(report["errors"][0]["path"], "engine.replay_readers[0]");
+    assert!(!dir.path().join("history").exists());
+    Ok(())
+}
+
+#[test]
 fn event_store_limits_are_validated_without_opening_a_store() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = format!(

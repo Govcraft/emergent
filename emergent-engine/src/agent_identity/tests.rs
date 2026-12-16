@@ -75,8 +75,8 @@ subscribes = ["decision.ready"]
     ) -> anyhow::Result<AgentAuthenticate> {
         let token = self.issuer.issue_claims(claims)?;
         let transcript = format!(
-            "emergent-agent-v1\nsession\n{AUD}\n{}\n{token}",
-            challenge.nonce
+            "emergent-agent-v1\n{}\n{AUD}\n{}\n{token}",
+            challenge.binding.name, challenge.nonce
         );
         let signature = hex::encode(self.key.sign(transcript.as_bytes()).to_bytes());
         Ok(AgentAuthenticate { token, signature })
@@ -163,6 +163,12 @@ fn session_binds_the_os_peer_and_cannot_switch_to_a_new_principal() -> anyhow::R
         },
         &policy,
     );
+    let replay = IpcEnvelope::new_request(
+        "message_broker",
+        "EventReplay",
+        json!({"topics":["action.proposed"]}),
+    );
+    assert!(managed.authorize(&IpcOperation::Request(&replay)).is_err());
     let local = policy.bindings["worker"].clone();
     let outside = policy.bindings["session"].clone();
     let publish = IpcEnvelope::new(
@@ -190,6 +196,43 @@ fn session_binds_the_os_peer_and_cannot_switch_to_a_new_principal() -> anyhow::R
             .is_some()
     );
     assert!(peer.start(outside).is_none());
+    Ok(())
+}
+
+#[test]
+fn an_agent_proof_can_only_unlock_replay_for_a_managed_peer() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let policy = fixture.policy("")?;
+    let managed = AgentConnection::new(
+        ConnectionIdentity::Primitive {
+            name: "worker".into(),
+        },
+        &policy,
+    );
+    let replay = IpcEnvelope::new_request(
+        "message_broker",
+        "EventReplay",
+        json!({"topics":["action.proposed"]}),
+    );
+    for (peer, name) in [(managed, "worker"), (connection(&policy), "session")] {
+        let challenge = peer
+            .start(policy.bindings[name].clone())
+            .ok_or_else(|| anyhow::anyhow!("missing challenge"))?;
+        let proof = fixture.proof(challenge, &fixture.claims)?;
+        let verified = policy
+            .verify(challenge, &proof, Utc::now())
+            .ok_or_else(|| anyhow::anyhow!("expected a verified session"))?;
+        assert!(peer.establish(verified));
+        let identity = peer.authorize(&IpcOperation::Request(&replay));
+        if name == "worker" {
+            assert_eq!(
+                identity?.and_then(ConnectionIdentity::primitive_name),
+                Some("worker")
+            );
+        } else {
+            assert!(identity.is_err());
+        }
+    }
     Ok(())
 }
 

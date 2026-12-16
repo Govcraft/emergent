@@ -3,7 +3,7 @@
 
 use super::{AgentPolicy, Binding};
 use crate::ipc_identity::ConnectionIdentity;
-use acton_reactive::ipc::{IpcAccessDenied, IpcEnvelope, IpcOperation};
+use acton_reactive::ipc::{IpcAccessDenied, IpcConnectionContext, IpcEnvelope, IpcOperation};
 use agent_uri_attestation::MAX_TOKEN_LENGTH;
 use chrono::{DateTime, Utc};
 use emergent_client::VerifiedAgent;
@@ -62,6 +62,34 @@ impl Verified {
 enum Mode {
     Ordinary,
     Challenge(Challenge),
+}
+
+/// What actually bound the source name of an accepted publish. The proof
+/// concerns the publisher only, never the authorization of an action.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum VerifiedSource {
+    Agent,
+    Process,
+}
+
+impl VerifiedSource {
+    pub(crate) fn at_ingress(
+        context: Option<&IpcConnectionContext>,
+        source: &PrimitiveName,
+    ) -> Option<Self> {
+        // Authorization already checked expiry. A subsequent disconnect
+        // cannot erase proof of a message accepted on that socket.
+        let ctx = context?;
+        let identity = if let Some(connection) = ctx.identity::<AgentConnection>() {
+            if let Some(principal) = connection.principal() {
+                return (&principal.binding.name == source).then_some(Self::Agent);
+            }
+            &connection.peer
+        } else {
+            ctx.identity::<ConnectionIdentity>()?
+        };
+        (identity.primitive_name()? == source.as_str()).then_some(Self::Process)
+    }
 }
 
 pub(crate) struct AgentConnection {
@@ -144,6 +172,13 @@ impl AgentConnection {
         Ok(None)
     }
 
+    /// Only a live, managed connection can exercise a replay grant. This
+    /// check also covers expiry between IPC admission and the broker read.
+    pub(crate) fn replay_peer(&self) -> Option<&ConnectionIdentity> {
+        self.access().ok()?;
+        self.peer.is_managed().then_some(&self.peer)
+    }
+
     // Check shape and size before the broker clones an authentication request
     // or schedules signature verification. Only the broker can consume a nonce.
     fn admit_login(&self, frame: &IpcEnvelope) -> bool {
@@ -194,6 +229,12 @@ impl AgentConnection {
             | IpcOperation::Unsubscribe(_)
             | IpcOperation::UnsubscribePatterns(_) => return Ok(None),
             _ => {}
+        }
+        // Replay is a private request, never a publish. Preserve the
+        // connection's proof requirement before checking the reader grant.
+        if matches!(op, IpcOperation::Request(frame) if frame.message_type == crate::replay::EventReplay::NAME)
+        {
+            return self.replay_peer().map(Some).ok_or_else(denied);
         }
         let verified = self.access()?;
         if let IpcOperation::Request(frame) = op {
