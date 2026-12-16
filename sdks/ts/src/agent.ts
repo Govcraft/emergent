@@ -99,7 +99,7 @@ export async function authenticate(
   const data = new TextEncoder().encode(
     ["emergent-agent-v1", name, audience, nonce, token].join("\n"),
   );
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let bytes: Uint8Array;
   try {
     bytes = await Promise.race([
