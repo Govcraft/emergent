@@ -270,6 +270,7 @@ version lives under `v<version>/`.
 | [`join-handler`](docs/primitives/durable-handlers.md) | Handler | Collect distinct results and route incomplete joins separately |
 | [`timer-handler`](docs/primitives/durable-handlers.md) | Handler | Detect silence with a per-key deadline that progress can extend |
 | [`once-handler`](docs/primitives/durable-handlers.md) | Handler | Forward the first occurrence of a key within a retention window |
+| [`threshold-handler`](skills/emergent/references/primitives.md#threshold-handler-handler) | Handler | Report count or growth crossings in adjacent sliding windows (next marketplace release) |
 | `jev-handler` | Handler | Ask TypeSafe System One (Jev) typed questions about each payload, publish calibrated answers |
 | [`llm-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/llm-handler/) | Handler | Run one model inference per message and publish text, tool calls and usage |
 | [`budget-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/budget-handler/) | Handler | Check a per-key inference budget before dispatch and record model usage in SQLite |

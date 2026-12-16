@@ -309,6 +309,25 @@ Emit a JSON collection one item at a time, waiting for downstream ack before adv
 - `--ack-timeout-ms`  How long an item may wait for its ack, in milliseconds (default: unset, it waits forever)
 - `--on-timeout`  skip the item or end the run when an ack times out (default: skip, needs --ack-timeout-ms)
 
+## [threshold-handler](primitives.md#threshold-handler-handler)
+
+Report each rising count or growth threshold crossing per key in adjacent sliding windows
+
+**subscribes** `traffic.observed`
+
+**publishes** `traffic.surged`, `handler.error`
+
+- `--subscribe`, `-s` (required)  Exact input topic
+- `--key` (required)  Path to a scalar group key, repeated in order for a composite key
+- `--item-key`  Path to a distinct contributor per group and window (default counts every item)
+- `--window-ms` (required)  Width of each of the two adjacent processing-time windows in milliseconds
+- `--min-count` (required)  Minimum count in the current window
+- `--growth-factor`  Also require at least this multiple of the previous count (positive decimal, up to six fractional digits)
+- `--items`  Path to an array in each payload, such as .frames (default uses the whole payload as an item or array)
+- `--stream-timeout-ms`  Consume indexed SDK streams only, tracking separate windows per stream with this idle timeout (default ordinary messages)
+- `--publish-as` (required)  Topic for rising crossings
+- `--error-as`  Topic for invalid inputs and stream discontinuities (default handler.error)
+
 ## [timer-handler](primitives.md#timer-handler-handler)
 
 Arm, reset and cancel durable timers by key and publish the arming payload at each deadline
