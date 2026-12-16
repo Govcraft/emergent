@@ -386,7 +386,8 @@ a tool, an assessment or a test harness is involved.
 | Execute one trusted fixed program with JSON input | `sandbox-handler` |
 | Discover or invoke allowlisted tools on a trusted server | `mcp-handler` |
 | Receive SEP-3415 events, replay gaps and errors from an MCP server | `mcp-source` |
-| Expose approved topics, traces and action proposals to a local MCP client | `mcp-server` with a replay-enabled engine |
+| Expose approved topics, traces and action proposals to a local MCP client | `mcp-server` with engine 0.17.0 or later |
+| Receive OpenTelemetry logs, spans and metric points | [`otel-source`](references/primitives.md#otel-source-source) with explicit attribute lists |
 | Check access | `cedar-handler` with trusted entities and context |
 | Verify the agent publishing an event | [Agent URI bindings](references/configuration.md#agent_identity) and the [SDK handshake](references/sdk-api.md#agent-identity) |
 | Identify explicit permission and prohibition | `permission-handler` and `prohibition-handler` as independent subscribers |

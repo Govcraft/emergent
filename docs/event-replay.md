@@ -7,9 +7,9 @@ event log and the HTTP API.
 
 ## Grant a reader
 
-Use an engine build with replay support after 0.16.0. For example, a local
-MCP client can subscribe to approved decisions through the `mcp-server`
-handler. Use a primitives build that includes this handler. Replace the
+Use engine and marketplace 0.17.0 or later. The
+[agent events example](primitives/agent-events.md) grants a local `mcp-server`
+handler access to one alert topic. For your own deployment, replace the
 paths and Cedar principal before adding it to an existing topology.
 
 ```toml

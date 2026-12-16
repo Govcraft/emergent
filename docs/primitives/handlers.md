@@ -2,6 +2,9 @@
 
 Handlers are the transformation layer in an Emergent pipeline. They subscribe to messages, process them, and publish new messages. This is where your processing logic lives -- filtering, enrichment, model inference, routing, aggregation.
 
+To give an MCP client access to approved workflow events and accept action
+proposals, [run `mcp-server` as a managed handler](agent-events.md).
+
 ## Approaches
 
 ### Marketplace exec-handler (zero code)

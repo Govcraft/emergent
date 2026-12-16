@@ -275,6 +275,21 @@ Forward the first occurrence of each key within a fixed window and optionally re
 - `--state`  SQLite file for this instance (defaults to a file in the user state directory)
 - `--error-as`  Topic for invalid messages (default handler.error)
 
+## [otel-source](primitives.md#otel-source-source)
+
+Receive OTLP logs, traces and metric points on a private HTTP endpoint
+
+**publishes** `otel.log`, `otel.span`, `otel.metric`
+
+- `--host`  Loopback IP address to bind (default 127.0.0.1)
+- `--port`  Local OTLP/HTTP port (default 4318)
+- `--bearer-token-env`  Read the required HTTP bearer token from this environment variable
+- `--attribute`  Retain this exact scalar record attribute, repeat for each key (default none)
+- `--resource-attribute`  Retain this exact scalar resource attribute, repeat for each key (default none)
+- `--log-as`  Topic for log records (default otel.log)
+- `--span-as`  Topic for spans (default otel.span)
+- `--metric-as`  Topic for metric data points (default otel.metric)
+
 ## [permission-handler](primitives.md#permission-handler-handler)
 
 Find explicit permissions for a proposed action

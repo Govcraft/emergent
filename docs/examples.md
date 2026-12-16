@@ -14,6 +14,14 @@ The [connection recovery guide](sdks/reconnect.md) shows a source, handler and s
 [Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,
 tune rate limits, collect stdout logs and back up the SQLite store.
 
+## Send a workflow alert to Claude Code
+
+[Receive OpenTelemetry and serve MCP events](primitives/agent-events.md)
+on a private socket. Two distinct failed tool calls trigger one alert.
+The [example](../config/examples/agent-events/) has a local check that
+needs no model or account. Choose [how much history to retain](configuration.md#event-store-section)
+and [which subscribers can replay it](event-replay.md).
+
 ## MCP events and alerts
 
 Use the [local tracker](../config/examples/mcp-events/) to turn two issues

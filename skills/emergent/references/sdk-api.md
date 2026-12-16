@@ -20,8 +20,8 @@ messages from a trusted, identity-aware engine. The payload is untrusted.
 ## Recovering a connection
 
 Use a reconnecting runner when a primitive must keep its in-memory state
-through a short interruption. These helpers are available on `main` after
-0.16.0. Direct clients and ordinary run helpers keep their existing behavior.
+through a short interruption. These helpers are available from SDK
+0.17.0. Direct clients and ordinary run helpers keep their existing behavior.
 Choose one runner for the primitive's role.
 
 | SDK | Source | Handler | Sink |

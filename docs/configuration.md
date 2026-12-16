@@ -499,7 +499,7 @@ Set `[engine].replay_readers` to the names of managed handlers or sinks that
 need to resume after an interruption. Every subscription on a listed primitive
 must be an exact application topic. The engine rejects wildcard and `system.*`
 subscriptions for these readers. The setting defaults to an empty array and
-requires an engine build with replay support after 0.16.0. Rust callers
+requires engine 0.17.0 or later. Rust callers
 constructing `EngineConfig` directly can add `replay_readers: Vec::new()` or use
 `..Default::default()`. Exhaustive matches on `IssueCode` must handle
 `InvalidReplayReader`.
@@ -523,7 +523,7 @@ the request format, cursor rules and retention behavior.
 
 SQLite holds queryable event history. By default the engine also writes a human-readable JSON Lines copy. Each engine should have its own database and log directory. Event retention leaves durable handler state alone.
 
-For a high-rate feed, the following configuration targets the most recent 15 minutes and 1 GiB of SQLite event data, checks every minute and disables the second copy. These options require a build from `main` or a release after 0.16.0.
+For a high-rate feed, the following configuration targets the most recent 15 minutes and 1 GiB of SQLite event data, checks every minute and disables the second copy. These options require engine 0.17.0 or later.
 
 ```toml
 [event_store]

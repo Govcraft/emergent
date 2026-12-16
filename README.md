@@ -4,7 +4,32 @@ Compose AI-powered automations from CLI tools -- no framework required.
 
 Any command-line tool -- an LLM, a classical ML model, a curl call to an API, a jq transformation -- becomes a composable building block. Wire them together in a TOML file. Emergent handles process lifecycle, message routing, and graceful shutdown. No Python framework. No boilerplate servers. No lock-in.
 
-## New in marketplace 0.17.0
+## New in 0.17.0
+
+**Connect Claude Code to a running workflow.** The `mcp-server` handler
+exposes only the topics you choose. Clients receive IDs and provenance,
+fetch bodies separately and can propose an action for policy handlers to
+decide. A [private replay grant](docs/event-replay.md) lets the bridge
+recover retained events after a subscription ends.
+
+**Turn telemetry into a decision.** The new `otel-source` receives local
+OpenTelemetry logs, spans and metric points. The
+[agent events example](docs/primitives/agent-events.md) counts distinct
+failed tool calls and sends one alert to an MCP client. Prompts and raw
+logs stay out of the alert.
+
+**Verify publishers and recover connections.** Bind an
+[Agent URI](docs/agent-identity.md) to an authenticated connection.
+Rust, Python, TypeScript and Go also offer [opt-in retries](docs/sdks/reconnect.md)
+for primitives that need to keep their state in memory.
+
+**Limit stored history.** Set a time window, a target byte count or both.
+You can [disable the second JSONL copy](docs/configuration.md#event-store-section)
+and detect when older events have expired. See the
+[upgrade notes](docs/releases/0.17.0.md) before changing retention or
+upgrading Rust code that constructs configuration structs.
+
+## More in marketplace 0.17.0
 
 **Subscribe to MCP events.** Use `mcp-source` to receive a polling feed,
 a push stream or signed webhooks. Route replay gaps and errors separately.
@@ -280,6 +305,7 @@ version lives under `v<version>/`.
 |-----------|------|-------------|
 | `exec-source` | Source | Run any shell command on an interval, emit output as events |
 | `http-source` | Source | Receive HTTP webhooks |
+| [`otel-source`](docs/primitives/agent-events.md) | Source | Receive local OTLP/HTTP logs, spans and metric points |
 | [`mcp-source`](docs/primitives/mcp-events.md) | Source | Subscribe to MCP events by polling, push stream or signed webhook |
 | `exec-handler` | Handler | Pipe event payloads through any executable |
 | [`join-handler`](docs/primitives/durable-handlers.md) | Handler | Collect distinct results and route incomplete joins separately |
@@ -290,6 +316,7 @@ version lives under `v<version>/`.
 | [`llm-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/llm-handler/) | Handler | Run one model inference per message and publish text, tool calls and usage |
 | [`budget-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/budget-handler/) | Handler | Check a per-key inference budget before dispatch and record model usage in SQLite |
 | [`sandbox-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/sandbox-handler/) | Handler | Run one trusted, fixed JSON tool in a fresh process per call |
+| [`mcp-server`](docs/primitives/agent-events.md) | Handler | Expose approved events, replay and action proposals to MCP clients |
 | [`mcp-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/mcp-handler/) | Handler | Discover or call allowlisted MCP tools on a configured stdio or HTTP server |
 | [`cedar-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/cedar-handler/) | Handler | Evaluate Cedar authorization and distinguish default denial from explicit forbids |
 | [`permission-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/permission-handler/) | Handler | Find explicit permissions for a proposed action |
@@ -507,7 +534,7 @@ across a short connection loss. The opt-in [reconnecting runners](docs/sdks/reco
 in Rust, Python, TypeScript and Go share a bounded retry budget across the run.
 Handlers and sinks can restore their original subscriptions. Events missed
 during a gap stay missed, and the SDK never resends an unacknowledged publish.
-Use an SDK built from this checkout or a release after 0.16.0. Existing clients keep their current lifecycle.
+Use SDK 0.17.0 or later. Existing clients keep their current lifecycle.
 
 ## Building with a Coding Agent
 
@@ -542,13 +569,16 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 
 ## Documentation
 
+- [0.17.0 release notes](docs/releases/0.17.0.md) for identity, replay, storage limits, SDK recovery and the new marketplace primitives
 - [0.16.0 release notes](docs/releases/0.16.0.md) for streaming, publish outcomes, operational changes and migration
 - **[Getting Started](docs/getting-started.md)** -- Install, run your first pipeline, extend it
 - **[Examples](docs/examples.md)** -- Zero-code pipelines and advanced patterns
 - **[Concepts](docs/concepts.md)** -- Architecture, message flow, event sourcing
 - **[Primitives](docs/primitives/)** -- Reference for Sources, Handlers, Sinks
 - **[Durable handlers](docs/primitives/durable-handlers.md)** for joins, deadlines, deduplication and restart behavior
-- **[Private event replay](docs/event-replay.md)** for managed subscribers and the local MCP server in replay-enabled builds
+- **[Private event replay](docs/event-replay.md)** for managed subscribers and the local MCP server
+- **[Agent events](docs/primitives/agent-events.md)** for OpenTelemetry intake, alert rules and MCP subscriptions
+- **[Event storage](docs/configuration.md#event-store-section)** for retention, byte targets and expiry markers
 - **[MCP events and alerts](docs/primitives/mcp-events.md)** for subscriptions, threshold crossings and WebSocket idle detection
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner

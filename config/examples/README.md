@@ -14,6 +14,12 @@ emergent marketplace install exec-source exec-handler exec-sink \
 
 ## Examples
 
+### [agent-events/](agent-events/)
+
+Receive local OpenTelemetry logs and expose one alert for two distinct failed
+tool calls. The [walkthrough](../../docs/primitives/agent-events.md) checks
+the MCP server with a local client and synthetic input.
+
 ### [mcp-events/](mcp-events/)
 
 Run a local Python 3 tracker, subscribe to its MCP events and write an alert

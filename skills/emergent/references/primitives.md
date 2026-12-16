@@ -31,6 +31,7 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [mcp-handler](#mcp-handler-handler)
 - [mcp-server](#mcp-server-handler)
 - [mcp-source](#mcp-source-source)
+- [otel-source](#otel-source-source)
 - [audit-sink](#audit-sink-sink)
 - [cedar-handler](#cedar-handler-handler)
 - [permission-handler](#permission-handler-handler)
@@ -589,8 +590,8 @@ Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use
 
 ## mcp-server (Handler)
 
-Use a build with `mcp-server` and an engine that accepts
-`[engine].replay_readers`. Released engine 0.16.0 lacks this setting. Run
+Use engine and marketplace 0.17.0 or later. Grant the handler access with
+`[engine].replay_readers`. Run
 the handler under Emergent and attach each local MCP client through the
 same binary in stdio mode. Replace both paths and the principal below.
 
@@ -630,7 +631,41 @@ untrusted. `trace` follows visible causation links.
 `propose_action` accepts `action`, `resource`, optional `parameters` and an
 optional visible message ID as `in_reply_to`. Keep authorization and execution
 in separate handlers. `agent.delivered` can open a duty keyed by `.case`, the
-event ID. Fulfill it only with independent evidence linked to that case.
+event ID. Deduplicate deliveries with `once-handler` keyed by `.case`
+and `.principal` before opening one duty per principal. Fulfill it only
+with independent evidence linked to that case. A late or missed response
+can trigger a second reviewer through `timer-handler`.
+
+## otel-source (Source)
+
+Receive OTLP/HTTP exports on loopback. This is an input for workflow
+decisions. Use an OpenTelemetry collector for full telemetry storage.
+Accept JSON or Protobuf with optional gzip at `/v1/logs`, `/v1/traces`
+and `/v1/metrics`. A record, span or data point yields one message.
+
+```toml
+[[sources]]
+name = "telemetry"
+path = "~/.local/share/emergent/primitives/bin/otel-source"
+args = [
+    "--bearer-token-env", "AGENT_OTLP_TOKEN",
+    "--attribute", "event.name", "--attribute", "tool_name",
+    "--attribute", "tool_use_id", "--attribute", "success",
+    "--resource-attribute", "service.name",
+]
+publishes = ["otel.log", "otel.span", "otel.metric"]
+```
+
+Supply the secret in the environment. The default endpoint is
+`http://127.0.0.1:4318`. Set `--log-as`, `--span-as` or `--metric-as`
+together with the corresponding publication declaration. No attributes
+pass by default. Names and units can contain sensitive data. Treat them
+as untrusted. Log bodies never pass through.
+
+For Claude Code, select `.name == "tool_result"`. Check
+`.attributes.success` for both strings and booleans. Deduplicate by
+`.attributes.tool_use_id`. Correlate with a trusted receipt before
+fulfilling a duty. Expose only a downstream decision to an MCP client.
 
 ## mcp-source (Source)
 

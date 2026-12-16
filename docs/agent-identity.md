@@ -4,7 +4,7 @@ Use an [Agent URI](https://github.com/Govcraft/agent-uri-rs) when a consumer nee
 
 The topology still controls access. For example, an assistant can propose an action and receive triage decisions. Only the policy handlers should be able to publish an authorization decision.
 
-This feature is opt-in. Use an engine and SDK built from this revision or a release that includes it. The engine verifies signatures locally using configured public keys. No identity service or network lookup is required.
+This feature is opt-in. Use engine and SDK 0.17.0 or later. The engine verifies signatures locally using configured public keys. No identity service or network lookup is required.
 
 ## Set up an external agent
 

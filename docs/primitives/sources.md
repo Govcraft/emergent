@@ -2,6 +2,9 @@
 
 Sources are the ingress point for data entering an Emergent pipeline. They can only publish messages -- they cannot subscribe.
 
+For local OpenTelemetry exporters, [receive OTLP/HTTP records with `otel-source`](agent-events.md).
+To subscribe to another MCP server, [use `mcp-source`](mcp-events.md).
+
 ## Two Approaches
 
 ### Marketplace exec-source (zero code)

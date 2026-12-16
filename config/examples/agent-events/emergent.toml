@@ -1,0 +1,57 @@
+# Start in this directory with a private .state directory and AGENT_OTLP_TOKEN.
+# This example uses the default Linux marketplace paths.
+[engine]
+name = "agent-events"
+socket_path = ".state/engine.sock"
+api_port = 0
+authenticate_connections = "strict"
+enforce_declarations = "strict"
+replay_readers = ["bridge"]
+
+[event_store]
+sqlite_path = ".state/events.db"
+retention = "1h"
+max_size = "64MiB"
+prune_interval = "1m"
+json_log = false
+
+[[sources]]
+name = "telemetry"
+path = "~/.local/share/emergent/primitives/bin/otel-source"
+args = [
+    "--bearer-token-env", "AGENT_OTLP_TOKEN",
+    "--attribute", "event.name", "--attribute", "tool_name",
+    "--attribute", "tool_use_id", "--attribute", "success",
+    "--resource-attribute", "service.name",
+]
+publishes = ["otel.log", "otel.span", "otel.metric"]
+
+[[handlers]]
+name = "failed-reads"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+    "-s", "otel.log", "--publish-as", "tool.failed",
+    "--", "jq", "-c", "-f", "failures.jq",
+]
+subscribes = ["otel.log"]
+publishes = ["tool.failed", "exec.error"]
+
+[[handlers]]
+name = "burst"
+path = "~/.local/share/emergent/primitives/bin/threshold-handler"
+args = [
+    "-s", "tool.failed", "--key", ".tool", "--item-key", ".call",
+    "--min-count", "2", "--window-ms", "60000", "--publish-as", "tool.alert",
+]
+subscribes = ["tool.failed"]
+publishes = ["tool.alert", "handler.error"]
+
+[[handlers]]
+name = "bridge"
+path = "~/.local/share/emergent/primitives/bin/mcp-server"
+args = ["--socket", ".state/mcp.sock", "--principal", 'Agent::"observer"']
+subscribes = ["tool.alert"]
+publishes = [
+    "action.proposed", "agent.subscribed", "agent.unsubscribed",
+    "agent.delivered", "agent.disconnected",
+]
