@@ -3,6 +3,8 @@
  * @module
  */
 
+import { type VerifiedAgent, verifiedAgentFromMetadata } from "./agent.ts";
+
 // ============================================================================
 // Public Types
 // ============================================================================
@@ -40,6 +42,11 @@ export class EmergentMessage {
   readonly payload: unknown;
   /** Optional metadata for tracing/debugging */
   readonly metadata?: Record<string, unknown>;
+
+  /** Publisher identity recorded by a trusted, identity-aware engine. */
+  get verifiedAgent(): VerifiedAgent | undefined {
+    return verifiedAgentFromMetadata(this.metadata);
+  }
 
   /** @internal */
   constructor(data: EmergentMessageData) {

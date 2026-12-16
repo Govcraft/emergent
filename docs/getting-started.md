@@ -438,6 +438,7 @@ publish counters and rate limits.
 - [Examples Guide](examples.md) -- Zero-code pipelines (including the full Slack bot) and advanced patterns (fan-in, fan-out, stateful handlers, real-time visualization)
 
 **Learn the architecture:**
+- [Verify an agent](agent-identity.md) and grant it only the topics it needs.
 - [Concepts](concepts.md) -- Three-primitive model, message format, event sourcing, lifecycle management
 
 **Reference:**

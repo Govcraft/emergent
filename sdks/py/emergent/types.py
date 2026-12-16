@@ -7,8 +7,9 @@ This module defines the public and internal types used throughout the SDK.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeGuard, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,6 +30,45 @@ class PublishStats:
     accepted: int = 0
     rejected: int = 0
     unanswered: int = 0
+
+
+def _agent_text(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not re.search(r"[\x00-\x1f\x7f-\x9f]", value)
+    )
+
+
+@dataclass(frozen=True)
+class VerifiedAgent:
+    """Public claims verified by the engine for the publishing connection."""
+
+    uri: str
+    issuer: str
+    capabilities: tuple[str, ...]
+    token_id: str
+    expires_at: str
+
+    @classmethod
+    def from_metadata(cls, metadata: Any) -> VerifiedAgent | None:
+        """Read an engine decision. This cannot authenticate imported data."""
+        agent = metadata.get("verified_agent") if isinstance(metadata, dict) else None
+        if not isinstance(agent, dict):
+            return None
+        uri, issuer = agent.get("uri"), agent.get("issuer")
+        token_id, expiry = agent.get("token_id"), agent.get("expires_at")
+        caps = agent.get("capabilities")
+        if not isinstance(caps, list) or not caps or not all(map(_agent_text, caps)):
+            return None
+        if not _agent_text(uri) or not _agent_text(issuer):
+            return None
+        if not _agent_text(token_id) or not _agent_text(expiry):
+            return None
+        prefix = f"agent://{issuer}/"
+        if "/" in issuer or not uri.startswith(prefix) or not _agent_text(uri[len(prefix) :]):
+            return None
+        return cls(uri, issuer, tuple(caps), token_id, expiry)
 
 
 class EmergentMessage(BaseModel):
@@ -69,6 +109,11 @@ class EmergentMessage(BaseModel):
     timestamp_ms: int
     payload: Any = None
     metadata: dict[str, Any] | None = None
+
+    @property
+    def verified_agent(self) -> VerifiedAgent | None:
+        """Return the publisher's verified identity on a trusted engine connection."""
+        return VerifiedAgent.from_metadata(self.metadata)
 
     def payload_as[T](self, model: type[T]) -> T:
         """

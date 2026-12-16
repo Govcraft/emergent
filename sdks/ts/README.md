@@ -105,6 +105,34 @@ for await (const msg of stream) {
 }
 ```
 
+## Authenticate an agent
+
+When the engine requires an [Agent URI](../../docs/agent-identity.md), call
+`authenticateAgent` immediately after connecting. The signer returns a 64-byte
+Ed25519 signature, synchronously or as a promise. This example uses a Web Crypto
+private key. Deno needs read and write access to the Unix socket.
+
+```typescript
+import { EmergentSource } from "@govcraft/emergent";
+
+async function propose(token: string, key: CryptoKey) {
+  await using source = await EmergentSource.connect("assistant");
+  const agent = await source.authenticateAgent(
+    "emergent:work",
+    token,
+    async (data) =>
+      new Uint8Array(await crypto.subtle.sign("Ed25519", key, data)),
+  );
+  await source.publishAck("action.proposed", { action: "draft_reply" });
+  return agent.uri;
+}
+```
+
+Handlers and sinks authenticate the same way before `subscribe`. Read
+`message.verifiedAgent` for the immediate publisher's verified identity or
+`undefined`. Trust the record only on messages from a trusted, identity-aware
+engine. Reconnect after failure or expiry and authenticate on every new socket.
+
 ## Publishing Messages
 
 Every primitive that can publish supports three calling styles. All three

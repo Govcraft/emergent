@@ -20,6 +20,7 @@
 //!    └─────────┘      └───────────┘      └────────┘
 //! ```
 
+pub mod agent_identity;
 pub mod api_host;
 pub mod config;
 pub mod declarations;

@@ -142,6 +142,9 @@ struct ValidateArgs {
     skip_path_check: bool,
 }
 
+use emergent_engine::agent_identity::{
+    AgentAuthenticate, AgentChallenge, AgentReply, attributed_message,
+};
 use emergent_engine::api_host::{describe_allowed_hosts, guard_host};
 use emergent_engine::config::{ConfigError, ConfigIssue, EmergentConfig, IssueCode, PathCheck};
 use emergent_engine::declarations::{RejectionReport, rejection_event_type};
@@ -658,6 +661,8 @@ async fn main() -> Result<()> {
     )
     .context("Failed to load configuration")?;
 
+    let agent_policy = config.agent_policy().map_err(ConfigIssue::into_error)?;
+
     // Initialize tracing
     // --verbose: log to the terminal
     // --log-stdout or EMERGENT_LOG_STDOUT=1: log to stdout, for containers
@@ -759,6 +764,11 @@ async fn main() -> Result<()> {
     let registry = runtime.ipc_registry();
     registry.register::<IpcEmergentMessage>("EmergentMessage");
     registry.register::<IpcSystemEvent>("SystemEvent");
+    if agent_policy.is_some() {
+        registry.register::<AgentChallenge>("AgentChallenge");
+        registry.register::<AgentAuthenticate>("AgentAuthenticate");
+        registry.register::<AgentReply>("AgentReply");
+    }
     info!("Registered {} IPC message type(s)", registry.len());
 
     // Build the declaration table before the listener, because the security
@@ -777,7 +787,7 @@ async fn main() -> Result<()> {
     // a launcher arrives unnamed through no fault of its own, so enforcement
     // falls back to the source the client writes and the operator is told the
     // mode is worth less there than it says.
-    let unmanaged_names = if ancestry_available() {
+    let unmanaged_names = if ancestry_available() || agent_policy.is_some() {
         UnmanagedNames::Ignored
     } else {
         if declarations.mode().is_enforcing() {
@@ -825,6 +835,7 @@ async fn main() -> Result<()> {
         ));
         let policy = Arc::new(
             EnginePolicy::new(declarations.clone(), resolver, Some(observers))
+                .with_agents(agent_policy.clone())
                 .naming_unmanaged(unmanaged_names)
                 .reporting_to(rejections_tx),
         );
@@ -865,6 +876,30 @@ async fn main() -> Result<()> {
     let mut broker_actor =
         runtime.new_actor_with_name::<MessageBrokerState>("message_broker".to_string());
 
+    // These are private, addressed IPC exchanges. Neither credentials nor
+    // challenges may pass through the event store or wildcard subscriptions.
+    if let Some(agents) = agent_policy {
+        let issuer = Arc::clone(&agents);
+        broker_actor.act_on::<AgentChallenge>(move |_, envelope| {
+            let response = issuer.challenge(envelope.ipc_context(), envelope.message());
+            let _ = envelope.reply_envelope().reply(response);
+            Reply::ready()
+        });
+        broker_actor.act_on::<AgentAuthenticate>(move |_, envelope| {
+            let policy = Arc::clone(&agents);
+            let ctx = envelope.ipc_context().cloned();
+            let proof = envelope.message().clone();
+            let reply = envelope.reply_envelope();
+            Reply::pending(async move {
+                let response =
+                    tokio::task::spawn_blocking(move || policy.authenticate(ctx.as_ref(), &proof))
+                        .await
+                        .unwrap_or_else(|_| AgentReply::denied());
+                let _ = reply.reply(response);
+            })
+        });
+    }
+
     // Handle IpcEmergentMessage (from external clients)
     // system.request.subscriptions and system.request.topology are both answered
     // directly by the engine, because the engine is the only holder of that state
@@ -874,7 +909,7 @@ async fn main() -> Result<()> {
     let pm_for_subscriptions = process_manager.clone();
     let pm_for_topology = process_manager.clone();
     broker_actor.mutate_on::<IpcEmergentMessage>(move |actor, envelope| {
-        let msg = envelope.message();
+        let msg = attributed_message(&envelope.message().inner, envelope.ipc_context());
         actor.model.message_count += 1;
 
         // A publish that broke its declarations never reaches here: the
@@ -882,22 +917,22 @@ async fn main() -> Result<()> {
         // strict rejection leaves no trace in the store or the subscribers.
 
         // Log to event store
-        if let Err(e) = event_store_for_emergent.store(&msg.inner) {
+        if let Err(e) = event_store_for_emergent.store(&msg) {
             error!("Failed to store event: {}", e);
         }
 
         info!(
             "Message #{}: {} from {}",
-            actor.model.message_count, msg.inner.message_type, msg.inner.source
+            actor.model.message_count, msg.message_type, msg.source
         );
 
         let sub_mgr = sub_mgr_for_emergent.clone();
 
         // system.request.subscriptions is handled directly by the engine
         // because SDKs need their subscription list before they can subscribe to messages
-        if msg.inner.message_type.as_str() == "system.request.subscriptions" {
+        if msg.message_type.as_str() == "system.request.subscriptions" {
             let pm = pm_for_subscriptions.clone();
-            let inner = msg.inner.clone();
+            let inner = msg.into_owned();
             let reply_envelope = envelope.reply_envelope();
 
             return Reply::pending(async move {
@@ -946,9 +981,9 @@ async fn main() -> Result<()> {
         // process manager is the only source of truth for primitive state. The
         // response carries the request's correlation_id on the envelope, which is
         // where every SDK matches it.
-        if msg.inner.message_type.as_str() == "system.request.topology" {
+        if msg.message_type.as_str() == "system.request.topology" {
             let pm = pm_for_topology.clone();
-            let inner = msg.inner.clone();
+            let inner = msg.into_owned();
             let reply_envelope = envelope.reply_envelope();
 
             return Reply::pending(async move {
@@ -981,15 +1016,15 @@ async fn main() -> Result<()> {
 
         // Forward all other messages to IPC subscribers based on the inner message_type
         let notification = IpcPushNotification::new(
-            msg.inner.message_type.to_string(),
-            Some(msg.inner.source.to_string()),
-            serde_json::to_value(&msg.inner).unwrap_or_default(),
+            msg.message_type.to_string(),
+            Some(msg.source.to_string()),
+            serde_json::to_value(&*msg).unwrap_or_default(),
         );
 
         // Debug: log subscription state before forwarding
         debug!(
             "Forwarding '{}': {} connections, {} types, {} total subs",
-            msg.inner.message_type,
+            msg.message_type,
             sub_mgr.connection_count(),
             sub_mgr.subscribed_types_count(),
             sub_mgr.total_subscriptions()
@@ -1010,24 +1045,24 @@ async fn main() -> Result<()> {
     let event_store_for_system = event_store_clone.clone();
     let sub_mgr_for_system = sub_mgr_clone.clone();
     broker_actor.mutate_on::<IpcSystemEvent>(move |actor, envelope| {
-        let msg = envelope.message();
+        let msg = attributed_message(&envelope.message().inner, None);
         actor.model.message_count += 1;
 
         // Log to event store
-        if let Err(e) = event_store_for_system.store(&msg.inner) {
+        if let Err(e) = event_store_for_system.store(&msg) {
             error!("Failed to store system event: {}", e);
         }
 
         info!(
             "System event #{}: {} from {}",
-            actor.model.message_count, msg.inner.message_type, msg.inner.source
+            actor.model.message_count, msg.message_type, msg.source
         );
 
         // Forward to IPC subscribers based on the inner message_type
         let notification = IpcPushNotification::new(
-            msg.inner.message_type.to_string(),
-            Some(msg.inner.source.to_string()),
-            serde_json::to_value(&msg.inner).unwrap_or_default(),
+            msg.message_type.to_string(),
+            Some(msg.source.to_string()),
+            serde_json::to_value(&*msg).unwrap_or_default(),
         );
         sub_mgr_for_system.forward_to_subscribers(&notification);
 

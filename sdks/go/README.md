@@ -91,6 +91,37 @@ emergent.RunHandler("order_processor", []string{"order.created"}, func(msg *emer
 })
 ```
 
+## Authenticate an agent
+
+When the engine requires an [Agent URI](../../docs/agent-identity.md), call
+`AuthenticateAgent` immediately after connecting. Supply the agent's signing
+callback. This example uses `context`, `crypto/ed25519` and the `emergent` package.
+
+```go
+func propose(ctx context.Context, token string, key ed25519.PrivateKey) error {
+    source, err := emergent.ConnectSource("assistant", nil)
+    if err != nil {
+        return err
+    }
+    defer source.Close()
+    _, err = source.AuthenticateAgent(ctx, "emergent:work", token,
+        func(data []byte) ([]byte, error) { return ed25519.Sign(key, data), nil })
+    if err != nil {
+        return err
+    }
+    proposal, err := emergent.NewMessage("action.proposed")
+    if err != nil {
+        return err
+    }
+    return source.PublishAck(ctx, proposal.WithPayload(map[string]string{"action": "draft_reply"}))
+}
+```
+
+Handlers and sinks authenticate the same way before `Subscribe`. Use
+`agent, ok := message.VerifiedAgent()` to read the immediate publisher's
+identity. Trust the record only on messages from a trusted, identity-aware
+engine. Reconnect after failure or expiry and authenticate on every new socket.
+
 ## Publish one result in chunks
 
 Use `OpenStream` on a Source or Handler. Pass a triggering message as the

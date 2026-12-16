@@ -12,6 +12,7 @@ import builtins
 import contextlib
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ from .errors import (
     DiscoveryError,
     DisposedError,
     EmergentError,
+    ProtocolError,
     PublishError,
     SocketNotFoundError,
     SubscriptionError,
@@ -58,7 +60,9 @@ from .types import (
     PrimitiveKind,
     TopologyPrimitive,
     TopologyState,
+    VerifiedAgent,
     WireMessage,
+    _agent_text,
 )
 
 if TYPE_CHECKING:
@@ -791,6 +795,69 @@ class BaseClient:
             self.name,
             wire_dict.get("message_type"),
         )
+
+    async def _agent_request(self, kind: str, fields: dict[str, str]) -> dict[str, Any]:
+        envelope = IpcEnvelope(
+            correlation_id=generate_correlation_id("req"),
+            target="message_broker",
+            message_type=kind,
+            payload=fields,
+        )
+        reply = await self._send_request(
+            MessageType.REQUEST, envelope.model_dump(), envelope.correlation_id
+        )
+        # A malformed peer can echo credentials in its error.
+        if (
+            not reply.success
+            or reply.error is not None
+            or reply.error_code is not None
+            or not isinstance(reply.payload, dict)
+            or "error" in reply.payload
+        ):
+            raise ProtocolError("Agent authentication refused")
+        return reply.payload
+
+    async def authenticate_agent(
+        self, audience: str, token: str, sign: Callable[[bytes], bytes]
+    ) -> VerifiedAgent:
+        """Prove the agent's identity before the first publish or subscription.
+
+        The callback signs the supplied bytes with the agent's Ed25519 key.
+        Reconnect after failure or expiry. Each new connection needs its own proof.
+        """
+        self._ensure_connected()
+        if (
+            not re.fullmatch("[a-z][a-z0-9_-]{0,63}", self.name)
+            or not _agent_text(audience)
+            or not _agent_text(token)
+        ):
+            raise ProtocolError("Invalid agent authentication inputs")
+        try:
+            async with asyncio.timeout(self.timeout):
+                reply = await self._agent_request(
+                    "AgentChallenge", {"name": self.name, "audience": audience}
+                )
+                nonce = reply.get("challenge")
+                if (
+                    reply.get("audience") != audience
+                    or reply.get("name") != self.name
+                    or not isinstance(nonce, str)
+                    or not re.fullmatch("[0-9a-f]{64}", nonce)
+                ):
+                    raise ProtocolError("Invalid agent challenge")
+                transcript = f"emergent-agent-v1\n{self.name}\n{audience}\n{nonce}\n{token}"
+                signature = sign(transcript.encode())
+                if not isinstance(signature, bytes) or len(signature) != 64:
+                    raise ProtocolError("Expected a 64-byte Ed25519 signature")
+                result = await self._agent_request(
+                    "AgentAuthenticate", {"token": token, "signature": signature.hex()}
+                )
+                agent = VerifiedAgent.from_metadata(result)
+                if agent is None:
+                    raise ProtocolError("Invalid agent authentication response")
+                return agent
+        except builtins.TimeoutError:
+            raise TimeoutError("Agent authentication timed out", self.timeout) from None
 
     async def _discover(self) -> DiscoveryInfo:
         """

@@ -410,6 +410,18 @@ See your running pipeline -- nodes, subscriptions, and process state -- in real 
 emergent marketplace install topology-viewer
 ```
 
+## Verify who published an event
+
+With [Agent URI verification](docs/agent-identity.md) enabled, a managed
+primitive or external client proves its identity on each new connection.
+The engine records the verified publisher in `metadata.verified_agent` before
+delivery and storage. Rust, Python, TypeScript and Go expose that record directly.
+
+Keep authority in the topology. An assistant can have a signed identity and
+permission to publish `action.proposed` while `authorization.granted` stays
+with a policy handler. The [setup guide](docs/agent-identity.md) walks through
+issuing a credential and checking both outcomes on a private socket.
+
 ## Write Your Own Primitives
 
 When exec primitives are not enough -- you need persistent state across messages, custom protocols, or high-performance processing -- write a custom primitive in any supported language. The SDKs for Rust, TypeScript, Python, and Go expose identical patterns.
@@ -540,6 +552,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner
 - **[Configuration](docs/configuration.md)** -- All configuration options
+- **[Verified agent identities](docs/agent-identity.md)** for connection proofs, topic grants and publisher provenance
 - **[SDK connection recovery](docs/sdks/reconnect.md)** for retry limits, subscription recovery and gaps in delivery
 - **[SDKs](docs/sdks/)** -- Rust, TypeScript, Python, Go
 - **[Agent Skill](skills/emergent/)** -- Teach a coding agent to build idiomatic topologies

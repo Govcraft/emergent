@@ -21,6 +21,7 @@ import {
   type WireMessage,
 } from "./types.ts";
 import { generateMessageId } from "./message.ts";
+import { authenticate, type VerifiedAgent } from "./agent.ts";
 import {
   ConnectionError,
   DiscoveryError,
@@ -1263,19 +1264,54 @@ export class BaseClient {
     }
   }
 
+  /**
+   * Prove the agent's identity before the first publish or subscription.
+   * Sign with the agent's Ed25519 key. Reconnect after failure or expiry.
+   */
+  authenticateAgent(
+    audience: string,
+    token: string,
+    sign: (data: Uint8Array<ArrayBuffer>) => Uint8Array | Promise<Uint8Array>,
+  ): Promise<VerifiedAgent> {
+    this.#ensureConnected();
+    return authenticate(
+      this.name,
+      audience,
+      token,
+      sign,
+      (kind, payload, timeout) => {
+        const correlationId = generateCorrelationId("req");
+        return this.#sendRequest<IpcEnvelope>(
+          MSG_TYPE_REQUEST,
+          {
+            correlation_id: correlationId,
+            target: "message_broker",
+            message_type: kind,
+            payload,
+            expects_reply: true,
+          },
+          correlationId,
+          timeout,
+        );
+      },
+      this.#timeoutMs,
+    );
+  }
+
   #sendRequest<T>(
     msgType: number,
     payload: T,
     correlationId: string,
+    timeout = this.#timeoutMs,
   ): Promise<IpcResponse> {
     return new Promise((resolve, reject) => {
       const controller = new AbortController();
       const timer = setTimeout(() => {
         this.#pendingRequests.delete(correlationId);
-        const error = new TimeoutError("Request timed out", this.#timeoutMs);
+        const error = new TimeoutError("Request timed out", timeout);
         reject(error);
         controller.abort(error);
-      }, this.#timeoutMs);
+      }, timeout);
 
       this.#pendingRequests.set(correlationId, {
         resolve,
