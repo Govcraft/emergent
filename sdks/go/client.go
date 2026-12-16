@@ -67,6 +67,10 @@ type baseClient struct {
 	streams                     map[*publisherState]struct{}
 	streamsClosing              bool
 	disposed                    bool
+	connectionLost              bool
+	shutdownRequested           bool
+	rejection                   *IpcResponse
+	stopSession                 context.CancelFunc
 	readBuffer                  []byte
 	publishes                   publishWatch
 	pendingRequests             map[string]*pendingRequest
@@ -120,6 +124,10 @@ func newBaseClient(name string, kind PrimitiveKind, opts *ConnectOptions) *baseC
 }
 
 func (c *baseClient) connect(opts *ConnectOptions) error {
+	return c.connectContext(context.Background(), opts)
+}
+
+func (c *baseClient) connectContext(ctx context.Context, opts *ConnectOptions) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -148,7 +156,8 @@ func (c *baseClient) connect(opts *ConnectOptions) error {
 		return &SocketNotFoundError{Path: socketPath}
 	}
 
-	conn, err := net.DialTimeout("unix", socketPath, c.timeout)
+	dialer := net.Dialer{Timeout: c.timeout}
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
 	if err != nil {
 		c.logger.Error("failed to connect to engine", "error", err)
 		return &ConnectionError{Msg: fmt.Sprintf("failed to connect to %s: %v", socketPath, err), Err: err}
@@ -755,6 +764,9 @@ func (c *baseClient) close() error {
 
 	c.subscribedTypes = make(map[string]struct{})
 	c.disposed = true
+	if c.stopSession != nil {
+		c.stopSession()
+	}
 	c.mu.Unlock()
 
 	// Close message stream outside lock to avoid deadlock with onClose callback
@@ -833,6 +845,7 @@ func (c *baseClient) readLoop(ctx context.Context) {
 // Closing c.lost comes last, so whoever waits on it finds everything settled.
 func (c *baseClient) engineClosedConnection() {
 	c.mu.Lock()
+	c.connectionLost = true
 	// EOF can be a half-close. Release any blocked writer before failPending
 	// stops its timer.
 	if c.conn != nil {
@@ -840,6 +853,9 @@ func (c *baseClient) engineClosedConnection() {
 	}
 	stream := c.detachStream()
 	c.failPending(&ConnectionError{Msg: "connection closed"})
+	if c.stopSession != nil {
+		c.stopSession()
+	}
 	c.mu.Unlock()
 	closeStream(stream)
 	close(c.lost)
@@ -983,6 +999,9 @@ func (c *baseClient) handleResponse(msgType byte, payload any) {
 		return
 	}
 
+	if !resp.Success && resp.CorrelationID == "__acton_connection_rejected__" {
+		c.rejection = resp
+	}
 	if c.settlePublish(resp) {
 		return
 	}
@@ -1108,6 +1127,10 @@ func (c *baseClient) handleShutdown(payloadMap map[string]any) *MessageStream {
 		return nil
 	}
 	c.logger.Info("shutting down (engine requested)")
+	c.shutdownRequested = true
+	if c.stopSession != nil {
+		c.stopSession()
+	}
 	if len(c.streams) > 0 {
 		go c.interruptStreams()
 	}

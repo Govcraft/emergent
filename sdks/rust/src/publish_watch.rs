@@ -335,6 +335,11 @@ impl PublishWatcher {
         .await
     }
 
+    /// True after an explicit disconnect has stopped this client's watcher.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Read the counters.
     pub(crate) fn stats(&self) -> PublishStats {
         self.counts.snapshot()

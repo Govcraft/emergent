@@ -68,6 +68,12 @@ await runSource("my_source", async (source, shutdown) => {
 });
 ```
 
+## Recovering a connection
+
+Use a [reconnecting runner](reconnect.md) to keep state across a dropped
+connection. Recovery is opt-in. Set `resubscribe` to restore a handler or sink's
+original topics. See the [source, handler and sink examples](../../sdks/ts/README.md#recovering-a-connection).
+
 ## Publish statistics
 
 Sources and handlers expose `publishStats()` for fire-and-forget

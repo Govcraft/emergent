@@ -82,6 +82,9 @@ pub mod subscribe;
 pub mod types;
 
 pub use chunked::{StreamEvent, StreamId, StreamPublisher, StreamSubscriber};
+pub use connection::reconnect::{
+    ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
+};
 pub use connection::{
     EmergentHandler, EmergentSink, EmergentSource, TopologyPrimitive, TopologyState,
 };

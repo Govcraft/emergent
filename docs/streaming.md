@@ -122,6 +122,14 @@ queue can also drop notifications after a publish succeeds. See
 to distinguish these cases. Combine small chunks or slow the producer if
 a consumer regularly falls behind.
 
+## After a connection loss
+
+[Reconnecting runners](sdks/reconnect.md) can restore subscriptions on a fresh
+socket. A stream belongs to its original session. Treat an interrupted run as
+incomplete and open a new stream for subsequent work. A lost acknowledgement
+leaves the publish result unknown. The SDK will never automatically retransmit
+that frame or replay events from the gap.
+
 ## SDK guides
 
 - [Rust](sdks/rust.md#publish-one-result-in-chunks)

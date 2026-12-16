@@ -473,6 +473,9 @@ export class BaseClient {
     new Map();
   #messageStream: MessageStream | null = null;
   #connectionLost = false;
+  #shutdownRequested = false;
+  #refusal?: { code?: string; message: string };
+  readonly #sessionStop = new AbortController();
   #onConnectionLost: (() => void) | null = null;
   #subscribedTypes: Set<string> = new Set();
   #timeoutMs: number;
@@ -520,6 +523,21 @@ export class BaseClient {
     return this.disposed;
   }
 
+  /** @internal Outcome of this socket, retained through a trailing EOF. */
+  get sessionOutcome(): {
+    lost: boolean;
+    shutdown: boolean;
+    refusal?: { code?: string; message: string };
+    stop: AbortSignal;
+  } {
+    return {
+      lost: this.#connectionLost,
+      shutdown: this.#shutdownRequested,
+      refusal: this.#refusal,
+      stop: this.#sessionStop.signal,
+    };
+  }
+
   /**
    * Connect to the socket.
    * @internal
@@ -543,6 +561,7 @@ export class BaseClient {
     // Check if socket exists
     if (!(await socketExists(path))) {
       this.#logger.error("engine socket not found", { path });
+      this.#logger.close();
       throw new SocketNotFoundError(path);
     }
 
@@ -559,6 +578,7 @@ export class BaseClient {
       }
       const msg = err instanceof Error ? err.message : String(err);
       this.#logger.error("failed to connect to engine", { error: msg });
+      this.#logger.close();
       throw new ConnectionError(
         `Failed to connect to ${path}: ${msg}`,
       );
@@ -1100,6 +1120,8 @@ export class BaseClient {
     this.#logger.info("disconnected from engine");
 
     this.disposed = true;
+    this.#sessionStop.abort();
+    this.#logger.close();
   }
 
   /**
@@ -1312,6 +1334,7 @@ export class BaseClient {
     if (this.#connectionLost) return;
     this.#failEverythingPending();
     this.#connectionLost = true;
+    this.#sessionStop.abort();
     this.#onConnectionLost?.();
   }
 
@@ -1436,6 +1459,8 @@ export class BaseClient {
     }
 
     this.#logger.info("shutting down (engine requested)");
+    this.#shutdownRequested = true;
+    this.#sessionStop.abort();
     for (const state of this.#streams) void state.shutdown();
     stream?.close();
     return null;
@@ -1456,6 +1481,22 @@ export class BaseClient {
         this.#pendingRequests.has(correlationId) ||
         this.#publishes.has(correlationId),
     );
+
+    if (
+      settlement.kind === "unmatched-error" ||
+      settlement.kind === "unmatched-response"
+    ) {
+      const response = responseFromFrame(msgType, payload);
+      if (
+        response?.correlation_id === "__acton_connection_rejected__" &&
+        !response.success
+      ) {
+        this.#refusal = {
+          code: response.error_code,
+          message: errorFrameText(payload),
+        };
+      }
+    }
 
     switch (settlement.kind) {
       case "settle": {

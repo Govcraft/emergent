@@ -66,6 +66,12 @@ import asyncio
 asyncio.run(run_source("my_timer", timer_logic))
 ```
 
+## Recovering a connection
+
+Use a [reconnecting runner](reconnect.md) to keep state across a dropped
+connection. Recovery is opt-in. Set `resubscribe` to restore a handler or sink's
+original topics. See the [source, handler and sink examples](../../sdks/py/README.md#recovering-a-connection).
+
 ## Publish statistics
 
 Sources and handlers expose `publish_stats()` for fire-and-forget

@@ -398,6 +398,10 @@ class BaseClient:
     _read_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _disposed: bool = field(default=False, init=False, repr=False)
     _connection_lost: bool = field(default=False, init=False, repr=False)
+    _admitting: bool = field(default=False, init=False, repr=False)
+    _rejection: IpcResponse | None = field(default=None, init=False, repr=False)
+    _shutdown_requested: bool = field(default=False, init=False, repr=False)
+    _session_stop: asyncio.Event | None = field(default=None, init=False, repr=False)
     _on_connection_lost: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
     _streams: set[_Publisher] = field(default_factory=set, init=False, repr=False)
@@ -652,10 +656,19 @@ class BaseClient:
             raise ConnectionError("Not connected")
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError("Request timed out", self.timeout)
-        writer.write(frame)
         try:
             async with asyncio.timeout_at(deadline):
-                await writer.drain()
+                if self._admitting:
+                    # StreamWriter aborts its reader on EPIPE. The engine may
+                    # already have sent a refusal, so keep that reader alive by
+                    # writing through a second descriptor for this same socket.
+                    # No application writer runs until admission completes.
+                    with writer.get_extra_info("socket").dup() as sock:
+                        sock.setblocking(False)
+                        await asyncio.get_running_loop().sock_sendall(sock, frame)
+                else:
+                    writer.write(frame)
+                    await writer.drain()
         except builtins.TimeoutError as exc:
             # close() would keep flushing the expired frame in the background.
             self._writer = None
@@ -1002,6 +1015,8 @@ class BaseClient:
         self._fail_everything_pending()
 
         self._subscribed_types.clear()
+        if self._session_stop is not None:
+            self._session_stop.set()
 
         logger.info("disconnected from engine primitive=%s", self.name)
 
@@ -1043,6 +1058,8 @@ class BaseClient:
         """
         self._fail_everything_pending()
         self._connection_lost = True
+        if self._session_stop is not None:
+            self._session_stop.set()
         if self._on_connection_lost is not None:
             self._on_connection_lost()
 
@@ -1205,6 +1222,14 @@ class BaseClient:
         raises its own error from the engine's error text.
         """
         response = response_from_frame(msg_type, payload)
+        # Acton can refuse a socket before the first request. Keep the exact
+        # reason until EOF even when no pending request matches its sentinel.
+        if (
+            response is not None
+            and not response.success
+            and response.correlation_id == "__acton_connection_rejected__"
+        ):
+            self._rejection = response
         if response is not None and self._publishes.settle(
             response.correlation_id,
             response.success,
@@ -1271,6 +1296,9 @@ class BaseClient:
             )
 
             if shutdown_kind == self.primitive_kind.lower():
+                self._shutdown_requested = True
+                if self._session_stop is not None:
+                    self._session_stop.set()
                 for state in self._streams:
                     state.schedule_interrupt()
             # Close stream if shutdown is for this primitive's kind

@@ -110,7 +110,9 @@ export class Logger {
       this.#file = null;
     } else if (envValue) {
       this.#level = parseLogLevel(envValue);
-      this.#file = this.#openLogFile(name);
+      this.#file = this.#level === LogLevel.OFF
+        ? null
+        : this.#openLogFile(name);
     } else {
       this.#level = LogLevel.INFO;
       this.#file = this.#openLogFile(name);
@@ -146,6 +148,11 @@ export class Logger {
         // Silently ignore write errors
       }
     }
+  }
+
+  /** Release the file owned by this client when its session ends. */
+  close(): void {
+    this.#file?.close();
   }
 
   /** Log a debug-level message. */

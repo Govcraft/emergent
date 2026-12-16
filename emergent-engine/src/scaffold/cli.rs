@@ -59,7 +59,7 @@ pub struct ScaffoldArgs {
     #[arg(short, long, value_name = "TYPES")]
     pub publishes: Option<String>,
 
-    /// Output directory (default: ./<name>)
+    /// Output directory (defaults to a subdirectory named for the primitive)
     #[arg(short, long, value_name = "DIR")]
     pub output: Option<PathBuf>,
 

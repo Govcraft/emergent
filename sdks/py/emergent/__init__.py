@@ -64,6 +64,12 @@ from emergent.message import (
     MessageBuilder,
     create_message,
 )
+from emergent.reconnect import (
+    ReconnectPolicy,
+    run_reconnecting_handler,
+    run_reconnecting_sink,
+    run_reconnecting_source,
+)
 from emergent.sink import EmergentSink
 from emergent.source import EmergentSource
 
@@ -111,6 +117,7 @@ __all__ = [
     "ProtocolError",
     "PublishError",
     "PublishStats",
+    "ReconnectPolicy",
     "SocketNotFoundError",
     "StreamError",
     "StreamEvent",
@@ -137,6 +144,9 @@ __all__ = [
     "pattern_prefix",
     # Helpers
     "run_handler",
+    "run_reconnecting_handler",
+    "run_reconnecting_sink",
+    "run_reconnecting_source",
     "run_sink",
     "run_source",
     "socket_exists",
