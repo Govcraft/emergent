@@ -236,6 +236,23 @@ took effect, so a ceiling set in `ipc.toml` is caught as readily as one set in
 
 Leave `wire_format` unset. The key still parses (`"messagepack"` or `"json"`) but has no effect: IPC is always MessagePack. On engine 0.10.10 and earlier it was silently inert and the ready line echoed it back; from 0.14.0 setting it earns a warning at startup and the ready line no longer names a format. For human-readable inspection, read the event store's JSON logs.
 
+### [agent_identity]
+
+Use only with an engine that supports Agent URI verification and
+`[engine].enforce_declarations = "strict"`. Set `audience` and
+`trusted_roots`, a table mapping each quoted trust root to an array of
+Ed25519 public keys in hex or standard base64. Optional `revoked_tokens`
+denies token IDs and `revoked_keys` denies issuer or holder public keys.
+Restart to apply changes. Keep private keys and tokens out of TOML.
+
+Each `[agent_identity.primitives.<name>]` adds `uri` and `capability` to an
+existing managed name. The primitive must prove its key on each socket.
+Its role and declared topics still apply. For an independently launched
+client use `[agent_identity.external.<name>]` with a distinct name, the same
+two required fields and exact `publishes` and `subscribes` lists. No patterns
+or `system.*` grants. A client that can propose an action should have no
+grant to authorize or certify one. [Authenticate before subscribing](sdk-api.md#agent-identity).
+
 ### [event_store]
 
 | Field | Type | Default | Description |

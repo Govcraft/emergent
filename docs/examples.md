@@ -395,6 +395,8 @@ For production deployments, see [Configuration > Secrets](configuration.md#secre
 
 ## See Also
 
+- [Verify an agent](agent-identity.md) with a short-lived credential, publish a proposal and check who signed in.
+
 - [Getting Started](getting-started.md) -- Install, run your first pipeline, extend it
 - [Concepts](concepts.md) -- Architecture, message flow, event sourcing
 - [jev-handler](primitives/jev-handler.md) -- Typed questions, calibrated answers, routing on confidence

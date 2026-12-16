@@ -611,6 +611,8 @@ pub enum IssueCode {
     InvalidSubscriptionTopic,
     /// An `[engine].api_allowed_hosts` entry is not a bare host name.
     InvalidApiAllowedHost,
+    /// The agent trust policy or one of its name bindings is invalid.
+    InvalidAgentIdentity,
     /// An enabled primitive's executable does not exist.
     PathNotFound,
     /// The IPC connection limit cannot host every enabled primitive.
@@ -633,6 +635,7 @@ impl IssueCode {
             Self::InvalidRestartPolicy => "invalid_restart_policy",
             Self::InvalidSubscriptionTopic => "invalid_subscription_topic",
             Self::InvalidApiAllowedHost => "invalid_api_allowed_host",
+            Self::InvalidAgentIdentity => "invalid_agent_identity",
             Self::PathNotFound => "path_not_found",
             Self::ConnectionCapacity => "connection_capacity",
             Self::WireFormatIgnored => "wire_format_ignored",
@@ -918,6 +921,10 @@ pub struct EmergentConfig {
     #[serde(default)]
     pub engine: EngineConfig,
 
+    /// Trusted roots and identities that require proof on each connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identity: Option<crate::agent_identity::AgentIdentityConfig>,
+
     /// Event store settings.
     #[serde(default)]
     pub event_store: EventStoreConfig,
@@ -1153,6 +1160,9 @@ impl EmergentConfig {
         issues.extend(restart_policy_issues(&primitives));
         issues.extend(self.subscription_topic_issues());
         issues.extend(self.allowed_host_issues());
+        if let Err(issue) = self.agent_policy() {
+            issues.push(issue);
+        }
         if paths == PathCheck::Check {
             issues.extend(missing_path_issues(&primitives));
         }

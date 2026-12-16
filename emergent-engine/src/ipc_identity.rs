@@ -74,9 +74,9 @@ use tracing::{debug, info, warn};
 
 /// Who the engine decided a connection is.
 ///
-/// Stored in acton's `IpcIdentity` at admission and read back in `authorize`
-/// with `ctx.identity::<ConnectionIdentity>()`. It comes from the kernel and
-/// the engine's own process table, never from a client payload.
+/// Stored at admission in Acton's `IpcIdentity`, either directly or as the
+/// immutable peer in an agent session. It comes from the kernel and the
+/// engine's own process table, never from a client payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionIdentity {
     /// A process the engine spawned (or a descendant of one), by primitive name.

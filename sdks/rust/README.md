@@ -138,6 +138,49 @@ while let Some(msg) = stream.next().await {
 }
 ```
 
+## Authenticate an agent
+
+When the engine requires an [attested Agent URI](../../docs/agent-identity.md), connect explicitly and call
+`authenticate_agent` once on that connection before publishing or subscribing.
+Sources, handlers and sinks all accept the same callback. Supply the audience
+from your local configuration. The SDK checks the challenge against that
+audience and your connection name before asking your code for a signature.
+
+The following source uses `SigningKey` from `agent-uri-attestation` 0.8.
+Pass the attestation and its matching agent key through your credential
+provider. The key stays in the calling process.
+
+```rust
+use agent_uri_attestation::SigningKey;
+use emergent_client::{EmergentMessage, EmergentSource};
+
+pub async fn propose(token: &str, key: &SigningKey) -> emergent_client::Result<()> {
+    let source = EmergentSource::connect("assistant").await?;
+    let identity = source
+        .authenticate_agent("emergent:work", token, |bytes| key.sign(bytes).to_bytes())
+        .await?;
+    println!("Connected as {}", identity.uri);
+    source.publish_ack(EmergentMessage::new("action.proposed")).await?;
+    source.disconnect().await
+}
+```
+
+The two requests share a 30-second budget. Use a prompt, synchronous signer.
+On failure or cancellation discard the connection. Every new connection needs
+a fresh proof. A reconnecting source can authenticate inside its callback.
+
+For handlers and sinks, call `connect`, `authenticate_agent` and `subscribe`
+in that order with explicit topics. The `messages` and reconnecting helpers
+subscribe before your code can sign. The `discover`, `get_my_subscriptions`
+and `get_topology` helpers open separate sockets without the agent identity.
+The engine refuses queries that use a protected name without a proof.
+
+On messages received from a trusted engine with agent verification enabled,
+`message.verified_agent()` reads the publisher's URI, issuer, capabilities,
+token ID and expiry from `metadata.verified_agent`. It returns `None` for a
+missing or malformed record. The accessor cannot authenticate data imported
+from another source or a locally constructed message.
+
 ## Publishing Messages
 
 Every primitive that can publish supports two calling styles. Both produce

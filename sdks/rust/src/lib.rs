@@ -86,7 +86,7 @@ pub use connection::reconnect::{
     ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
 };
 pub use connection::{
-    EmergentHandler, EmergentSink, EmergentSource, TopologyPrimitive, TopologyState,
+    EmergentHandler, EmergentSink, EmergentSource, TopologyPrimitive, TopologyState, VerifiedAgent,
 };
 pub use error::ClientError;
 pub use message::{EmergentMessage, create_message};

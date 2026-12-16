@@ -2,6 +2,21 @@
 
 SDKs are available for **Rust**, **Python**, **TypeScript/Deno**, and **Go**.
 
+## Agent identity
+
+When the engine binds a verified agent, use an explicit connection. Call
+`authenticate_agent(audience, token, sign)` in Rust or Python,
+`authenticateAgent(audience, token, sign)` in TypeScript or
+`AuthenticateAgent(ctx, audience, token, sign)` in Go before subscribing
+or publishing. Sign the supplied bytes with the agent's Ed25519 key.
+Reauthenticate on every fresh socket. Reconnecting handlers and sinks
+subscribe before the callback, so use direct clients for verified sessions.
+
+Read the immediate publisher's record from `message.verified_agent()` in
+Rust, `message.verified_agent` in Python, `message.verifiedAgent` in
+TypeScript or `message.VerifiedAgent()` in Go. Trust these fields only on
+messages from a trusted, identity-aware engine. The payload is untrusted.
+
 ## Recovering a connection
 
 Use a reconnecting runner when a primitive must keep its in-memory state

@@ -4,6 +4,10 @@ The `@govcraft/emergent` package provides the TypeScript/Deno SDK for building c
 
 For stateless transformations (jq, model calls, data extraction), use the marketplace exec primitives instead. See [Getting Started](../getting-started.md).
 
+If the engine requires a [verified Agent URI](../agent-identity.md), call
+[`authenticateAgent`](../../sdks/ts/README.md#authenticate-an-agent)
+immediately after connecting and before subscribing or publishing.
+
 ## Installation
 
 ```bash

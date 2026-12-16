@@ -41,6 +41,7 @@ use acton_reactive::ipc::{
 };
 use tracing::{debug, warn};
 
+use crate::agent_identity::{AgentConnection, AgentPolicy};
 use crate::declarations::{
     Checked, DeclarationTable, Enforcement, EnforcementMode, Operation, RejectionReport,
 };
@@ -177,6 +178,7 @@ impl PolicyObserver for Observers {
 
 /// Holds every connection to what its primitive declared.
 pub struct EnginePolicy {
+    agents: Option<Arc<AgentPolicy>>,
     declarations: Arc<DeclarationTable>,
     resolver: Arc<dyn IdentityResolver>,
     observer: Arc<dyn PolicyObserver>,
@@ -205,12 +207,21 @@ impl EnginePolicy {
         observer: Option<Arc<dyn PolicyObserver>>,
     ) -> Self {
         Self {
+            agents: None,
             declarations,
             resolver,
             observer: observer.unwrap_or_else(|| Arc::new(NoObserver)),
             rejections: None,
             unmanaged_names: UnmanagedNames::default(),
         }
+    }
+
+    /// Require a fresh proof for each configured agent. A self-reported
+    /// primitive name must never bypass the connection's proof requirement.
+    #[must_use]
+    pub fn with_agents(mut self, agents: Option<Arc<AgentPolicy>>) -> Self {
+        self.agents = agents;
+        self
     }
 
     /// Say what an unmanaged connection's own `source` is worth here.
@@ -306,7 +317,17 @@ impl EnginePolicy {
             return Ok(());
         };
         let claimed = Self::claimed_source(envelope);
-        let effective = effective_name(identity, claimed, self.unmanaged_names);
+        let names = if let Some(agents) = &self.agents {
+            // Even an ordinary protocol query is stored with its source. Keep
+            // an unauthenticated client from borrowing a protected name there.
+            if !identity.is_managed() && claimed.is_some_and(|name| agents.requires_proof(name)) {
+                return Err(IpcAccessDenied::new("agent authentication required"));
+            }
+            UnmanagedNames::Ignored
+        } else {
+            self.unmanaged_names
+        };
+        let effective = effective_name(identity, claimed, names);
 
         // A name the engine established is one the message may not contradict.
         // On an unmanaged connection the claim IS the name, so there is
@@ -387,7 +408,10 @@ impl IpcSecurityPolicy for EnginePolicy {
             );
             self.observer
                 .on_admitted(&identity, connection.connection_id());
-            Ok(IpcIdentity::new(identity))
+            Ok(match &self.agents {
+                Some(agents) => IpcIdentity::new(AgentConnection::new(identity, agents)),
+                None => IpcIdentity::new(identity),
+            })
         })
     }
 
@@ -400,9 +424,19 @@ impl IpcSecurityPolicy for EnginePolicy {
         // this policy. Treating it as unmanaged is the same answer admission
         // would have given it.
         let unidentified = ConnectionIdentity::Unmanaged { pid: None, uid: 0 };
-        let identity = context
-            .identity::<ConnectionIdentity>()
-            .unwrap_or(&unidentified);
+        let identity = if self.agents.is_some() {
+            let connection = context
+                .identity::<AgentConnection>()
+                .ok_or_else(|| IpcAccessDenied::new("missing agent session"))?;
+            let Some(peer) = connection.authorize(&operation)? else {
+                return Ok(());
+            };
+            peer
+        } else {
+            context
+                .identity::<ConnectionIdentity>()
+                .unwrap_or(&unidentified)
+        };
 
         match operation {
             IpcOperation::Request(envelope) => self.authorize_request(identity, envelope),

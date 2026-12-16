@@ -92,6 +92,7 @@ from emergent.types import (
     SystemShutdownPayload,
     TopologyPrimitive,
     TopologyState,
+    VerifiedAgent,
 )
 
 __all__ = [
@@ -132,6 +133,7 @@ __all__ = [
     "TopologyPrimitive",
     "TopologyState",
     "ValidationError",
+    "VerifiedAgent",
     # Version
     "__version__",
     # Subscription topics

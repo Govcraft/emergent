@@ -7,6 +7,11 @@ memory across short interruptions. Direct clients and the original run helpers
 keep their existing behavior. The engine still owns the process lifecycle.
 Keep its restart policy in place for failures that outlast the retry budget.
 
+For [verified agent connections](../agent-identity.md), authenticate on
+every new socket. A reconnecting source can do this in its session callback.
+Handlers and sinks need an explicit connection so they can authenticate
+before subscribing.
+
 ## Choose a runner
 
 Each SDK README shows a source, a handler and a sink in separate functions.

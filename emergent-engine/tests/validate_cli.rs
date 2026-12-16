@@ -75,6 +75,43 @@ fn a_valid_config_exits_zero_with_ok_true() -> TestResult {
 }
 
 #[test]
+fn agent_identity_requires_strict_declarations_and_exact_grants() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let key = agent_uri_attestation::SigningKey::generate().verifying_key();
+    let config = format!(
+        r#"
+[engine]
+enforce_declarations = "strict"
+[agent_identity]
+audience = "emergent:cli"
+trusted_roots = {{ "agents.example" = ["{}"] }}
+[agent_identity.external.assistant]
+uri = "agent://agents.example/assistant/chat/llm_chat_01h455vb4pex5vsknk084sn02q"
+capability = "assistant/chat/propose"
+publishes = ["action.proposed"]
+"#,
+        hex::encode(key.to_bytes()),
+    );
+    let path = write_config(dir.path(), &config)?;
+    let (report, code) = validate_json(dir.path(), &path, &[])?;
+    assert_eq!(code, 0, "{report}");
+    for (invalid, field) in [
+        (config.replace("strict", "warn"), "agent_identity"),
+        (
+            config.replace("action.proposed", "action.*"),
+            "agent_identity.external.assistant.publishes[0]",
+        ),
+    ] {
+        let path = write_config(dir.path(), &invalid)?;
+        let (report, code) = validate_json(dir.path(), &path, &["--skip-path-check"])?;
+        assert_eq!(code, 1);
+        assert_eq!(report["errors"][0]["code"], "invalid_agent_identity");
+        assert_eq!(report["errors"][0]["path"], field);
+    }
+    Ok(())
+}
+
+#[test]
 fn event_store_limits_are_validated_without_opening_a_store() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = format!(

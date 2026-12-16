@@ -63,6 +63,7 @@
 // ============================================================================
 
 export { EmergentMessage } from "./src/types.ts";
+export type { VerifiedAgent } from "./src/agent.ts";
 export type {
   ConnectOptions,
   DiscoveryInfo,

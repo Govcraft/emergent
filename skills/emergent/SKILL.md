@@ -387,6 +387,7 @@ a tool, an assessment or a test harness is involved.
 | Discover or invoke allowlisted tools on a trusted server | `mcp-handler` |
 | Receive SEP-3415 events, replay gaps and errors from an MCP server | `mcp-source` |
 | Check access | `cedar-handler` with trusted entities and context |
+| Verify the agent publishing an event | [Agent URI bindings](references/configuration.md#agent_identity) and the [SDK handshake](references/sdk-api.md#agent-identity) |
 | Identify explicit permission and prohibition | `permission-handler` and `prohibition-handler` as independent subscribers |
 | Track a duty and its deadline | `obligation-handler` from assignment through release, fulfillment or expiry |
 | Detect a prohibited act | `violation-handler` on trusted observations |

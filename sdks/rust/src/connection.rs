@@ -5,7 +5,10 @@
 //! - [`EmergentHandler`] - subscribe and publish
 //! - [`EmergentSink`] - subscribe only
 
+mod agent;
 pub mod reconnect;
+
+pub use agent::VerifiedAgent;
 
 use crate::error::ClientError;
 use crate::message::EmergentMessage;
@@ -704,6 +707,23 @@ impl EmergentSource {
         }
     }
 
+    /// Prove the agent's identity on this socket before publishing or subscribing.
+    /// Repeat on each new connection. The callback signs the checked challenge
+    /// transcript with the attested Ed25519 key and returns the raw signature.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid input, refusal, malformed response or timeout.
+    /// Discard the connection on failure or cancellation.
+    pub async fn authenticate_agent(
+        &self,
+        audience: &str,
+        token: &str,
+        sign: impl FnOnce(&[u8]) -> [u8; 64],
+    ) -> Result<VerifiedAgent> {
+        agent::authenticate(&self.client, &self.name, audience, token, sign).await
+    }
+
     /// Queue the start of an indexed stream on this topic. Passing the initiating
     /// message preserves its correlation ID and records its ID as the cause.
     /// Without a correlation ID the publisher generates a fresh one.
@@ -1010,6 +1030,23 @@ impl EmergentHandler {
             has_stream: false,
             watcher,
         }
+    }
+
+    /// Prove the agent's identity on this socket before publishing or subscribing.
+    /// Repeat on each new connection. The callback signs the checked challenge
+    /// transcript with the attested Ed25519 key and returns the raw signature.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid input, refusal, malformed response or timeout.
+    /// Discard the connection on failure or cancellation.
+    pub async fn authenticate_agent(
+        &self,
+        audience: &str,
+        token: &str,
+        sign: impl FnOnce(&[u8]) -> [u8; 64],
+    ) -> Result<VerifiedAgent> {
+        agent::authenticate(&self.client, &self.name, audience, token, sign).await
     }
 
     /// Subscribe to message types and return a stream of incoming messages.
@@ -1527,6 +1564,23 @@ impl EmergentSink {
             subscribed_types: Vec::new(),
             has_stream: false,
         })
+    }
+
+    /// Prove the agent's identity on this socket before publishing or subscribing.
+    /// Repeat on each new connection. The callback signs the checked challenge
+    /// transcript with the attested Ed25519 key and returns the raw signature.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid input, refusal, malformed response or timeout.
+    /// Discard the connection on failure or cancellation.
+    pub async fn authenticate_agent(
+        &self,
+        audience: &str,
+        token: &str,
+        sign: impl FnOnce(&[u8]) -> [u8; 64],
+    ) -> Result<VerifiedAgent> {
+        agent::authenticate(&self.client, &self.name, audience, token, sign).await
     }
 
     /// Convenience method that connects, subscribes, and returns a stream.

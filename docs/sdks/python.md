@@ -4,6 +4,10 @@ The `emergent-client` package provides the Python SDK for building custom Source
 
 For stateless transformations (jq, model calls, data extraction), use the marketplace exec primitives instead. See [Getting Started](../getting-started.md).
 
+If the engine requires a [verified Agent URI](../agent-identity.md), call
+[`authenticate_agent`](../../sdks/py/README.md#authenticate-an-agent)
+immediately after connecting and before subscribing or publishing.
+
 ## Installation
 
 ```bash

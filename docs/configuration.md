@@ -212,8 +212,9 @@ Matching follows the same rule as subscriptions everywhere else: a declared
 entry is either an exact message type or a prefix ending in a single trailing
 `*`, so `publishes = ["metrics.*"]` permits `metrics.cpu`.
 
-Some topics are protocol rather than topology, and are always allowed on the
-operation they belong to, for every client:
+Ordinary clients can use the following protocol topics on the listed
+operation. [Agent identities](#agent-identity) add a login step for bound
+primitives and separate grants for external clients.
 
 | Topic | Operation |
 |-------|-----------|
@@ -247,7 +248,7 @@ is no longer the name a check is made under:
   is a violation in its own right: logged in `"warn"`, refused in `"strict"`. It
   is attributed to the primitive that actually sent it, so `system.error.<name>`
   no longer names a primitive that did nothing wrong.
-- A connection the engine could not tie to a primitive may use the protocol
+- An unauthenticated connection the engine could not tie to a primitive may use the protocol
   topics in the table above and nothing else. It cannot borrow a configured
   primitive's name by writing that name into `source`.
 - Subscriptions are checked too, in both modes, because the name comes from the
@@ -306,7 +307,9 @@ nothing, since anything that can open the socket already runs as you. What
 `"strict"` does buy is the other account: the socket is created mode `0660`, so a
 second user in the engine's group can reach it, and `"strict"` is what keeps that
 user out. The impostor is handled by attribution instead, in every mode: an
-unmanaged connection gets the protocol topics and no primitive's name.
+unmanaged connection starts with the protocol topics and no primitive's name.
+An [external agent](#agent-identity) can prove its identity before sending
+any application or protocol messages to gain its configured access.
 
 **What enforcement is for.** It keeps the TOML an accurate description of the
 system: a topic the code uses but the declaration never mentioned is named in a
@@ -461,6 +464,32 @@ A broker acknowledgment cannot confirm subscriber receipt or successful storage.
 
 - `"auto"`: Uses XDG base directories (`$XDG_RUNTIME_DIR/emergent/emergent.sock`)
 - Explicit: Use any valid Unix socket path
+
+## Agent identity
+
+The optional `[agent_identity]` section requires
+`[engine].enforce_declarations = "strict"`. The engine checks this during
+`emergent validate` and startup. Set `authenticate_connections = "strict"` to
+also require same-user credentials from unmanaged processes. Keep the
+socket and the event store private.
+
+| Setting | Meaning |
+| --- | --- |
+| `audience` | Required exact audience for this engine. Tokens must carry it. |
+| `trusted_roots` | Map each canonical trust root to one or more Ed25519 public keys in hex or padded standard base64. Quote dotted names. |
+| `revoked_tokens` | Optional array of denied attestation IDs (`jti`). |
+| `revoked_keys` | Optional array of denied issuer or agent public keys. |
+| `[agent_identity.primitives.<name>]` | Require the existing managed process to prove its `uri` and `capability`. Its declared role and topics still apply. |
+| `[agent_identity.external.<name>]` | Bind a unique external name to `uri` and `capability`. The optional `publishes` and `subscribes` arrays accept exact application topics and default to empty. |
+
+Configure at least one binding. The engine refuses wildcard or `system.*`
+grants for external agents. It automatically permits `system.shutdown` on
+their subscriptions. With this section enabled the engine never falls back
+to a self-reported name, including on systems without `/proc`.
+
+Reserve `metadata.verified_agent` for the engine. It strips client-supplied
+values even when the policy is absent. See [Verify agent identities](agent-identity.md)
+for credential issuance, client code, expiry, revocation and the wire format.
 
 ## Event Store Section
 

@@ -95,6 +95,28 @@ async with await EmergentHandler.connect("order_processor") as handler:
             )
 ```
 
+## Authenticate an agent
+
+When the engine requires an [Agent URI](../../docs/agent-identity.md), connect
+explicitly. Call `authenticate_agent` once before any publish or subscription.
+The callback takes bytes and returns a 64-byte Ed25519 signature. An
+`Ed25519PrivateKey` from `cryptography` provides the required `sign` method.
+
+```python
+from emergent import EmergentSource
+
+async def propose(token, key):
+    async with await EmergentSource.connect("assistant") as source:
+        agent = await source.authenticate_agent("emergent:work", token, key.sign)
+        await source.publish_ack("action.proposed", {"action": "draft_reply"})
+        return agent.uri
+```
+
+Handlers and sinks authenticate the same way before `subscribe`. Read
+`message.verified_agent` for the immediate publisher's verified identity
+or `None`. Trust that record only on messages from a trusted, identity-aware
+engine. Reconnect after failure or expiry and prove possession on every socket.
+
 ## Publishing Messages
 
 Every primitive that can publish supports three calling styles. All three
