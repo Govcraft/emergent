@@ -89,9 +89,9 @@ struct Args {
     #[arg(short, long, global = true, help_heading = "Global Options")]
     verbose: bool,
 
-    /// Log to stdout instead of ~/.local/share/emergent/<name>/emergent.log,
-    /// for containers and supervisors that collect stdout. Also set by
-    /// EMERGENT_LOG_STDOUT=1
+    /// Send logs to stdout for containers and supervisors. The default log
+    /// file is ~/.local/share/emergent/{name}/emergent.log on Linux.
+    /// EMERGENT_LOG_STDOUT=1 also enables stdout logging.
     #[arg(long)]
     log_stdout: bool,
 

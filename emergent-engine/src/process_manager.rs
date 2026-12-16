@@ -312,18 +312,11 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Start all registered primitives in the correct order.
+    /// Start sinks first, then handlers, then sources.
     ///
-    /// Order: Sinks → Handlers → Sources
-    ///
-    /// This ensures that:
-    /// 1. Sinks are ready to receive messages
-    /// 2. Handlers are ready to process messages
-    /// 3. Sources start producing messages
-    ///
-    /// Each tier is waited on before the next one starts, so a slow-starting
-    /// subscriber does not miss the first events. The wait is bounded by
-    /// `ready_timeout`; see [`Self::wait_for_tier`].
+    /// Before starting the next tier, wait for the current tier to subscribe.
+    /// When `[engine].startup_ready_timeout_ms` expires, startup continues
+    /// and late subscribers can miss early events. Zero skips the wait.
     pub async fn start_all(
         &self,
         runtime: &mut ActorRuntime,
