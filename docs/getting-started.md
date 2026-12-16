@@ -337,7 +337,7 @@ Every component fits one of three roles:
 
 **Startup order**: Sinks start first (ready to receive), then Handlers, then Sources (produce only when pipeline is ready).
 
-**Shutdown order**: Sources stop first (no new events), Handlers drain pending work, Sinks flush remaining output. Zero message loss.
+During an orderly shutdown, sources stop first, handlers drain pending work and sinks flush remaining output. A process or connection failure can still interrupt delivery.
 
 These patterns are identical across Rust, TypeScript, Python, and Go. Once you learn the model, you know it in all four languages.
 
@@ -351,6 +351,8 @@ The exec primitives handle most use cases: any CLI tool becomes a pipeline build
 - **Custom protocols**: Binary protocols, streaming connections, or anything beyond stdin/stdout piping.
 - **High-performance processing**: Eliminate per-message process spawn overhead for high-throughput workloads.
 - **Complex async logic**: Long-running connections, concurrent processing, backpressure.
+
+For expensive in-memory state, [opt into connection recovery](sdks/reconnect.md) to survive short socket interruptions. Handlers and sinks can restore their subscriptions. Check for gaps if you need a complete history.
 
 ### Scaffold a Custom Primitive
 

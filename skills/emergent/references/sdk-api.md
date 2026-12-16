@@ -2,6 +2,37 @@
 
 SDKs are available for **Rust**, **Python**, **TypeScript/Deno**, and **Go**.
 
+## Recovering a connection
+
+Use a reconnecting runner when a primitive must keep its in-memory state
+through a short interruption. These helpers are available on `main` after
+0.16.0. Direct clients and ordinary run helpers keep their existing behavior.
+Choose one runner for the primitive's role.
+
+| SDK | Source | Handler | Sink |
+| --- | --- | --- | --- |
+| Rust or Python | `run_reconnecting_source` | `run_reconnecting_handler` | `run_reconnecting_sink` |
+| TypeScript | `runReconnectingSource` | `runReconnectingHandler` | `runReconnectingSink` |
+| Go | `RunReconnectingSource` | `RunReconnectingHandler` | `RunReconnectingSink` |
+
+Start with `ReconnectPolicy` defaults, using `DefaultReconnectPolicy()` in Go.
+The first attempt is immediate. Three additional attempts are shared over
+the entire run, starting at 100 ms and doubling up to a 2 s cap. Each dial
+and handshake has a 30 s deadline. During admission only a typed capacity
+refusal qualifies for retry. A missing socket, access denial, timeout or
+callback error ends the run. Leave engine supervision configured.
+
+Keep application state outside the callback. A source should observe its
+session stop signal, release resources and return success on disconnect.
+A handler or sink needs `resubscribe = true` (`Resubscribe` in Go) to restore
+its exact and wildcard topics after a drop. The callback receives future
+messages. Events can be missed during a gap. The SDK never resends a publish
+whose result is unknown. Start a new stream on a new session. Cancellation,
+explicit close and matching engine shutdown stop recovery.
+
+See the [cross-language guide](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md)
+for time units and examples for each role.
+
 ## Rust SDK (`emergent-client` crate)
 
 ### Helper Functions (Recommended)

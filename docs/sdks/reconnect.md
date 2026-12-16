@@ -1,5 +1,7 @@
 # Recovering a connection
 
+Use an SDK built from this checkout or a release after 0.16.0.
+
 Choose a reconnecting runner when a primitive needs to keep expensive state in
 memory across short interruptions. Direct clients and the original run helpers
 keep their existing behavior. The engine still owns the process lifecycle.

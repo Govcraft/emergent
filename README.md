@@ -473,6 +473,15 @@ func main() {
 }
 ```
 
+### Recovering an SDK connection
+
+A primitive that loads an expensive model or cache can keep it in memory
+across a short connection loss. The opt-in [reconnecting runners](docs/sdks/reconnect.md)
+in Rust, Python, TypeScript and Go share a bounded retry budget across the run.
+Handlers and sinks can restore their original subscriptions. Events missed
+during a gap stay missed, and the SDK never resends an unacknowledged publish.
+Use an SDK built from this checkout or a release after 0.16.0. Existing clients keep their current lifecycle.
+
 ## Building with a Coding Agent
 
 A coding agent left to its defaults will wrap your whole workflow in one `exec-handler` and call it a pipeline. It runs, and it throws away everything the engine gives you: nothing inside that step is observable, extensible, resumable, or swappable.
@@ -515,6 +524,7 @@ The skill is a plain directory with a `SKILL.md` and a `references/` folder, so 
 - **[jev-handler](docs/primitives/jev-handler.md)** -- Typed questions, calibrated answers, routing on confidence
 - **[Streaming delivery](docs/streaming.md)** for incremental results, gap detection and a live test runner
 - **[Configuration](docs/configuration.md)** -- All configuration options
+- **[SDK connection recovery](docs/sdks/reconnect.md)** for retry limits, subscription recovery and gaps in delivery
 - **[SDKs](docs/sdks/)** -- Rust, TypeScript, Python, Go
 - **[Agent Skill](skills/emergent/)** -- Teach a coding agent to build idiomatic topologies
 
