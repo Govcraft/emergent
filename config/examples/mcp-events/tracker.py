@@ -2,14 +2,14 @@
 
 import json
 import sys
-from datetime import datetime, timezone
+import time
 
 
 def issue(number):
     return {
         "name": "issue.opened",
         "eventId": f"docs-{number}",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "data": {"project": "docs", "number": number},
     }
 
@@ -24,12 +24,14 @@ def respond(method, params):
         }
     if method == "events/list":
         return {
-            "events": [{
-                "name": "issue.opened",
-                "delivery": ["poll"],
-                "inputSchema": {"type": "object"},
-                "payloadSchema": {"type": "object"},
-            }]
+            "events": [
+                {
+                    "name": "issue.opened",
+                    "delivery": ["poll"],
+                    "inputSchema": {"type": "object"},
+                    "payloadSchema": {"type": "object"},
+                }
+            ]
         }
     if method == "events/poll":
         return {
