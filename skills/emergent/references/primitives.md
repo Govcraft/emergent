@@ -23,6 +23,7 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [http-source](#http-source-source)
 - [websocket-handler](#websocket-handler-handler)
 - [stream-runner](#stream-runner-handler)
+- [threshold-handler](#threshold-handler-handler)
 - [Durable handlers](#durable-handlers)
 - [llm-handler](#llm-handler-handler)
 - [budget-handler](#budget-handler-handler)
@@ -486,6 +487,40 @@ to carry it.
 
 Use this when the consumer is the bottleneck (rate-limited APIs, LLM calls). Use
 plain fan-out when it is not.
+
+---
+
+## threshold-handler (Handler)
+
+Use a sliding window to report the instant a count crosses a threshold.
+For example, publish `traffic.surged` when at least five different clients
+report errors on the same endpoint in ten seconds and the count is at least
+twice that of the preceding ten seconds. This requires a marketplace build
+newer than 0.16.0.
+
+```toml
+[[handlers]]
+name = "detect-surge"
+path = "~/.local/share/emergent/primitives/bin/threshold-handler"
+args = ["-s", "traffic.observed", "--key", ".endpoint", "--item-key", ".client",
+        "--window-ms", "10000", "--min-count", "5", "--growth-factor", "2",
+        "--publish-as", "traffic.surged"]
+subscribes = ["traffic.observed"]
+publishes = ["traffic.surged", "handler.error"]
+```
+
+Both windows use processing time. An empty previous window still requires
+the minimum count. A crossing can occur during silence when the earlier
+count falls. Read `threshold.key`, `threshold.current` and
+`threshold.previous` on the output. The handler emits once when the
+condition becomes true and re-arms when it becomes false. Use a separate
+`once-handler` for a longer cooldown.
+
+Repeat `--key` for a composite key. Omit `--item-key` to count every item.
+An ordinary payload can be one item or an array. Use `--items .frames`
+for a nested array. To consume indexed SDK streams, set
+`--stream-timeout-ms` and route `handler.error` to an observer. A gap
+resets the affected stream. Windows live in memory and restart empty.
 
 ---
 
