@@ -6,7 +6,10 @@ api_port = 0
 enforce_declarations = "strict"
 
 [event_store]
-retention_days = 1
+retention = "15m"
+max_size = "1GiB"
+prune_interval = "60s"
+json_log = false
 
 [[sources]]
 name = "sky-page"

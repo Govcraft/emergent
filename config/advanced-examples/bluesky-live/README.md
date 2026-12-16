@@ -11,9 +11,10 @@ follow-up results for all viewers.
 
 ## Start the demo
 
-Use Linux, Emergent 0.16.0, Deno 2.5 or later and uv. Run from the Emergent repository root. No Bluesky
-account, GPU or paid service is needed. Prepare the Python handler before starting the engine. On first use,
-uv installs the declared dependencies and the handler caches about 507 MiB of model files from
+Use Linux, Emergent built from this checkout, Deno 2.5 or later and uv. The event store settings require an
+engine after 0.16.0. Run from the Emergent repository root. No Bluesky account, GPU or paid service is needed.
+Prepare the Python handler before starting the engine. On first use, uv installs the declared dependencies and
+the handler caches about 507 MiB of model files from
 [Model2Vec's multilingual Potion model](https://huggingface.co/minishlab/potion-multilingual-128M). Use the
 same user and cache directory when starting the demo. Text analysis runs locally.
 
@@ -37,10 +38,12 @@ emergent --config "$config" --log-stdout
 Open [Bluesky Live](http://127.0.0.1:8860/). Use the loopback IP to match the SSE origin. Allow at least 20
 seconds for the first comparison. To check connectivity, visit [SSE health](http://127.0.0.1:8861/health).
 
-Stop the engine with Ctrl+C when done. The event store retains a day of public events, including raw post
-content and identifiers. A long run can use many gigabytes of disk. The page receives recent highlights,
-activity counts and short post keys. It never downloads media. Public excerpts may contain sensitive text.
-**Hide text** conceals handles and excerpts in the display only.
+Stop the engine with Ctrl+C when done. The event store keeps recent public events, including raw post content
+and identifiers. It targets 15 minutes and 1 GiB of live SQLite data with a check every minute. The duplicate
+JSONL log is disabled. Allow
+[extra space for indexes, WAL and incoming events](../../../docs/configuration.md#plan-disk-space). The page
+receives recent highlights, activity counts and short post keys. It never downloads media. Public excerpts may
+contain sensitive text. **Hide text** conceals handles and excerpts in the display only.
 
 ## Try it
 
@@ -187,9 +190,10 @@ and the sink health endpoint private.
   primitives directory at `/var/lib/starfield/.local/share/emergent/primitives`. Keep the installation
   read-only to the service user. Cache the Deno dependencies and prepare the model as that user before
   starting the service. The unit runs uv and the model offline.
-- Install the systemd units and enable both `starfield.service` and `starfield-history.timer`. The history job
-  is specific to the demo. Once a minute it trims SQLite events older than 15 minutes and truncates the
-  redundant JSONL event logs. Only use it with this isolated, disposable event store.
+- Install and enable `starfield.service`. The engine manages history. For an existing installation, validate
+  the new configuration with the upgraded binary first. Retire `starfield-history.timer` and its one-shot
+  service at cutover so no external job writes the database. Verify that `event_retention.last_success_ms`
+  advances and review any existing JSONL files separately. Disabling the log leaves old files in place.
 - Serve the configured nginx vhost behind a TLS proxy that preserves the host header and streams SSE. The
   default configuration limits simultaneous streams to 100. Check sustained delivery and the available
   bandwidth before increasing that limit.
