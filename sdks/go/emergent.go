@@ -42,4 +42,4 @@
 package emergent
 
 // Version is the SDK version, matching the Emergent release cycle.
-const Version = "0.17.0"
+const Version = "0.18.0"
