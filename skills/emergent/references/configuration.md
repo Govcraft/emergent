@@ -181,9 +181,10 @@ primitive may use the protocol topics and nothing else, so it cannot borrow a
 configured name; and subscriptions are checked, because the name comes from the
 connection rather than the frame. On engine 0.10.10 and earlier none of this
 held, and the engine warned at startup that it was checking self-reported names.
-The walk reads `/proc`; where that is unavailable a connection the engine cannot
-name falls back to the `source` on the message, and the engine says so at
-startup instead.
+The engine checks parent processes through `/proc` on Linux and, from
+0.18.0, `proc_pidinfo` on macOS. If process ancestry is unavailable at
+startup, an unnamed publisher falls back to its claimed `source` unless
+agent identity is enabled. Launch the primitive directly in that case.
 
 When a child exits, every connection admitted under its name is revoked and its
 socket closed. That is usually a no-op, since a primitive takes its own

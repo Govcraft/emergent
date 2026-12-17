@@ -124,9 +124,9 @@ and nothing else. A pid is a primitive only while the engine holds that child as
 live, so a recycled pid cannot inherit a dead primitive's name, and when a child
 exits every connection admitted under its name is revoked through
 `IpcListenerHandle::revoke_connection`, which is what ends a descendant that
-outlived its wrapper. The walk reads `/proc`; where that is unavailable a
-connection the engine cannot name falls back to the `source` on the message and
-the engine says so at startup.
+outlived its wrapper. The walk reads `/proc` on Linux and uses `proc_pidinfo`
+on macOS from 0.18.0. If process ancestry is unavailable at startup, unnamed
+publishers fall back to their claimed source unless agent identity is enabled.
 
 `[engine].authenticate_connections` (`"off"`, `"warn"`, `"strict"`, default
 `"off"`) governs only the peer the engine did not spawn. Resolution itself runs
@@ -238,7 +238,10 @@ The engine starts primitives in dependency order:
 
 Within each tier, primitives start in config order. From 0.14.0 the engine then waits for that tier before starting the next: it holds until every primitive in it that declares `subscribes` has reached the engine over IPC, so a slow-starting consumer no longer misses a source's first event. A primitive that declares no `subscribes`, every source among them, is never waited on. `[engine].startup_ready_timeout_ms` (default 5000) bounds the wait; at the deadline the engine logs a warning naming the primitives it never heard from and starts the next tier anyway, and a primitive that exits or fails during the wait releases its tier at once.
 
-The wait is a real signal, not an inference: the engine's IPC security policy is told about every subscribe before acton registers it, and startup waits on that. It fires whether a primitive asks the engine for its configured `subscribes` or passes its topics in code. What is still approximate is naming the primitive behind a subscribe. Until the engine resolves a peer to the process it spawned, the policy reports the peer's kernel pid and startup matches it against its own children, so a primitive running behind a wrapper that forks (`uv run`, for instance) connects from a grandchild the engine cannot name and costs its tier the deadline.
+The engine observes subscriptions through its IPC policy. A named subscription
+counts whether the SDK discovers its topics or receives them in code. On Linux
+and, from 0.18.0, macOS, this also works when a launcher such as `uv run`
+forks the process that subscribes.
 
 On 0.10.10 and earlier there was no wait at all: a fixed 50 ms pause after each primitive and then the next tier regardless, so any subscriber slower than that missed early messages (Govcraft/emergent#66). A source that publishes the instant it starts (an `exec-source` with no interval) is the usual way to find this out there.
 

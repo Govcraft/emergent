@@ -112,7 +112,10 @@ sqlite_path = "{}"
             .args(["--log-stdout", "--config"])
             .arg(config)
             .stdout(fs::File::create(&log)?)
-            .env("RUST_LOG", "emergent=info")
+            .env(
+                "RUST_LOG",
+                "emergent=info,emergent_engine::ipc_policy=debug,emergent_engine::process_manager=debug",
+            )
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path())
             .env("XDG_CONFIG_DIRS", dir.path())
@@ -343,6 +346,80 @@ async fn ordinary_topologies_keep_working_and_strip_forged_claims() -> anyhow::R
         serde_json::from_str::<Value>(&metadata)?,
         json!({"trace":7})
     );
+    Ok(())
+}
+
+// The shell remains the engine's direct child while the SDK opens the socket.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn wrapped_sink_receives_the_first_source_event() -> anyhow::Result<()> {
+    const RESULT: &str = "EMERGENT_WRAPPED_RESULT";
+    const START: &str = "system.started.probe";
+    if let Some(path) = std::env::var_os(RESULT) {
+        let shell = std::env::var("WRAPPER_PID")?.parse::<i32>()?;
+        assert_eq!(shell, nix::unistd::getppid().as_raw());
+        let mut sink = EmergentSink::connect("wrapped").await?;
+        let mut events = sink.subscribe([START]).await?;
+        let first = timeout(Duration::from_secs(8), events.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("wrapped sink disconnected"))?;
+        assert_eq!(first.message_type.as_str(), START);
+        fs::write(path, std::process::id().to_string())?;
+        // Keep the real connection live while the parent tries its name.
+        timeout(Duration::from_secs(8), events.next()).await?;
+        return Ok(());
+    }
+
+    let fixture = tempfile::tempdir()?;
+    let result = fixture.path().join("received");
+    let engine = Engine::launch(
+        "strict",
+        &format!(
+            r#"
+[[sinks]]
+name = "wrapped"
+path = "/bin/sh"
+args = ["-c", 'export WRAPPER_PID=$$; "$@" & wait "$!"', "wrapper",
+        "{}", "--exact", "wrapped_sink_receives_the_first_source_event", "--nocapture"]
+subscribes = ["{START}"]
+env = {{ {RESULT} = "{}" }}
+
+[[sources]]
+name = "probe"
+path = "/bin/sh"
+args = ["-c", "exit 0"]
+publishes = ["probe.done"]
+"#,
+            std::env::current_exe()?.display(),
+            result.display()
+        ),
+    )
+    .await?;
+    let mut outsider = EmergentSink::connect_to("wrapped", &engine.socket).await?;
+    assert!(outsider.subscribe([START]).await.is_err());
+    let received = timeout(Duration::from_secs(3), async {
+        while !result.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let dir = engine.stop().await?;
+    let log = fs::read_to_string(dir.path().join("engine.log"))?;
+    assert!(received.is_ok(), "missing first source event\n{log}");
+    let child = fs::read_to_string(result)?.parse::<u32>()?;
+    assert!(
+        log.lines()
+            .any(|line| line.contains("Admitted an IPC connection")
+                && line.contains("identity=wrapped ")
+                && line.contains("identity.trusted=true")
+                && line.contains(&format!("peer.pid=Some({child})"))),
+        "missing trusted admission for wrapped child {child}\n{log}"
+    );
+    let (startup, _) = log
+        .split_once("Starting source: probe")
+        .ok_or_else(|| anyhow::anyhow!("probe did not start\n{log}"))?;
+    assert!(startup.contains("sink tier ready after"), "{log}");
+    assert!(!startup.contains("without hearing from"), "{log}");
     Ok(())
 }
 

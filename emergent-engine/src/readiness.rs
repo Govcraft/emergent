@@ -25,22 +25,12 @@
 //! `Ok(())` otherwise, so this signal exists only once the engine's policy is
 //! wired in.
 //!
-//! The policy names the subscriber with a `ConnectionIdentity`. Until
-//! Govcraft/emergent#24 teaches the engine to resolve a peer to a primitive,
-//! every identity is `Unmanaged`, carrying the kernel's peer credentials and
-//! nothing else. [`attribute`] joins the pid in those credentials against the
-//! pids of the children the engine spawned, which is exact for a primitive the
-//! engine launched directly. A peer with no pid, or a pid belonging to a
-//! descendant rather than the spawned process (a `uv` launcher's `python3`),
-//! stays unattributed and falls through to the deadline. Measured on the
-//! polyglot example topology, that is every primitive whose `path` is `uv`:
-//! `uv run` does not exec-replace itself, so the engine's child is the
-//! launcher and the interpreter that connects is its child. Such a primitive
-//! costs its tier the whole deadline until #24 lands. acton reports the pid
-//! through tokio's `UnixStream::peer_cred` (`listener.rs:782-794`) and treats a
-//! platform that declines to report one as `None`
-//! (`subscription_manager.rs:161-167`), so the join is Linux-solid and
-//! degrades to the deadline elsewhere.
+//! The policy passes the identity established at admission. On Linux and
+//! macOS, the engine walks process ancestry, so the interpreter behind a
+//! launcher such as `uv` counts under the launcher's configured name.
+//! For an unnamed peer, [`attribute`] can still match a reported pid to a
+//! direct child. A peer with neither a name nor a matching pid cannot
+//! release another primitive's startup wait.
 //!
 //! [`StartupObserver::note_subscribe`] is called from inside acton's
 //! connection task. It filters and forwards on an unbounded channel, and does
@@ -184,7 +174,7 @@ pub enum ObservedSubscriber {
     /// The policy named the primitive, so no inference is needed.
     Named(String),
     /// The policy had only the kernel's peer credentials, and they carried a
-    /// pid. Every connection looks like this until Govcraft/emergent#24 lands.
+    /// pid.
     Pid(u32),
     /// Neither a name nor a pid. Nothing readiness can attribute.
     Anonymous,
@@ -193,9 +183,8 @@ pub enum ObservedSubscriber {
 /// Name the primitive behind an observed subscribe (pure).
 ///
 /// `children` maps the pid of each process the engine spawned to its configured
-/// name. A pid that is not in it belongs to something the engine did not spawn,
-/// or to a descendant of something it did (a `uv` launcher's `python3`, say),
-/// and cannot be named until #24 resolves ancestry.
+/// name. Descendants reach this function with a name when the resolver can
+/// trace their parent chain. Only direct children can match by pid alone.
 #[must_use]
 pub fn attribute(
     subscriber: &ObservedSubscriber,
@@ -313,8 +302,7 @@ impl SubscribeSignals {
 ///
 /// The name is used directly when the engine established one. Otherwise the
 /// peer's pid is all there is, and [`attribute`] joins it against the children
-/// the engine spawned. Before Govcraft/emergent#24 every identity arrives as
-/// `Unmanaged`, so the pid is the only path in practice.
+/// the engine spawned.
 #[must_use]
 pub fn observed_subscriber(identity: &ConnectionIdentity) -> ObservedSubscriber {
     match identity {

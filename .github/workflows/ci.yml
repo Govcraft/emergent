@@ -31,6 +31,28 @@ jobs:
       - name: Scaffolded Rust primitives compile
         run: cargo test -p emergent-engine --test rust_scaffold_compiles -- --ignored
 
+  macos-identity:
+    name: Wrapped primitive identity (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - run: cargo check --locked -p emergent-engine
+      - run: cargo clippy --locked -p emergent-engine --lib --bin emergent --test agent_identity -- -D warnings
+      - name: Check parent lookup against the kernel
+        run: cargo nextest run --locked -p emergent-engine --lib -E 'test(ipc_identity::)'
+      - name: Verify a wrapped sink receives the first source event under strict enforcement
+        run: cargo nextest run --locked -p emergent-engine --test agent_identity -E 'test(=wrapped_sink_receives_the_first_source_event)'
+
   python:
     name: Python SDK
     runs-on: ubuntu-latest

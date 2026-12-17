@@ -128,12 +128,9 @@ The primitive behind a subscribe is named from the peer's process ancestry.
 The policy takes the peer's kernel pid and walks it up until it reaches a
 process the engine spawned, so a primitive launched directly is matched on its
 own pid and one running behind a wrapper that forks (`uv run`, for instance) is
-matched on the wrapper's. A `uv`-launched sink now releases its tier in a few
-hundred milliseconds instead of costing the full deadline. On engine 0.10.10 and
-earlier only the exact pid was tried, so such a primitive could not be named and
-waited out the whole deadline (Govcraft/emergent#24). A peer that belongs to no
-primitive at all, or whose platform reports no pid, still cannot be named and is
-not waited for.
+matched on the wrapper's. This works on Linux and, from 0.18.0, macOS.
+A sink behind a launcher can release its startup tier as soon as it subscribes.
+A connection the engine cannot identify cannot release another primitive's wait.
 
 **Shutdown timing:** both windows are deadlines, not sleeps. A phase moves on the
 moment every one of its primitives has exited, so a topology of well-behaved
@@ -278,17 +275,23 @@ DEBUG Revoked a connection primitive="orphan" connection=6
 INFO  Revoked 1 IPC connection(s) after orphan (pid 63708) exited
 ```
 
-**Where process ancestry is not available.** The walk reads `/proc`. On a
-platform without it the first step still works, since a primitive that connects
-directly is matched by pid against the engine's own children, but a primitive
-behind a forking wrapper cannot be named. There, for a connection it could not
-name, the engine takes the `source` on the message as the name to check, and
-says so at startup when enforcement is on:
+**Running a primitive through a launcher.** On Linux the engine reads
+`/proc/<pid>/stat`. Starting with 0.18.0, Emergent uses `proc_pidinfo` to look
+up parent processes on macOS. Keep the launcher alive while its children
+are connected. If a launcher exits, the engine revokes their connections.
 
-```
-WARN This platform does not report process ancestry, so a connection the engine
-     cannot name is checked against the source on the message
-```
+To check a wrapped sink, set `RUST_LOG=emergent=debug` and start the engine
+with `--log-stdout`. Find the sink's name in an `Admitted an IPC connection`
+line with `identity.trusted=true`. The `sink tier ready` line should precede
+the first `Starting source` line. This identifies the process that connected.
+[Agent identity](agent-identity.md) separately verifies a signed credential.
+
+If the engine cannot read its own process ancestry at startup, it still
+recognizes direct children by process ID. With declaration enforcement enabled
+it warns that unnamed connections fall back to checking the publisher's
+claimed source. Their subscriptions are limited to protocol topics. With
+`[agent_identity]` configured, the engine disables that fallback. Launch
+primitives directly on systems without process ancestry.
 
 **Denying peers the engine did not spawn.** Identity resolution runs whatever
 `authenticate_connections` says, because declaration enforcement and startup
@@ -504,7 +507,7 @@ socket and the event store private.
 Configure at least one binding. The engine refuses wildcard or `system.*`
 grants for external agents. It automatically permits `system.shutdown` on
 their subscriptions. With this section enabled the engine never falls back
-to a self-reported name, including on systems without `/proc`.
+to a self-reported name, even if process ancestry is unavailable.
 
 Reserve `metadata.verified_agent` for the engine. It strips client-supplied
 values even when the policy is absent. See [Verify agent identities](agent-identity.md)

@@ -12,14 +12,13 @@
 //! answer is one hash lookup. They are not the same when the configured `path`
 //! is a launcher: `uv run python -m app` leaves `uv` as the engine's child and
 //! the interpreter, a grandchild, is what opens the socket. So
-//! [`resolve_ancestry`] walks up `/proc/<pid>/stat` from the peer until it
+//! [`resolve_ancestry`] walks up the process tree from the peer until it
 //! reaches a pid the engine recorded, and gives up at the engine itself, at pid
 //! 1, at the first parent the lookup cannot supply, or after
 //! [`MAX_ANCESTRY_DEPTH`] steps.
 //!
 //! [`resolve_ancestry`] is pure: the parent lookup and the child table are both
-//! arguments. [`proc_parent_of`] is the real reader and the only part that
-//! touches the filesystem.
+//! arguments. Only [`proc_parent_of`] asks the operating system for a parent.
 //!
 //! # Why a recycled pid cannot become a primitive
 //!
@@ -47,10 +46,10 @@
 //! [`resolve_ancestry`], and the case where the table no longer holds the child
 //! is tested there.
 //!
-//! # Where there is no `/proc`
+//! # Where process ancestry is unavailable
 //!
-//! [`proc_parent_of`] reports no parent on a platform without `/proc`, which
-//! collapses the walk to a direct pid match. A primitive the engine exec'd
+//! [`proc_parent_of`] uses `proc_pidinfo` on macOS and `/proc` on Linux. If
+//! neither is available, only direct pid matches work. A primitive the engine exec'd
 //! itself still resolves by name; one behind a launcher such as `uv` resolves
 //! as [`ConnectionIdentity::Unmanaged`]. [`ancestry_available`] is how the rest
 //! of the engine finds out, so that enforcement can keep the weaker
@@ -297,20 +296,51 @@ pub fn resolve_ancestry(
     Resolution::Foreign
 }
 
-/// Read a process's parent from `/proc`, where `/proc` exists.
-///
-/// On Linux this is `/proc/<pid>/stat` field 4. Everywhere else it reports no
-/// parent, which collapses the walk to a direct pid match. See the module docs
-/// for what that costs.
+/// Read a process's parent from field 4 of `/proc/<pid>/stat` where available.
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn proc_parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parent_pid_from_stat(&stat)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parent_pid_from_stat(stat: &str) -> Option<u32> {
     // Field 2 is the executable name in parentheses and may itself contain
     // spaces and parentheses, so the fields after it are counted from the LAST
     // ')'. Splitting from the start would read part of the name as the ppid.
     let after_comm = stat.rsplit_once(')')?.1;
     // After the name come: state, ppid, ...
     after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Read a process's parent from the kernel's BSD process record on macOS.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn proc_parent_of(pid: u32) -> Option<u32> {
+    use nix::libc;
+    use std::mem::{MaybeUninit, size_of};
+
+    let process = libc::pid_t::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let mut record = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    // SAFETY: PROC_PIDTBSDINFO writes one proc_bsdinfo. The buffer is aligned,
+    // writable and exactly the advertised length for the duration of the call.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            process,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            record.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: The kernel reported a complete record. All fields are integers.
+    let record = unsafe { record.assume_init() };
+    (record.pbi_pid == pid).then_some(record.pbi_ppid)
 }
 
 /// Whether this platform can tell the engine a process's parent.
@@ -850,31 +880,28 @@ mod tests {
     }
 
     // ========================================================================
-    // Reading /proc
+    // Kernel parent lookup
     // ========================================================================
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_real_proc_reader_finds_this_processs_parent() {
-        let Some(parent) = proc_parent_of(std::process::id()) else {
-            // No /proc: the documented degradation, not a failure.
-            assert!(!ancestry_available());
-            return;
-        };
-        assert!(parent > 0, "a running process has a parent");
+    fn kernel_parent_matches_getppid() {
+        let parent = u32::try_from(nix::unistd::getppid().as_raw()).ok();
+        assert_eq!(proc_parent_of(std::process::id()), parent);
         assert!(ancestry_available());
+        assert_eq!(proc_parent_of(u32::MAX), None);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_process_name_containing_spaces_and_parens_does_not_confuse_the_parser() {
         // Field 2 is free-form, so the fields after it are counted from the
         // LAST ')'. This is the parsing `proc_parent_of` does, over a line
         // /proc could really produce for a process named "my app (v2) :)".
         let stat = "4242 (my app (v2) :)) S 777 4242 4242 0 -1 4194304 1 0";
-        let ppid: Option<u32> = stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-            .and_then(|field| field.parse().ok());
-        assert_eq!(ppid, Some(777));
+        assert_eq!(parent_pid_from_stat(stat), Some(777));
+        assert_eq!(parent_pid_from_stat("4242 (incomplete) S"), None);
+        assert_eq!(parent_pid_from_stat("4242 (malformed) S -1"), None);
     }
 
     // ========================================================================
