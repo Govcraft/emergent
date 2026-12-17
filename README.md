@@ -45,11 +45,9 @@ bind. Suppose a prompt injection persuades the agent to publish
 `authorization.granted` itself. The agent receives `ACCESS_DENIED`. No grant
 reaches the tool or the event history. The engine records the attempt locally
 and publishes `system.error.<name>` with the reason and the IDs the agent
-supplied. On Linux the engine identifies each connection by
-tracing it to a process it started, not from anything the agent sends, so
-the agent cannot pass itself off as the policy.
-On macOS that holds for a process the engine starts directly; one behind a
-launcher such as `uv run` falls back to the name it reports.
+supplied. The engine identifies each connection by tracing it to a
+process it started, not from anything the agent sends, so the agent cannot
+pass itself off as the policy.
 [Verified Agent URIs](docs/agent-identity.md) extend the check to agents that
 run outside the engine.
 
