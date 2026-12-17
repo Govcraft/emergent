@@ -11,6 +11,7 @@
 //! | `system.started.<name>` | [`SystemEventPayload`] | Primitive connected |
 //! | `system.stopped.<name>` | [`SystemEventPayload`] | Primitive disconnected |
 //! | `system.error.<name>` | [`SystemEventPayload`] | Primitive failed |
+//! | `system.error.<name>` | [`serde_json::Value`] | Named declaration refusal (`kind = "rejection"` since engine 0.18) |
 //! | `system.shutdown` | [`SystemShutdownPayload`] | Graceful shutdown signal |
 //!
 //! # Example
@@ -40,6 +41,9 @@ use std::fmt;
 ///
 /// This struct provides typed access to the information broadcast by the
 /// Emergent engine when primitives start, stop, or encounter errors.
+/// For `system.error.*`, check the payload's `kind` before decoding.
+/// Strict declaration refusals have a separate payload with `kind = "rejection"`
+/// from engine 0.18. Earlier refusals omitted `kind`.
 ///
 /// # Fields
 ///

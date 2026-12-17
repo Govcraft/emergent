@@ -199,7 +199,7 @@ bind:
 |-------|--------|
 | `"off"` (default) | Nothing is checked. Exactly the 0.10.10 behavior, and the engine does not install a security policy at all. |
 | `"warn"` | An operation outside the declarations logs at WARN, naming the primitive, the operation and the message type. It still goes through. |
-| `"strict"` | The same log line, and the publish is refused: it is neither stored nor forwarded, `publish_ack` fails with an `ACCESS_DENIED` error carrying the engine's explanation, and the engine emits `system.error.<name>` describing the rejection. A subscribe to an undeclared topic is refused the same way. |
+| `"strict"` | The engine blocks the publish before routing or storing the submitted message. `publish_ack` returns `ACCESS_DENIED` with the reason. For a named primitive, the engine records a [redacted attempt](refusals.md) locally and emits `system.error.<name>`. A refused subscription produces just the error report. |
 
 The default is `"off"` because turning enforcement on can stop messages a
 working topology depends on. The shipped example configurations are clean under
@@ -334,18 +334,35 @@ publish_ack ERR   'proof' tried to publish 'proof.undeclared', which is not in i
 A subscribe request is applied all or nothing, so a batch containing one
 undeclared topic is refused whole and the denial names that topic.
 
-The same sentence is in the engine log and in the `system.error.<name>` payload:
+The engine logs the same sentence and includes it in the `system.error.proof`
+payload. This example shows a publish with all three IDs.
 
 ```json
-{"primitive":"proof","operation":"publish","message_type":"proof.undeclared",
- "reason":"'proof' tried to publish 'proof.undeclared', which is not in its declared publishes list",
- "mode":"strict"}
+{
+  "kind": "rejection",
+  "primitive": "proof",
+  "operation": "publish",
+  "message_type": "proof.undeclared",
+  "reason": "'proof' tried to publish 'proof.undeclared', which is not in its declared publishes list",
+  "mode": "strict",
+  "rejected_message_id": "msg_01ma2gs9xdfy9vkzp2vfzc61zk",
+  "rejected_correlation_id": "cor_01ma2gs9xcf8g9rjwpyc2kx1st",
+  "rejected_causation_id": "msg_01ma2gs9xcf8g9rjwpxzvy8pb7"
+}
 ```
 
-A sink already subscribed to `system.error.*` sees rejections without
-subscribing to anything new. A rejection on a connection the engine could not tie to a
-primitive has no primitive to attribute an event to, so it stays in the log,
-where the peer pid is.
+An existing `system.error.*` subscriber can check `kind`. Primitive failures
+use `source`, `handler` or `sink`. Declaration refusals use `rejection`.
+Each absent or invalid submitted ID becomes JSON `null` independently.
+A refused `subscribe` has all three set to `null` and no envelope links.
+A refusal the engine cannot attribute to a primitive stays in the engine log.
+
+On a refused publish, the report inherits the submitted correlation ID.
+Its own `causation_id` points to an engine-generated `system.attempt.<name>`
+in the local event store. The attempt carries the submitted parent ID.
+The engine reserves that topic even when enforcement is off. Neither the
+submitted body nor metadata is copied to either record. See
+[Trace a refused publish](refusals.md) for a query and the limits of these IDs.
 
 **Which hosts the HTTP API answers to:** the API binds `127.0.0.1` and sends no
 `Access-Control-Allow-Origin`, which keeps other machines and other origins out.
@@ -862,7 +879,7 @@ The engine publishes lifecycle events:
 |-------|------|
 | `system.started.<name>` | Primitive connected |
 | `system.stopped.<name>` | Primitive disconnected |
-| `system.error.<name>` | Primitive failed |
+| `system.error.<name>` | A primitive failed or the engine refused a named publish or subscribe. Check `payload.kind`. |
 | `system.restarted.<name>` | Primitive respawned by its restart policy |
 | `system.shutdown.requested` | Shutdown requested -- cleanup window before teardown |
 | `system.shutdown` | Graceful shutdown in progress (intercepted by SDK) |

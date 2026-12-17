@@ -553,9 +553,11 @@ subscribe to:
 | `system.started.<name>`    | `SystemEventPayload`   | Primitive started             |
 | `system.stopped.<name>`    | `SystemEventPayload`   | Primitive stopped             |
 | `system.error.<name>`      | `SystemEventPayload`   | Primitive failed              |
+| `system.error.<name>`      | `dict`                 | Strict declaration refusal    |
 | `system.shutdown`          | `SystemShutdownPayload`| Engine shutting down          |
 
-Use the typed payload classes for safe access:
+Check the payload's `kind` before decoding a failure. Engine 0.18 tags
+declaration refusals as `rejection`. Earlier refusals omitted `kind`.
 
 ```python
 from emergent import SystemEventPayload
@@ -564,7 +566,9 @@ if msg.message_type.startswith("system.started."):
     event = msg.payload_as(SystemEventPayload)
     print(f"{event.name} ({event.kind}) started with PID {event.pid}")
 
-if msg.message_type.startswith("system.error."):
+if msg.message_type.startswith("system.error.") and msg.payload.get("kind") in (
+    "source", "handler", "sink"
+):
     event = msg.payload_as(SystemEventPayload)
     if event.is_error():
         print(f"{event.name} failed: {event.error}")

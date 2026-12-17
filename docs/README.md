@@ -27,6 +27,7 @@ To write a custom primitive, choose [Rust](sdks/rust.md), [Python](sdks/python.m
 - [Subscribe to MCP events](primitives/mcp-events.md) and alert on a burst of activity.
 - [Send workflow alerts to Claude Code](primitives/agent-events.md) while keeping raw telemetry private.
 - [Verify who published an event](agent-identity.md) and [check what that agent may do](../config/examples/deontic/README.md).
+- [Trace a refused publish](refusals.md) back to a run and the proposal the agent named.
 - [Test a tool-using agent](../config/examples/calendar-agent/README.md) with simulated calendars.
 
 For coding assistants, the [Emergent skill](../skills/emergent/SKILL.md) includes

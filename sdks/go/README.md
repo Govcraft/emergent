@@ -519,9 +519,12 @@ subscribe to:
 | `system.started.<name>`    | `SystemEventPayload`      | Primitive started       |
 | `system.stopped.<name>`    | `SystemEventPayload`      | Primitive stopped       |
 | `system.error.<name>`      | `SystemEventPayload`      | Primitive failed        |
+| `system.error.<name>`      | `map[string]any`          | Strict declaration refusal |
 | `system.shutdown`          | `SystemShutdownPayload`   | Engine shutting down    |
 
-Use the typed payload structs for safe access:
+Engine 0.18 tags declaration refusals with `kind` set to `rejection`.
+Earlier refusals omitted `kind`. The lifecycle helper below handles primitive
+failures. Decode `msg.Payload` separately to read the refusal's submitted IDs.
 
 ```go
 if strings.HasPrefix(string(msg.MessageType), "system.started.") {

@@ -39,11 +39,13 @@ use acton_reactive::ipc::{
     IpcAccessDenied, IpcAdmission, IpcConnectionContext, IpcConnectionInfo, IpcEnvelope,
     IpcIdentity, IpcOperation, IpcSecurityPolicy,
 };
+use emergent_client::{MAX_PATTERN_LEN, VerifiedAgent, types::PrimitiveName};
 use tracing::{debug, warn};
 
 use crate::agent_identity::{AgentConnection, AgentPolicy};
 use crate::declarations::{
-    Checked, DeclarationTable, Enforcement, EnforcementMode, Operation, RejectionReport,
+    ATTEMPT_PREFIX, Checked, DeclarationTable, Enforcement, EnforcementMode, Operation,
+    RejectionReport,
 };
 use crate::ipc_identity::{ConnectionIdentity, IdentityResolver};
 
@@ -176,6 +178,14 @@ impl PolicyObserver for Observers {
     }
 }
 
+/// Borrowed only during the synchronous policy check. The outer transport
+/// correlation identifies an IPC request and must never become a run ID.
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Publish(&'a serde_json::Value, Option<&'a VerifiedAgent>),
+    Subscribe,
+}
+
 /// Holds every connection to what its primitive declared.
 pub struct EnginePolicy {
     agents: Option<Arc<AgentPolicy>>,
@@ -267,10 +277,26 @@ impl EnginePolicy {
         identity: &ConnectionIdentity,
         checked: Checked,
         name: Option<&str>,
-        operation: Operation,
+        request: Request<'_>,
         message_type: &str,
     ) -> Result<(), IpcAccessDenied> {
-        let report = RejectionReport::new(
+        let operation = match request {
+            Request::Publish(..) => Operation::Publish,
+            Request::Subscribe => Operation::Subscribe,
+        };
+        // Authorization precedes deserialization. Check untrusted fallback
+        // names and keep control characters out of the diagnostic. The SDK
+        // limits wildcard patterns by length, not exact topic names.
+        let name =
+            name.filter(|n| n.len() <= PrimitiveName::MAX_LENGTH && PrimitiveName::new(*n).is_ok());
+        let message_type = if (message_type.len() > MAX_PATTERN_LEN && message_type.contains('*'))
+            || message_type.contains(char::is_control)
+        {
+            "<invalid or oversized topic>"
+        } else {
+            message_type
+        };
+        let mut report = RejectionReport::new(
             checked.verdict,
             name.unwrap_or(&identity.to_string()),
             operation,
@@ -295,12 +321,16 @@ impl EnginePolicy {
                 // `system.error.<name>` is attributed to a primitive. A
                 // refusal that could not be tied to one has no name to
                 // attribute the event to, so it stays in the log above.
-                if let (Some(rejections), true) = (self.rejections.as_ref(), name.is_some())
-                    && rejections.send(report.clone()).is_err()
-                {
-                    debug!("Rejection report dropped: the reporting task has stopped");
+                let denied = IpcAccessDenied::new(report.reason.clone());
+                if let (Some(rejections), Some(_)) = (&self.rejections, name) {
+                    if let Request::Publish(inner, agent) = request {
+                        report.record_publish(inner, identity.is_managed(), agent);
+                    }
+                    if rejections.send(report).is_err() {
+                        debug!("Rejection report dropped: the reporting task has stopped");
+                    }
                 }
-                Err(IpcAccessDenied::new(report.reason))
+                Err(denied)
             }
         }
     }
@@ -310,6 +340,7 @@ impl EnginePolicy {
         &self,
         identity: &ConnectionIdentity,
         envelope: &IpcEnvelope,
+        agent: Option<&VerifiedAgent>,
     ) -> Result<(), IpcAccessDenied> {
         if envelope.message_type == crate::replay::EventReplay::NAME {
             // No broadcasts, fire-and-forget or stream replies. The broker
@@ -331,6 +362,15 @@ impl EnginePolicy {
         // Anything that is not an Emergent publish is not a declaration
         // question: acton's own traffic passes straight through.
         let Some(message_type) = Self::published_type(envelope) else {
+            // Serde can also decode positional structs. Such a frame has no
+            // named topic to authorize, including for the reserved audit feed.
+            if matches!(
+                envelope.message_type.as_str(),
+                "EmergentMessage" | "SystemEvent"
+            ) && (envelope.payload.is_array() || envelope.payload["inner"].is_array())
+            {
+                return Err(IpcAccessDenied::new("missing publish topic"));
+            }
             return Ok(());
         };
         let claimed = Self::claimed_source(envelope);
@@ -345,6 +385,7 @@ impl EnginePolicy {
             self.unmanaged_names
         };
         let effective = effective_name(identity, claimed, names);
+        let request = Request::Publish(&envelope.payload["inner"], agent);
 
         // A name the engine established is one the message may not contradict.
         // On an unmanaged connection the claim IS the name, so there is
@@ -356,7 +397,7 @@ impl EnginePolicy {
                     identity,
                     source_check,
                     effective.name,
-                    Operation::Publish,
+                    request,
                     message_type,
                 )?;
             }
@@ -366,13 +407,12 @@ impl EnginePolicy {
             .declarations
             .check(effective.name, Operation::Publish, message_type);
         if checked.verdict.is_violation() {
-            self.record(
-                identity,
-                checked,
-                effective.name,
-                Operation::Publish,
-                message_type,
-            )?;
+            self.record(identity, checked, effective.name, request, message_type)?;
+        }
+        // An audit-only topic cannot become an application event, including
+        // on a connection with a wildcard grant or enforcement turned off.
+        if message_type.starts_with(ATTEMPT_PREFIX) {
+            return Err(IpcAccessDenied::new("reserved audit topic"));
         }
         Ok(())
     }
@@ -398,13 +438,7 @@ impl EnginePolicy {
                 .declarations
                 .check(effective.name, Operation::Subscribe, topic);
             if checked.verdict.is_violation() {
-                self.record(
-                    identity,
-                    checked,
-                    effective.name,
-                    Operation::Subscribe,
-                    topic,
-                )?;
+                self.record(identity, checked, effective.name, Request::Subscribe, topic)?;
             }
         }
         self.observer.on_subscribed(identity, topics);
@@ -441,22 +475,25 @@ impl IpcSecurityPolicy for EnginePolicy {
         // this policy. Treating it as unmanaged is the same answer admission
         // would have given it.
         let unidentified = ConnectionIdentity::Unmanaged { pid: None, uid: 0 };
-        let identity = if self.agents.is_some() {
+        let (identity, agent) = if self.agents.is_some() {
             let connection = context
                 .identity::<AgentConnection>()
                 .ok_or_else(|| IpcAccessDenied::new("missing agent session"))?;
             let Some(peer) = connection.authorize(&operation)? else {
                 return Ok(());
             };
-            peer
+            (peer, connection.verified_agent())
         } else {
-            context
-                .identity::<ConnectionIdentity>()
-                .unwrap_or(&unidentified)
+            (
+                context
+                    .identity::<ConnectionIdentity>()
+                    .unwrap_or(&unidentified),
+                None,
+            )
         };
 
         match operation {
-            IpcOperation::Request(envelope) => self.authorize_request(identity, envelope),
+            IpcOperation::Request(envelope) => self.authorize_request(identity, envelope, agent),
             IpcOperation::Subscribe(topics) | IpcOperation::SubscribePatterns(topics) => {
                 self.authorize_subscribe(identity, topics)
             }
@@ -673,7 +710,7 @@ mod tests {
             let (policy, recorder) = policy(mode);
             assert!(
                 policy
-                    .authorize_request(&managed("timer"), &publish("timer", "timer.tick"))
+                    .authorize_request(&managed("timer"), &publish("timer", "timer.tick"), None)
                     .is_ok(),
                 "mode {mode}"
             );
@@ -690,8 +727,11 @@ mod tests {
         ];
         for (mode, allowed, reports) in cases {
             let (policy, recorder) = policy(mode);
-            let decision =
-                policy.authorize_request(&managed("timer"), &publish("timer", "timer.undeclared"));
+            let decision = policy.authorize_request(
+                &managed("timer"),
+                &publish("timer", "timer.undeclared"),
+                None,
+            );
             assert_eq!(decision.is_ok(), allowed, "mode {mode}");
             assert_eq!(recorder.seen().len(), reports, "mode {mode}");
         }
@@ -704,7 +744,7 @@ mod tests {
         let (policy, _) = policy(EnforcementMode::Strict);
         let policy = policy.naming_unmanaged(UnmanagedNames::Claimed);
         let denied = denial(
-            policy.authorize_request(&unmanaged(), &publish("timer", "timer.undeclared")),
+            policy.authorize_request(&unmanaged(), &publish("timer", "timer.undeclared"), None),
             "an undeclared publish is refused whatever the connection",
         );
         assert_eq!(
@@ -717,7 +757,7 @@ mod tests {
     fn a_managed_publish_may_not_name_a_source_other_than_its_own_connection() {
         let (policy, _) = policy(EnforcementMode::Strict);
         let denied = denial(
-            policy.authorize_request(&managed("timer"), &publish("console", "timer.tick")),
+            policy.authorize_request(&managed("timer"), &publish("console", "timer.tick"), None),
             "a spoofed source is refused on a managed connection",
         );
         assert!(denied.contains("named a different source"), "{denied}");
@@ -730,7 +770,7 @@ mod tests {
         // spawned timer itself and would have named the connection.
         let (policy, _) = policy(EnforcementMode::Strict);
         let denied = denial(
-            policy.authorize_request(&unmanaged(), &publish("timer", "timer.tick")),
+            policy.authorize_request(&unmanaged(), &publish("timer", "timer.tick"), None),
             "an outside process may not publish as 'timer'",
         );
         assert!(denied.contains("could not tie"), "{denied}");
@@ -741,7 +781,7 @@ mod tests {
         let (policy, _) = policy(EnforcementMode::Strict);
         let policy = policy.naming_unmanaged(UnmanagedNames::Claimed);
         let denied = denial(
-            policy.authorize_request(&unmanaged(), &publish("intruder", "anything.at.all")),
+            policy.authorize_request(&unmanaged(), &publish("intruder", "anything.at.all"), None),
             "an unconfigured name is refused",
         );
         assert!(
@@ -754,7 +794,7 @@ mod tests {
     fn a_publish_claiming_nothing_at_all_is_refused_in_strict() {
         let (policy, _) = policy(EnforcementMode::Strict);
         let denied = denial(
-            policy.authorize_request(&unmanaged(), &publish("", "anything.at.all")),
+            policy.authorize_request(&unmanaged(), &publish("", "anything.at.all"), None),
             "a connection offering no name is refused",
         );
         assert!(denied.contains("could not tie"), "{denied}");
@@ -770,7 +810,7 @@ mod tests {
         );
         assert!(
             policy
-                .authorize_request(&managed("timer"), &envelope)
+                .authorize_request(&managed("timer"), &envelope, None)
                 .is_ok()
         );
         assert!(recorder.seen().is_empty());
@@ -781,7 +821,7 @@ mod tests {
         let (policy, recorder) = policy(EnforcementMode::Strict);
         assert!(
             policy
-                .authorize_request(&unmanaged(), &publish("", "system.request.topology"))
+                .authorize_request(&unmanaged(), &publish("", "system.request.topology"), None)
                 .is_ok(),
             "a CLI or topology viewer keeps working under strict"
         );
@@ -899,10 +939,14 @@ mod tests {
         );
         let refused = |frame: &IpcEnvelope| {
             policy
-                .authorize_request(&managed("console"), frame)
+                .authorize_request(&managed("console"), frame, None)
                 .is_err()
         };
-        assert!(policy.authorize_request(&unmanaged(), &frame).is_err());
+        assert!(
+            policy
+                .authorize_request(&unmanaged(), &frame, None)
+                .is_err()
+        );
         frame.expects_stream = true;
         assert!(refused(&frame));
         frame.expects_stream = false;
@@ -922,6 +966,117 @@ mod tests {
     }
 
     #[test]
+    fn only_strict_publishes_capture_inner_ids_and_trust_the_connection() -> anyhow::Result<()> {
+        use crate::messages::{CorrelationId, MessageId};
+        use serde_json::json;
+        let id = MessageId::new();
+        let run = CorrelationId::new();
+        let parent = MessageId::new();
+        let mut frame = publish("spoofed", "timer.tick");
+        frame.correlation_id = CorrelationId::new().to_string();
+        frame.payload["inner"] = json!({
+            "source": "spoofed", "message_type": "timer.tick", "id": id,
+            "correlation_id": run, "causation_id": parent, "payload": "secret",
+            "metadata": {"verified_agent":{"uri":"spoofed"},"source_verified":false}
+        });
+        for mode in [
+            EnforcementMode::Off,
+            EnforcementMode::Warn,
+            EnforcementMode::Strict,
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let policy = policy(mode).0.reporting_to(tx);
+            let result = policy.authorize_request(&managed("timer"), &frame, None);
+            if mode == EnforcementMode::Strict {
+                assert!(result.is_err());
+                let events = rx.try_recv()?.events()?;
+                let records: Vec<_> = events.records().collect();
+                let [attempt, error] = records.as_slice() else {
+                    anyhow::bail!("expected a pair")
+                };
+                assert_eq!(attempt.message_type.as_str(), "system.attempt.timer");
+                assert_eq!(attempt.payload["source_verified"], true);
+                assert_eq!(attempt.payload["verified_agent"], json!(null));
+                assert_eq!(attempt.causation_id, Some((&parent).into()));
+                assert_eq!(error.payload["rejected_message_id"], id.to_string());
+                assert_eq!(error.payload["rejected_correlation_id"], run.to_string());
+                assert_eq!(error.payload["rejected_causation_id"], parent.to_string());
+                assert_eq!(error.causation_id, Some((&attempt.id).into()));
+                assert_eq!(error.correlation_id.as_ref(), Some(&run));
+                assert_eq!(attempt.correlation_id, error.correlation_id);
+                let text = serde_json::to_string(&records)?;
+                assert!(!text.contains("secret") && !text.contains("spoofed"));
+            } else {
+                assert!(result.is_ok());
+            }
+            assert!(rx.try_recv().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unmanaged_name_is_a_claim_even_when_declarations_use_it() -> anyhow::Result<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let policy = policy(EnforcementMode::Strict)
+            .0
+            .naming_unmanaged(UnmanagedNames::Claimed)
+            .reporting_to(tx);
+        let frame = publish("timer", "timer.undeclared");
+        assert!(
+            policy
+                .authorize_request(&unmanaged(), &frame, None)
+                .is_err()
+        );
+        let events = rx.try_recv()?.events()?;
+        let attempt = events
+            .records()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("missing attempt"))?;
+        assert_eq!(attempt.payload["source_verified"], false);
+        assert_eq!(
+            events.report().payload.get("rejected_message_id"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(events.report().correlation_id, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_valid_exact_topic_keeps_its_name_beyond_the_wildcard_limit() -> anyhow::Result<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let policy = policy(EnforcementMode::Strict).0.reporting_to(tx);
+        let topic = format!("timer.{}", "x".repeat(MAX_PATTERN_LEN));
+        let request = publish("timer", &topic);
+        assert!(
+            policy
+                .authorize_request(&managed("timer"), &request, None)
+                .is_err()
+        );
+        assert_eq!(rx.try_recv()?.message_type, topic);
+        Ok(())
+    }
+
+    #[test]
+    fn audit_topics_are_reserved_even_without_declaration_enforcement() {
+        let (policy, _) = policy(EnforcementMode::Off);
+        for wire in ["EmergentMessage", "SystemEvent"] {
+            let mut frame = publish("timer", "system.attempt.timer");
+            frame.message_type = wire.into();
+            assert!(
+                policy
+                    .authorize_request(&managed("timer"), &frame, None)
+                    .is_err()
+            );
+            frame.payload = serde_json::json!([frame.payload["inner"]]);
+            assert!(
+                policy
+                    .authorize_request(&managed("timer"), &frame, None)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn a_rejection_that_names_nobody_is_logged_and_not_reported_as_an_event() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let policy = EnginePolicy::new(
@@ -934,7 +1089,11 @@ mod tests {
         // Named: reported, so a sink on system.error.* sees it.
         assert!(
             policy
-                .authorize_request(&managed("timer"), &publish("timer", "timer.undeclared"))
+                .authorize_request(
+                    &managed("timer"),
+                    &publish("timer", "timer.undeclared"),
+                    None
+                )
                 .is_err()
         );
         match rx.try_recv() {
@@ -945,7 +1104,7 @@ mod tests {
         // Unnamed: there is no primitive to attribute an event to.
         assert!(
             policy
-                .authorize_request(&unmanaged(), &publish("", "anything.at.all"))
+                .authorize_request(&unmanaged(), &publish("", "anything.at.all"), None)
                 .is_err()
         );
         assert!(

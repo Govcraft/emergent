@@ -39,6 +39,10 @@ pub enum EventStoreError {
     #[error("Event store not initialized")]
     NotInitialized,
 
+    /// A new audit record collided, or an ordinary insert would replace evidence.
+    #[error("Event ID collision with protected refusal evidence")]
+    ProtectedId,
+
     #[error("Lock poisoned: {0}")]
     LockPoisoned(String),
 }

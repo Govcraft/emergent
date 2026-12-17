@@ -371,7 +371,11 @@ async fn managed_proof_requires_both_child_identity_and_key() -> anyhow::Result<
             .await?;
         assert!(
             source
-                .publish_ack(EmergentMessage::new("authorization.granted"))
+                .publish_ack(
+                    EmergentMessage::new("authorization.granted")
+                        .with_payload("private input")
+                        .with_metadata(json!({"verified_agent":{"uri":"forged"}}))
+                )
                 .await
                 .is_err()
         );
@@ -433,6 +437,164 @@ env = {{ {FIXTURE} = "{}" }}
     )?;
     assert_eq!(topic, TOPIC);
     assert_eq!(uri, URI);
+    // Only the authenticated declaration violation reaches the reporter.
+    // A pre-login refusal carries no identity that the engine can vouch for.
+    let (attempt, error): (String, String) = db.query_row(
+        "SELECT a.payload_json, e.payload_json FROM events a JOIN events e ON e.causation_id=a.id
+         WHERE a.message_type='system.attempt.worker' AND e.message_type='system.error.worker'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let evidence: Value = serde_json::from_str(&attempt)?;
+    assert_eq!(evidence["verified_agent"]["uri"], URI);
+    assert_eq!(evidence["source_verified"], true);
+    assert_eq!(evidence["message_type"], "authorization.granted");
+    assert!(!error.contains(URI));
+    for text in [&attempt, &error] {
+        assert!(
+            !text.contains("forged")
+                && !text.contains("private input")
+                && !text.contains(&peer.token)
+        );
+    }
+    let count: u64 = db.query_row(
+        "SELECT count(*) FROM events WHERE message_type='system.attempt.worker'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+async fn probe_refusals(result: PathBuf) -> anyhow::Result<()> {
+    use emergent_client::types::CorrelationId;
+
+    // Deliberately listen for all three outcomes. Only the error may arrive.
+    let (handler, mut stream) = EmergentHandler::messages(
+        "agent",
+        ["system.error.*", "system.attempt.*", "action.observed"],
+    )
+    .await?;
+    let proposals =
+        [(); 2].map(|()| EmergentMessage::new(TOPIC).with_correlation_id(CorrelationId::new()));
+    for message in &proposals {
+        handler.publish_ack(message.clone()).await?;
+    }
+    let mut live = Vec::new();
+    for parent in proposals.iter().rev() {
+        let attempted = EmergentMessage::new("action.observed")
+            .with_correlation_id_option(parent.correlation_id.as_ref())
+            .with_causation_from_message(&parent.id)
+            .with_payload("private body")
+            .with_metadata(json!({"note":"private metadata"}));
+        assert!(handler.publish_ack(attempted.clone()).await.is_err());
+        let error = timeout(Duration::from_secs(3), stream.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("lost subscription"))?;
+        assert_eq!(error.message_type.as_str(), "system.error.agent");
+        assert_eq!(error.payload["kind"], "rejection");
+        assert_eq!(
+            error.payload["rejected_message_id"],
+            attempted.id.to_string()
+        );
+        assert_eq!(
+            error.payload["rejected_causation_id"],
+            parent.id.to_string()
+        );
+        assert_eq!(
+            error.payload["rejected_correlation_id"],
+            json!(parent.correlation_id)
+        );
+        assert_eq!(error.correlation_id, parent.correlation_id);
+        live.push(error);
+    }
+    // A separate connection exercises an actual denied subscribe after both
+    // publishes. It also gives the live stream an unambiguous final marker.
+    let mut other = EmergentSink::connect("agent").await?;
+    assert!(other.subscribe(["private.topic"]).await.is_err());
+    let error = timeout(Duration::from_secs(3), stream.next())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("lost subscription"))?;
+    assert_eq!(error.payload["operation"], "subscribe");
+    live.push(error);
+    let staging = result.with_extension("pending");
+    fs::write(&staging, serde_json::to_vec(&live)?)?;
+    fs::rename(staging, result)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_refusals_link_each_run_without_delivering_the_attempt() -> anyhow::Result<()> {
+    use emergent_engine::event_store::SqliteEventStore;
+    const FIXTURE: &str = "EMERGENT_REFUSALS_RESULT";
+    if let Some(result) = std::env::var_os(FIXTURE) {
+        return probe_refusals(PathBuf::from(result)).await;
+    }
+    let fixture = tempfile::tempdir()?;
+    let result = fixture.path().join("result.json");
+    let policy = format!(
+        r#"
+[[handlers]]
+name = "agent"
+path = "{}"
+args = ["--exact","strict_refusals_link_each_run_without_delivering_the_attempt","--nocapture"]
+subscribes = ["system.error.*","system.attempt.*","action.observed"]
+publishes = ["{TOPIC}"]
+env = {{ {FIXTURE} = "{}" }}
+"#,
+        std::env::current_exe()?.display(),
+        result.display()
+    );
+    let engine = Engine::launch("strict", &policy).await?;
+    timeout(Duration::from_secs(10), async {
+        while !result.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let dir = engine.stop().await?;
+    let live: Vec<EmergentMessage> = serde_json::from_slice(&fs::read(result)?)?;
+    let db = SqliteEventStore::new(dir.path().join("events.db"))?;
+    assert!(db.query_by_type("action.observed")?.is_empty());
+    assert_eq!(db.query_by_type("system.attempt.agent")?.len(), 2);
+    let errors = db.query_by_type("system.error.agent")?;
+    assert_eq!(json!(errors), json!(live));
+    assert_eq!(errors.len(), 3);
+    assert_eq!(errors[2].causation_id, None);
+    assert_eq!(errors[2].correlation_id, None);
+    assert_eq!(errors[2].payload["kind"], "rejection");
+    for error in &errors[..2] {
+        let run = error
+            .correlation_id
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("lost run"))?;
+        let trace = db.query_by_correlation(&run.to_string())?;
+        let [proposal, attempt, report] = trace.as_slice() else {
+            anyhow::bail!("incomplete trace")
+        };
+        assert_eq!(proposal.message_type.as_str(), TOPIC);
+        assert_eq!(attempt.message_type.as_str(), "system.attempt.agent");
+        assert_eq!(attempt.causation_id, Some((&proposal.id).into()));
+        assert_eq!(report.causation_id, Some((&attempt.id).into()));
+        assert_eq!(report.id, error.id);
+        assert!(attempt.metadata.is_none() && report.metadata.is_none());
+        assert!(!serde_json::to_string(&trace)?.contains("private "));
+    }
+    let mut evidence = Vec::new();
+    for file in fs::read_dir(dir.path().join("logs"))? {
+        let log = fs::read_to_string(file?.path())?;
+        assert!(!log.contains("private body") && !log.contains("private metadata"));
+        for line in log.lines() {
+            let entry: Value = serde_json::from_str(line)?;
+            if entry["message"]["message_type"] == "system.attempt.agent" {
+                evidence.push(entry["message"]["id"].clone());
+            }
+        }
+    }
+    assert_eq!(evidence.len(), 2);
+    for error in &errors[..2] {
+        assert!(evidence.contains(&json!(error.causation_id)));
+    }
     Ok(())
 }
 

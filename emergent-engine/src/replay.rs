@@ -245,6 +245,8 @@ mod tests {
                 "replay_readers = [\"agent\",\"agent\"]",
             ),
             CONFIG.replace("triage.confident", "system.shutdown"),
+            CONFIG.replace("triage.confident", "system.attempt.agent"),
+            CONFIG.replace("triage.confident", "system.error.agent"),
             CONFIG.replace("triage.confident", "triage.*"),
             CONFIG.replace("path = \"bridge\"", "path = \"bridge\"\nenabled = false"),
             CONFIG.replace("\"triage.confident\", \"authorization.granted\"", ""),

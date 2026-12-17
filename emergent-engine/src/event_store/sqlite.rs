@@ -4,9 +4,12 @@
 //! replaying events by time range, message type, or source.
 
 mod maintenance;
+#[cfg(test)]
+mod rejection_tests;
 pub(crate) mod replay;
 
 use super::{EventStore, EventStoreError};
+use crate::declarations::RejectionEvents;
 use crate::messages::{
     CausationId, CorrelationId, EmergentMessage, MessageId, MessageType, PrimitiveName, Timestamp,
 };
@@ -90,7 +93,7 @@ impl SqliteEventStore {
                    timestamp_ms, payload_json, metadata_json
             FROM events
             WHERE message_type = ?
-            ORDER BY timestamp_ms ASC
+            ORDER BY timestamp_ms, rowid
             ",
         )?;
 
@@ -161,7 +164,7 @@ impl SqliteEventStore {
                    timestamp_ms, payload_json, metadata_json
             FROM events
             WHERE correlation_id = ?
-            ORDER BY timestamp_ms ASC
+            ORDER BY timestamp_ms, rowid
             ",
         )?;
 
@@ -297,7 +300,67 @@ fn row_to_message(row: &rusqlite::Row<'_>) -> Result<EmergentMessage, rusqlite::
     })
 }
 
+// The primary key check is sufficient for every new ID. Only a duplicate
+// application ID needs the additional lookup and the legacy REPLACE triggers.
+const INSERT_FRESH: &str = "
+    INSERT INTO events
+    (id, message_type, source, correlation_id, causation_id, timestamp_ms, payload_json, metadata_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING";
+
+const REPLACE_APPLICATION: &str = "
+    INSERT OR REPLACE INTO events
+    (id, message_type, source, correlation_id, causation_id, timestamp_ms, payload_json, metadata_json)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+    WHERE NOT EXISTS (
+        SELECT 1 FROM events WHERE id = ?1 AND source = 'emergent-engine'
+          AND (message_type GLOB 'system.attempt.*' OR message_type GLOB 'system.error.*')
+    )";
+
+/// Bind the same columns for ordinary events and engine-generated evidence.
+fn columns<'a>(
+    id: &'a str,
+    message: &'a EmergentMessage,
+) -> Result<impl rusqlite::Params + 'a, EventStoreError> {
+    Ok((
+        id,
+        message.message_type.as_str(),
+        message.source.as_str(),
+        message.correlation_id.as_ref().map(ToString::to_string),
+        message.causation_id.as_ref().map(ToString::to_string),
+        message.timestamp_ms.as_millis(),
+        serde_json::to_string(&message.payload)?,
+        message
+            .metadata
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?,
+    ))
+}
+
 impl SqliteEventStore {
+    /// Append a redacted attempt and its report in one transaction. A refused
+    /// subscription has only a report. Never replace a row with evidence.
+    ///
+    /// # Errors
+    /// Any failed insert, including an ID collision, rolls back the whole unit.
+    pub fn store_rejection(&self, events: &RejectionEvents) -> Result<(), EventStoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare_cached(INSERT_FRESH)?;
+            for event in events.records() {
+                if insert.execute(columns(&event.id.to_string(), event)?)? != 1 {
+                    return Err(EventStoreError::ProtectedId);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Store the broker's sanitized envelope. A persisted proof of origin
     /// requires an authenticated IPC context, never a client-supplied field.
     ///
@@ -308,22 +371,8 @@ impl SqliteEventStore {
         message: &EmergentMessage,
         context: Option<&acton_reactive::ipc::IpcConnectionContext>,
     ) -> Result<(), EventStoreError> {
-        let payload_json = serde_json::to_string(&message.payload)?;
-        let metadata_json = message
-            .metadata
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-
-        // Convert newtypes to strings for storage
         let id_str = message.id.to_string();
-        let message_type_str = message.message_type.as_str();
-        let source_str = message.source.as_str();
-        let correlation_id_str = message.correlation_id.as_ref().map(ToString::to_string);
-        let causation_id_str = message.causation_id.as_ref().map(ToString::to_string);
-
-        let timestamp_ms = i64::try_from(message.timestamp_ms.as_millis())
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let values = columns(&id_str, message)?;
 
         let conn = self
             .conn
@@ -339,23 +388,16 @@ impl SqliteEventStore {
         } else {
             None
         };
-        // Reuse the compiled insert (including any byte-accounting triggers).
-        conn.prepare_cached(
-            r"
-            INSERT OR REPLACE INTO events
-            (id, message_type, source, correlation_id, causation_id, timestamp_ms, payload_json, metadata_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ",
-        )?.execute(params![
-                id_str,
-                message_type_str,
-                source_str,
-                correlation_id_str,
-                causation_id_str,
-                timestamp_ms,
-                payload_json,
-                metadata_json,
-            ])?;
+        // Subscribers can see both IDs on a report. A later application
+        // publish reusing either ID must not replace or reattribute that row.
+        if conn.prepare_cached(INSERT_FRESH)?.execute(values)? == 0
+            && conn
+                .prepare_cached(REPLACE_APPLICATION)?
+                .execute(columns(&id_str, message)?)?
+                == 0
+        {
+            return Err(EventStoreError::ProtectedId);
+        }
         if let Some((tx, proof)) = attribution {
             replay::record_origin(&tx, &id_str, proof)?;
             tx.commit()?;

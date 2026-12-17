@@ -5,6 +5,10 @@ or follow a correlation across its declared topics. The engine answers only the
 requesting IPC connection. It keeps the request and result out of pub/sub, the
 event log and the HTTP API.
 
+Replay grants cover exact application topics. They exclude all `system.*`
+records, including `system.attempt.<name>` and `system.error.<name>`.
+To [trace a refused publish](refusals.md), use the local SQLite history.
+
 ## Grant a reader
 
 Use engine and marketplace 0.17.0 or later. The

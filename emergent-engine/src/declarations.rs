@@ -10,13 +10,12 @@
 //! configuration and answers each publish with a set lookup plus a scan of the
 //! primitive's wildcard prefixes, which are normally none.
 //!
-//! What this enforces, and what it does not: the key is the message's `source`
-//! field, which the client fills in itself. Enforcement therefore catches an
-//! undeclared topic from a primitive that names itself honestly, which is the
-//! case every typo and every drifted declaration falls into. It does not catch
-//! a client that puts another primitive's name in `source`, because the engine
-//! has no connection identity to check the name against. Issue #24 tracks
-//! authenticating connections by spawned PID, which is what would close that.
+//! The IPC policy supplies the effective name, checks the claimed source
+//! against the admitted connection and records named strict refusals.
+
+mod rejection;
+pub(crate) use rejection::ATTEMPT_PREFIX;
+pub use rejection::{RejectionEvents, RejectionReport, rejection_event_type};
 
 use std::collections::{HashMap, HashSet};
 
@@ -358,51 +357,6 @@ pub fn decide_source(identity: Option<&str>, source: Option<&str>) -> Verdict {
     match (identity, source) {
         (Some(name), Some(claimed)) if claimed != name => Verdict::SourceMismatch,
         _ => Verdict::Declared,
-    }
-}
-
-/// The message type of the event reporting a rejected operation.
-///
-/// `system.error.<name>` is the type the engine already reports a primitive's
-/// failures under, so a sink subscribed to `system.error.*` sees a rejection
-/// without subscribing to anything new.
-#[must_use]
-pub fn rejection_event_type(name: &str) -> String {
-    format!("system.error.{name}")
-}
-
-/// The payload of the `system.error.<name>` event a strict rejection reports.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RejectionReport {
-    /// The primitive the connection was admitted as, or `<unauthenticated>`.
-    pub primitive: String,
-    /// `publish` or `subscribe`.
-    pub operation: String,
-    /// The message type that was refused.
-    pub message_type: String,
-    /// The sentence explaining the refusal, as logged and as replied.
-    pub reason: String,
-    /// The mode in force, always `strict` for a rejection.
-    pub mode: String,
-}
-
-impl RejectionReport {
-    /// Describe one rejected operation.
-    #[must_use]
-    pub fn new(
-        verdict: Verdict,
-        name: &str,
-        operation: Operation,
-        message_type: &str,
-        mode: EnforcementMode,
-    ) -> Self {
-        Self {
-            primitive: name.to_owned(),
-            operation: operation.as_str().to_owned(),
-            message_type: message_type.to_owned(),
-            reason: violation_reason(verdict, name, operation, message_type),
-            mode: mode.as_str().to_owned(),
-        }
     }
 }
 

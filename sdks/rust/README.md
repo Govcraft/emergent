@@ -644,19 +644,23 @@ subscribe to:
 | `system.started.<name>`    | `SystemEventPayload`   | Primitive started             |
 | `system.stopped.<name>`    | `SystemEventPayload`   | Primitive stopped             |
 | `system.error.<name>`      | `SystemEventPayload`   | Primitive failed              |
+| `system.error.<name>`      | `serde_json::Value`    | Strict declaration refusal    |
 | `system.shutdown`          | `SystemShutdownPayload`| Engine shutting down          |
 
-Use the typed payload structs for safe access:
+Check the payload's `kind` before decoding a failure. Engine 0.18 tags
+declaration refusals as `rejection`. Earlier refusals omitted `kind`.
 
 ```rust
-use emergent_client::types::{SystemEventPayload, SystemShutdownPayload};
+use emergent_client::types::SystemEventPayload;
 
 if msg.message_type().as_str().starts_with("system.started.") {
     let event: SystemEventPayload = msg.payload_as()?;
     println!("{} ({}) started", event.name(), event.kind());
 }
 
-if msg.message_type().as_str().starts_with("system.error.") {
+if msg.message_type().as_str().starts_with("system.error.")
+    && matches!(msg.payload()["kind"].as_str(), Some("source" | "handler" | "sink"))
+{
     let event: SystemEventPayload = msg.payload_as()?;
     if let Some(error) = event.error() {
         eprintln!("{} failed: {error}", event.name());

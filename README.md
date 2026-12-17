@@ -11,9 +11,10 @@ was persuaded.
 
 Enforcement can hide an agent's mistakes from an eval that checks only
 outcomes. A blocked attempt never reaches anyone, so the run looks clean.
-Emergent keeps the attempts. Proposals, decisions and the events the engine
-refused land in a SQLite event history, so you can count what the agent
-tried, not only what got through.
+Emergent keeps the attempts. Its SQLite history records proposals,
+decisions and [redacted attempts](docs/refusals.md) to publish events
+outside the agent's permissions. With a run ID you can count what the
+agent tried in each conversation.
 
 Agents are one kind of step. Command-line tools, services and programs in
 Rust, Python, TypeScript or Go connect the same way: each one names the
@@ -41,10 +42,10 @@ whom Cedar denies by default.
 With `enforce_declarations = "strict"` in the
 [engine section](docs/configuration.md#engine-section), those declarations
 bind. Suppose a prompt injection persuades the agent to publish
-`authorization.granted` itself. The engine refuses the publish, so the event
-is neither stored nor delivered. The agent receives `ACCESS_DENIED`, and the
-engine stores and publishes `system.error.<name>` naming the event type it
-tried and the reason. On Linux the engine identifies each connection by
+`authorization.granted` itself. The agent receives `ACCESS_DENIED`. No grant
+reaches the tool or the event history. The engine records the attempt locally
+and publishes `system.error.<name>` with the reason and the IDs the agent
+supplied. On Linux the engine identifies each connection by
 tracing it to a process it started, not from anything the agent sends, so
 the agent cannot pass itself off as the policy.
 On macOS that holds for a process the engine starts directly; one behind a

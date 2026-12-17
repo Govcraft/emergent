@@ -140,10 +140,17 @@ A primitive's `publishes` and `subscribes` lists were advisory up to engine
 listener applied whatever subscription a client asked for. From 0.14.0,
 `enforce_declarations` decides whether they bind. `"warn"` logs an operation
 outside the declarations at WARN, naming the primitive, the operation and the
-message type, and lets it through. `"strict"` also refuses it: a publish is
-neither stored nor forwarded and `publish_ack` fails, a subscribe is not
-applied, the client gets an `ACCESS_DENIED` error carrying the engine's own
-sentence, and the engine emits `system.error.<name>` with the same reason.
+message type, and lets it through. `"strict"` refuses it. The submitted
+publish stays out of storage and delivery, a subscribe fails as a whole,
+and the client gets `ACCESS_DENIED`. For a named primitive the engine
+emits `system.error.<name>` with the same reason.
+
+From engine 0.18, filter these reports on `payload.kind == "rejection"`.
+For a refused publish the report carries the submitted correlation ID and
+points to a redacted `system.attempt.<name>` record in local storage.
+Count only the reports when grading a run. The attempt never reaches
+subscribers. IPC replay excludes both system topics.
+
 Matching uses the same rule as subscriptions, an exact type or a single trailing
 `*`. A subscribe batch is applied all or nothing, so one undeclared topic
 refuses the batch and the denial names it.

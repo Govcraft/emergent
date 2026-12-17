@@ -147,7 +147,7 @@ use emergent_engine::agent_identity::{
 };
 use emergent_engine::api_host::{describe_allowed_hosts, guard_host};
 use emergent_engine::config::{ConfigError, ConfigIssue, EmergentConfig, IssueCode, PathCheck};
-use emergent_engine::declarations::{RejectionReport, rejection_event_type};
+use emergent_engine::declarations::{RejectionEvents, RejectionReport};
 use emergent_engine::event_store::{EventStore, EventStoreError, JsonEventLog, SqliteEventStore};
 use emergent_engine::ipc_identity::{
     AncestryResolver, ConnectionRegistry, SpawnedChildren, ancestry_available,
@@ -248,10 +248,41 @@ impl EventStoreWrapper {
         message: &EmergentMessage,
         ctx: Option<&acton_reactive::ipc::IpcConnectionContext>,
     ) -> Result<(), EventStoreError> {
-        let primary = self.sqlite.store_ingress(message, ctx);
+        self.mirror(self.sqlite.store_ingress(message, ctx), |log| {
+            log.store(message)
+        })
+    }
+
+    /// Return the live notification with a local link only after SQLite commits.
+    fn record_rejection(&self, events: RejectionEvents) -> Option<EmergentMessage> {
+        let stored = self.mirror(self.sqlite.store_rejection(&events), |log| {
+            log.store_rejection(&events)
+        });
+        let mut message = events.into_report();
+        if let Err(e) = stored {
+            error!(report_id = %message.id, "Failed to store rejection evidence: {e}");
+            if matches!(e, EventStoreError::ProtectedId) {
+                return None;
+            }
+            // Keep the alert and the submitted IDs. A best-effort log copy
+            // does not imply that the sink can look up the attempt in SQLite.
+            message.causation_id = None;
+        }
+        Some(message)
+    }
+
+    fn mirror(
+        &self,
+        primary: Result<(), EventStoreError>,
+        append: impl FnOnce(&JsonEventLog) -> Result<(), EventStoreError>,
+    ) -> Result<(), EventStoreError> {
+        // Suppress conflicting IDs in both stores.
+        if matches!(primary, Err(EventStoreError::ProtectedId)) {
+            return primary;
+        }
         // A failing replica must never suppress the primary write (or vice versa).
         if let Some(log) = &self.json_log
-            && let Err(e) = log.store(message)
+            && let Err(e) = append(log)
         {
             error!("Failed to append JSON event log: {e}");
         }
@@ -272,7 +303,7 @@ impl EventStoreWrapper {
 // Helper Functions
 // ============================================================================
 
-/// Store and forward the `system.error.<name>` event a strict rejection owes.
+/// Persist the local evidence, then forward only `system.error.<name>`.
 ///
 /// Dispatched straight to the subscription manager rather than broadcast
 /// through the broker, because the broker is what just refused a message:
@@ -284,11 +315,8 @@ fn report_rejection(
     sub_mgr: &SubscriptionManager,
     report: &RejectionReport,
 ) {
-    let event_type = rejection_event_type(&report.primitive);
-    let message = match EmergentMessage::try_new(&event_type) {
-        Ok(message) => message
-            .with_source("emergent-engine")
-            .with_payload(serde_json::to_value(report).unwrap_or_default()),
+    let events = match report.events() {
+        Ok(events) => events,
         Err(e) => {
             warn!(
                 primitive = %report.primitive,
@@ -299,14 +327,13 @@ fn report_rejection(
         }
     };
 
-    if let Err(e) = event_store.store(&message) {
-        error!("Failed to store rejection event: {}", e);
-    }
-
+    let Some(message) = event_store.record_rejection(events) else {
+        return;
+    };
     let notification = IpcPushNotification::new(
         message.message_type.to_string(),
         Some(message.source.to_string()),
-        serde_json::to_value(&message).unwrap_or_default(),
+        serde_json::to_value(message).unwrap_or_default(),
     );
     sub_mgr.forward_to_subscribers(&notification);
 }
@@ -872,21 +899,24 @@ async fn main() -> Result<()> {
     // Get subscription manager for message routing to IPC clients
     let subscription_manager = listener_handle.subscription_manager();
 
-    // Drain the rejection reports the policy produced into the event store and
-    // out to subscribers. The task ends when the policy is dropped.
-    {
-        let event_store_for_rejections = event_store.clone();
-        let sub_mgr_for_rejections = subscription_manager.clone();
+    // Connections can outlive listener shutdown. Close the receiver explicitly
+    // so a retained policy cannot keep the reporter alive during the final flush.
+    let (stop_reporting, mut stopping) = tokio::sync::oneshot::channel();
+    let reporter = {
+        let store = event_store.clone();
+        let subscriptions = subscription_manager.clone();
         tokio::spawn(async move {
-            while let Some(report) = rejections_rx.recv().await {
-                report_rejection(
-                    &event_store_for_rejections,
-                    &sub_mgr_for_rejections,
-                    &report,
-                );
+            loop {
+                tokio::select! {
+                    _ = &mut stopping, if !rejections_rx.is_closed() => rejections_rx.close(),
+                    received = rejections_rx.recv() => {
+                        let Some(report) = received else { break };
+                        report_rejection(&store, &subscriptions, &report);
+                    }
+                }
             }
-        });
-    }
+        })
+    };
 
     // Create the message broker actor that:
     // 1. Logs events to the event store
@@ -950,9 +980,8 @@ async fn main() -> Result<()> {
         let msg = attributed_message(&envelope.message().inner, envelope.ipc_context());
         actor.model.message_count += 1;
 
-        // A publish that broke its declarations never reaches here: the
-        // security policy refuses the IPC request before acton routes it, so a
-        // strict rejection leaves no trace in the store or the subscribers.
+        // Strict refusals reach the reporter before routing. Their original
+        // envelopes never enter the broker.
 
         // Log to event store
         if let Err(e) = event_store_for_emergent.store_ingress(&msg, envelope.ipc_context()) {
@@ -1267,15 +1296,18 @@ async fn main() -> Result<()> {
         task.stop().await;
     }
 
+    // No new IPC work. Finish queued reports before flushing either store.
+    listener_handle
+        .shutdown_gracefully_with_timeout(tokio::time::Duration::from_millis(100))
+        .await;
+    let _ = stop_reporting.send(());
+    reporter.await.context("Rejection reporter failed")?;
+
     // Flush event stores
     info!("Flushing event stores...");
     if let Err(e) = event_store.flush() {
         error!("Failed to flush event stores: {}", e);
     }
-
-    // Stop the IPC listener
-    listener_handle.stop();
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
     // Shutdown the runtime
     runtime.shutdown_all().await?;
@@ -1325,6 +1357,43 @@ mod tests {
             std::fs::read_dir(&config.event_store.json_log_dir)?.count(),
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_evidence_write_preserves_the_alert_without_a_broken_link() -> Result<()> {
+        use emergent_engine::declarations::{EnforcementMode, Operation, Verdict};
+        use emergent_engine::messages::{CorrelationId, MessageId};
+
+        let dir = TempDir::new()?;
+        let mut config = EmergentConfig::default();
+        config.event_store.sqlite_path = dir.path().join("events.db");
+        config.event_store.json_log = false;
+        let store = init_event_stores(&config)?;
+        rusqlite::Connection::open(&config.event_store.sqlite_path)?.execute_batch(
+            "CREATE TRIGGER fail_report BEFORE INSERT ON events
+             WHEN NEW.message_type = 'system.error.agent'
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )?;
+        let mut report = RejectionReport::new(
+            Verdict::Undeclared,
+            "agent",
+            Operation::Publish,
+            "action.observed",
+            EnforcementMode::Strict,
+        );
+        report.rejected_message_id = Some(MessageId::new());
+        report.rejected_correlation_id = Some(CorrelationId::new());
+        report.rejected_causation_id = Some(MessageId::new().into());
+        let pair = report.events()?;
+        assert!(pair.report().causation_id.is_some());
+        let alert = store
+            .record_rejection(pair)
+            .context("missing rejection alert")?;
+        assert_eq!(store.sqlite.count()?, 0);
+        assert_eq!(alert.causation_id, None);
+        assert_eq!(alert.correlation_id, report.rejected_correlation_id);
+        assert_eq!(alert.payload, serde_json::to_value(report)?);
         Ok(())
     }
 

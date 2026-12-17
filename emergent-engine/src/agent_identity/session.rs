@@ -159,6 +159,11 @@ impl AgentConnection {
         self.verified.get()
     }
 
+    /// Snapshot the public identity only after authorizing this operation.
+    pub(crate) fn verified_agent(&self) -> Option<&VerifiedAgent> {
+        self.principal().map(|verified| &verified.public)
+    }
+
     fn access(&self) -> Result<Option<&Verified>, IpcAccessDenied> {
         if let Some(verified) = self.principal() {
             return verified

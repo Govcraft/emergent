@@ -114,19 +114,34 @@ timer.tick (msg_01a2)
         └─> alert.sent (msg_01a4, caused by msg_01a3)
 ```
 
-Following `causation_id` chains traces any event back to its root cause.
+Follow `causation_id` while the referenced events remain in the store.
+The publisher may omit a parent or name one the engine has never seen.
 
 ### Correlation: "What request does this belong to?"
 
 For request-response patterns where multiple messages relate to one logical request:
 
 ```
-http.request (msg_01a2, correlation: msg_01a2)
-  ├─> db.query (msg_01a3, correlation: msg_01a2)
-  └─> http.response (msg_01a4, correlation: msg_01a2)
+http.request (msg_01a2, correlation: cor_01b7)
+  ├─> db.query (msg_01a3, correlation: cor_01b7)
+  └─> http.response (msg_01a4, correlation: cor_01b7)
 ```
 
-Both IDs are set by the publishing primitive. The engine routes messages regardless of these IDs -- they exist for tracing and debugging.
+The publishing primitive supplies both IDs. They describe the publisher's
+view of a run. Routing and authorization depend on other information.
+
+Under strict declaration enforcement, a [refused publish](refusals.md)
+can still be traced. Say an agent proposed a reservation and then tried
+to publish its own receipt. If the agent named the proposal as its parent,
+the local history shows the following chain.
+
+```text
+action.proposed → system.attempt.agent → system.error.agent
+```
+
+The attempt and error have fresh engine IDs and carry the submitted
+correlation ID when available. The attempted receipt never becomes an
+`action.observed` event. Only the error reaches subscribers.
 
 ---
 
@@ -188,10 +203,15 @@ The engine publishes lifecycle events that primitives can subscribe to:
 |-------|---------|------|
 | `system.started.<name>` | `{name, kind}` | Primitive connected |
 | `system.stopped.<name>` | `{name, kind}` | Primitive disconnected |
-| `system.error.<name>` | `{name, kind, error}` | Primitive failed |
+| `system.error.<name>` | `{name, kind, error, …}` | Primitive failed. Its `kind` is `source`, `handler` or `sink`. |
+| `system.error.<name>` | `{kind: "rejection", primitive, operation, message_type, reason, mode, rejected_message_id, rejected_correlation_id, rejected_causation_id}` | Strict enforcement refused a named publish or subscribe. |
 | `system.restarted.<name>` | `{name, kind, pid, restart_attempt}` | Primitive respawned by its restart policy |
 | `system.shutdown.requested` | | Shutdown requested -- cleanup window |
 | `system.shutdown` | `{kind}` | Graceful shutdown in progress |
+
+The local `system.attempt.<name>` record is reserved for publish refusals.
+It stays out of live subscriptions and IPC replay. See the
+[report example](configuration.md#engine-section) and [trace queries](refusals.md).
 
 System events enable reactive patterns. The [ouroboros-loop example](../config/examples/ouroboros-loop.toml) subscribes to `system.started.webhook` to bootstrap a self-seeding loop automatically.
 

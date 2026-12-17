@@ -530,14 +530,17 @@ Use `msg.payloadAs<T>()` to access the payload with type safety.
 The Emergent engine broadcasts lifecycle events that your primitives can
 subscribe to:
 
-| Event Pattern           | Payload Type            | Fired When           |
-| ----------------------- | ----------------------- | -------------------- |
-| `system.started.<name>` | `SystemEventPayload`    | Primitive started    |
-| `system.stopped.<name>` | `SystemEventPayload`    | Primitive stopped    |
-| `system.error.<name>`   | `SystemEventPayload`    | Primitive failed     |
-| `system.shutdown`       | `SystemShutdownPayload` | Engine shutting down |
+| Event Pattern           | Payload Type            | Fired When                 |
+| ----------------------- | ----------------------- | -------------------------- |
+| `system.started.<name>` | `SystemEventPayload`    | Primitive started          |
+| `system.stopped.<name>` | `SystemEventPayload`    | Primitive stopped          |
+| `system.error.<name>`   | `SystemEventPayload`    | Primitive failed           |
+| `system.error.<name>`   | JSON object             | Strict declaration refusal |
+| `system.shutdown`       | `SystemShutdownPayload` | Engine shutting down       |
 
-Type guards are available for runtime checking:
+Engine 0.18 tags declaration refusals with `kind` set to `"rejection"`. Earlier
+refusals omitted `kind`. The lifecycle guard below excludes both forms. Read the
+submitted IDs from the refusal payload separately.
 
 ```typescript
 import { isErrorEvent, isSystemEventPayload } from "jsr:@govcraft/emergent";

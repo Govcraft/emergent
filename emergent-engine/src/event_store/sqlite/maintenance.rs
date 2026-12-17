@@ -88,8 +88,28 @@ fn retained_bytes(conn: &Connection) -> rusqlite::Result<Option<u64>> {
     )
 }
 
-/// Return the smallest old prefix satisfying both limits, or one batch.
-fn prefix(conn: &Connection, cutoff: Option<u64>, excess: u64) -> rusqlite::Result<(u64, u64)> {
+/// The engine inserts an attempt immediately before its report with the same
+/// timestamp. Inspect just the boundary where a byte or batch limit could
+/// separate them. The normal age scan can still use the covering index.
+fn starts_pair(conn: &Connection, rowid: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT source = 'emergent-engine' AND message_type GLOB 'system.attempt.*'
+           AND id = (SELECT causation_id FROM events AS next
+                     WHERE next.timestamp_ms = events.timestamp_ms AND next.rowid > events.rowid
+                     ORDER BY next.rowid LIMIT 1)
+         FROM events WHERE rowid = ?",
+    )?
+    .query_row([rowid], |row| {
+        Ok(row.get::<_, Option<bool>>(0)?.unwrap_or(false))
+    })
+}
+
+/// Return the smallest complete old prefix satisfying both limits, or one batch.
+fn prefix(
+    conn: &Connection,
+    cutoff: Option<u64>,
+    excess: u64,
+) -> rusqlite::Result<(u64, u64, bool)> {
     // With no size pressure the timestamp index alone answers this query.
     let size = if excess == 0 {
         String::from("0")
@@ -97,22 +117,30 @@ fn prefix(conn: &Connection, cutoff: Option<u64>, excess: u64) -> rusqlite::Resu
         row_size("")
     };
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT timestamp_ms, {size} FROM events ORDER BY timestamp_ms, rowid LIMIT ?"
+        "SELECT timestamp_ms, {size}, rowid FROM events ORDER BY timestamp_ms, rowid LIMIT ?"
     ))?;
     let mut rows = stmt.query([BATCH])?;
     let mut remaining = excess;
     let mut count = 0;
     let mut last = 0;
+    let mut include_report = false;
     while let Some(row) = rows.next()? {
         let timestamp = row.get::<_, u64>(0)?;
-        if remaining == 0 && !cutoff.is_some_and(|bound| timestamp < bound) {
+        if !include_report && remaining == 0 && !cutoff.is_some_and(|bound| timestamp < bound) {
             break;
+        }
+        let next = remaining.saturating_sub(row.get(1)?);
+        let full = count + 1 == BATCH;
+        include_report = (full || (remaining != 0 && next == 0)) && starts_pair(conn, row.get(2)?)?;
+        if full && include_report {
+            // Leave both rows to the next transaction without exceeding BATCH.
+            return Ok((count, last, true));
         }
         count += 1;
         last = timestamp;
-        remaining = remaining.saturating_sub(row.get(1)?);
+        remaining = next;
     }
-    Ok((count, last))
+    Ok((count, last, count == BATCH))
 }
 
 impl SqliteEventStore {
@@ -152,7 +180,7 @@ impl SqliteEventStore {
             let excess = bytes
                 .zip(budget)
                 .map_or(0, |(used, target)| used.saturating_sub(target));
-            let (count, last) = prefix(tx, cutoff, excess)?;
+            let (count, last, more) = prefix(tx, cutoff, excess)?;
             if count != 0 {
                 tx.execute(
                     "DELETE FROM events WHERE rowid IN
@@ -170,7 +198,7 @@ impl SqliteEventStore {
             Ok(Batch {
                 deleted: count,
                 retained_bytes: bytes,
-                more: count == BATCH,
+                more,
                 pressure: excess > 0,
             })
         })

@@ -4,6 +4,7 @@
 //! event streams and debugging.
 
 use super::{EventStore, EventStoreError};
+use crate::declarations::RejectionEvents;
 use crate::messages::EmergentMessage;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -131,25 +132,25 @@ impl JsonEventLog {
         message: &EmergentMessage,
         now: DateTime<Utc>,
     ) -> Result<(), EventStoreError> {
-        self.store_with_clock(message, || now)
+        self.store_with_clock([message], || now)
     }
 
-    fn store_with_clock(
+    /// Append the redacted evidence under one writer lock so rotation and
+    /// other writers cannot separate the attempt and the report.
+    ///
+    /// # Errors
+    /// Returns any serialization or write error. JSONL writes are best effort.
+    pub fn store_rejection(&self, events: &RejectionEvents) -> Result<(), EventStoreError> {
+        self.store_with_clock(events.records(), Utc::now)
+    }
+
+    fn store_with_clock<'a>(
         &self,
-        message: &EmergentMessage,
+        messages: impl IntoIterator<Item = &'a EmergentMessage>,
         clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<(), EventStoreError> {
         let mut writer = self.writer()?;
         let now = clock();
-        let timestamp: DateTime<Utc> = DateTime::from_timestamp_millis(
-            i64::try_from(message.timestamp_ms.as_millis()).unwrap_or(i64::MAX),
-        )
-        .unwrap_or(now);
-
-        let entry = LogEntry {
-            timestamp: timestamp.to_rfc3339(),
-            message,
-        };
 
         let day = now.date_naive();
         if writer.as_ref().is_none_or(|active| active.day != day) {
@@ -170,15 +171,25 @@ impl JsonEventLog {
             });
         }
         let active = writer.as_mut().ok_or(EventStoreError::NotInitialized)?;
-        serde_json::to_writer(&mut active.file, &entry)?;
-        writeln!(active.file)?;
+        for message in messages {
+            let timestamp = DateTime::from_timestamp_millis(
+                i64::try_from(message.timestamp_ms.as_millis()).unwrap_or(i64::MAX),
+            )
+            .unwrap_or(now);
+            let entry = LogEntry {
+                timestamp: timestamp.to_rfc3339(),
+                message,
+            };
+            serde_json::to_writer(&mut active.file, &entry)?;
+            writeln!(active.file)?;
+        }
         Ok(())
     }
 }
 
 impl EventStore for JsonEventLog {
     fn store(&self, message: &EmergentMessage) -> Result<(), EventStoreError> {
-        self.store_with_clock(message, Utc::now)
+        self.store_with_clock([message], Utc::now)
     }
 
     fn flush(&self) -> Result<(), EventStoreError> {
