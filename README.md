@@ -1,11 +1,75 @@
 # Emergent
 
-Emergent is an event-driven workflow engine for Linux and macOS. You connect
-command-line tools, services and AI agents in a TOML file by naming the
-events each one publishes and the events it listens for. Emergent starts
-a process for each step and delivers events to subscribers.
+**Give an AI agent real tools without letting the model decide what it is
+allowed to do.**
+
+Emergent takes that decision out of the prompt. The agent proposes each
+action as an event. A Cedar policy, the agent's verified identity and the
+duties and deadlines in force decide whether it happens, and the engine
+refuses any event the agent was not declared to publish, however the model
+was persuaded.
+
+Enforcement can hide an agent's mistakes from an eval that checks only
+outcomes. A blocked attempt never reaches anyone, so the run looks clean.
+Emergent keeps the attempts. Proposals, decisions and the events the engine
+refused land in a SQLite event history, so you can count what the agent
+tried, not only what got through.
+
+Agents are one kind of step. Command-line tools, services and programs in
+Rust, Python, TypeScript or Go connect the same way: each one names the
+events it publishes and the events it listens for in a single TOML file.
+It all runs on one Linux or macOS machine with no broker or database server
+to set up.
 
 [Explore use cases](#when-to-use-emergent) · [Try it locally](#try-the-issue-tracker) · [Read the docs](docs/README.md)
+
+## Agents propose, the topology decides
+
+```text
+Agent ── action.proposed ─► Cedar policy ─┬─ authorization.granted ─► Tool
+                                          └─ authorization.denied ──► Log
+```
+
+The agent declares that it publishes `action.proposed` and nothing else.
+[`cedar-handler`](https://github.com/Govcraft/emergent-primitives/tree/main/primitives/cedar-handler)
+checks each proposal against a Cedar policy and is the only process declared
+to publish `authorization.granted`. The tool listens for that event alone.
+The [publishing rules example](config/examples/deontic/) wires this under
+strict enforcement, and its verifier checks seven cases, including a guest
+whom Cedar denies by default.
+
+With `enforce_declarations = "strict"` in the
+[engine section](docs/configuration.md#engine-section), those declarations
+bind. Suppose a prompt injection persuades the agent to publish
+`authorization.granted` itself. The engine refuses the publish, so the event
+is neither stored nor delivered. The agent receives `ACCESS_DENIED`, and the
+engine stores and publishes `system.error.<name>` naming the event type it
+tried and the reason. On Linux the engine identifies each connection by
+tracing it to a process it started, not from anything the agent sends, so
+the agent cannot pass itself off as the policy.
+On macOS that holds for a process the engine starts directly; one behind a
+launcher such as `uv run` falls back to the name it reports.
+[Verified Agent URIs](docs/agent-identity.md) extend the check to agents that
+run outside the engine.
+
+## When to use Emergent
+
+Consider Emergent when an agent's actions need a decision the agent cannot
+make for itself, several tools react to the same event or results arrive at
+different times.
+
+| Example | What to look for |
+| --- | --- |
+| [Calendar agent](config/examples/calendar-agent/) | Two calendars show an opening at 11 a.m. Someone else takes the room. The booking tool reports the conflict so the agent can try noon. |
+| [Publishing rules](config/examples/deontic/) | One receipt can show that an editor met a deadline and broke an embargo. |
+| [Bluesky activity map](config/advanced-examples/bluesky-live/) | [Watch Starfield live](https://starfield.govcraft.ai/). When a post takes off, Emergent checks whether people keep reacting over the next ten seconds. |
+| [Parcel sorter](config/advanced-examples/parcel-sorter/) | Scan a label twice and it counts once. If the seal scan is still missing after eight seconds, the sorter holds the parcel. |
+| [Live test results](docs/streaming.md#try-it-with-a-live-test-run) | Python streams test output to a TypeScript console that flags gaps in the log even when all the tests pass. |
+
+The engine runs on **one machine**. It uses Unix sockets for delivery and
+SQLite for event history, so you can inspect a run without setting up a
+message broker or database server. For a job that runs a fixed sequence of
+commands once and exits, a shell pipeline is usually simpler.
 
 ## One event, two responses
 
@@ -25,24 +89,6 @@ that publishes one event per issue. The counter is a **handler** that
 subscribes to those events and publishes `tracker.surge` when the count
 reaches two. Both file writers are **sinks**. They consume events without
 publishing any.
-
-## When to use Emergent
-
-Consider Emergent when several tools react to the same event, results arrive
-at different times or a tool's answer changes what an agent tries next.
-
-| Example | What to look for |
-| --- | --- |
-| [Bluesky activity map](config/advanced-examples/bluesky-live/) | [Watch Starfield live](https://starfield.govcraft.ai/). When a post takes off, Emergent checks whether people keep reacting over the next ten seconds. |
-| [Parcel sorter](config/advanced-examples/parcel-sorter/) | Scan a label twice and it counts once. If the seal scan is still missing after eight seconds, the sorter holds the parcel. |
-| [Calendar agent](config/examples/calendar-agent/) | Two calendars show an opening at 11 a.m. Someone else takes the room. The booking tool reports the conflict so the agent can try noon. |
-| [Publishing rules](config/examples/deontic/) | One receipt can show that an editor met a deadline and broke an embargo. |
-| [Live test results](docs/streaming.md#try-it-with-a-live-test-run) | Python streams test output to a TypeScript console that flags gaps in the log even when all the tests pass. |
-
-The engine runs on **one machine**. It uses Unix sockets for delivery and
-SQLite for event history, so you can inspect a run without setting up a
-message broker or database server. For a job that runs a fixed sequence of
-commands once and exits, a shell pipeline is usually simpler.
 
 ## Try the issue tracker
 
