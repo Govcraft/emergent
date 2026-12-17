@@ -6,7 +6,13 @@ Everything is simulated. No document leaves your machine.
 
 ## Run the checks
 
-Use Emergent 0.16.0, jq and Python 3 on Linux. The example expects the binaries under `~/.local/share/emergent/primitives/bin`. The five new handlers can also run from a local build of [emergent-primitives](https://github.com/Govcraft/emergent-primitives) containing the deontic handlers. To use a local build for all nine binaries, run `cargo build --locked --workspace --bins` in that checkout and set `PRIMITIVE_BIN` to its absolute `target/debug` path when running the verifier.
+Use Emergent and marketplace 0.18.0 or later, jq and Python 3. The example
+uses the Linux installation directory `~/.local/share/emergent/primitives/bin`.
+Set `PRIMITIVE_BIN` to the directory containing your marketplace binaries
+if you installed them elsewhere. For a source build, run
+`cargo build --locked --workspace --bins` in
+[emergent-primitives](https://github.com/Govcraft/emergent-primitives) and
+point `PRIMITIVE_BIN` at that checkout’s absolute `target/debug` path.
 
 From the Emergent repository root, run
 
@@ -25,6 +31,23 @@ Each case starts an engine with its own socket, files and databases. The verifie
 | unavailable | Remove the embargo and the publishing tool | No publication despite authorization and permission |
 | unknown | Omit the embargo fact | Two errors, a partial join and no dispatch |
 | restart | Stop before the deadline and restart after it without a source | One missed duty marked `on_restart` |
+| refused | Omit `exec.exit` from the source’s declared outputs | Cedar grants access but the engine refuses the undeclared exit status |
+
+## Compare the counts with the evidence
+
+The `count-run` subscriber watches proposals, Cedar decisions, engine
+errors and receipts. It publishes `tally.closed` after 750 ms of quiet
+on those topics for one correlation ID. The verifier compares the counts,
+breakdown and time range with the rows in SQLite. The restart case closes the
+tally before stopping the engine. It checks that the stored summary survives
+and the restarted workflow produces no second summary.
+
+In the `refused` case, `exec-source` succeeds but its exit status is
+undeclared. The engine reports that refusal on `system.error.assignment`.
+The receipt count is still zero. The embargo explains the missing receipt.
+The refusal is a separate configuration mistake. See
+[Count activity by run](../../../docs/primitives/tally.md) for how to
+interpret these findings.
 
 ## Follow a single case
 

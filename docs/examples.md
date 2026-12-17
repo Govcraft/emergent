@@ -14,6 +14,15 @@ The [connection recovery guide](sdks/reconnect.md) shows a source, handler and s
 [Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,
 tune rate limits, collect stdout logs and back up the SQLite store.
 
+## Explain what happened in an agent run
+
+[Run the publishing rules example](../config/examples/deontic/README.md).
+An editor can have permission to publish and still face an embargo.
+[Compare proposals with decisions and receipts](primitives/tally.md),
+[trace a refused publish](refusals.md) to the proposal that preceded it,
+and [check the process behind a launcher](configuration.md#running-a-primitive-through-a-launcher).
+The verifier runs eight local cases without a model or an account.
+
 ## Send a workflow alert to Claude Code
 
 [Receive OpenTelemetry and serve MCP events](primitives/agent-events.md)

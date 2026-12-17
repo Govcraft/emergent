@@ -170,6 +170,20 @@ args = [
 subscribes = ["report.required", "report.sent"]
 publishes = ["report.opened", "report.fulfilled", "report.late", "report.overdue", "handler.error"]
 
+# Count what this run proposed, what Cedar decided, what the engine
+# refused and what was observed. This subscriber makes no policy decisions.
+[[handlers]]
+name = "count-run"
+path = "~/.local/share/emergent/primitives/bin/tally-handler"
+args = [
+  "-s", "action.proposed", "-s", "authorization.*",
+  "-s", "system.error.*", "-s", "action.observed",
+  "--count-by", ".kind", "--count-by", ".operation",
+  "--idle-ms", "750", "--error-as", "tally.error"
+]
+subscribes = ["action.proposed", "authorization.*", "system.error.*", "action.observed"]
+publishes = ["tally.closed", "tally.error"]
+
 [[sinks]]
 name = "show"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
@@ -177,15 +191,17 @@ args = [
   "-s", "action.assessed", "-s", "conflict.detected", "-s", "decision.partial",
   "-s", "obligation.fulfilled", "-s", "obligation.violated", "-s", "prohibition.violated",
   "-s", "report.opened", "-s", "handler.error", "-s", "workflow.error",
+  "-s", "tally.closed", "-s", "tally.error",
   "--", "jq", "-c", '''
   {event:env.EMERGENT_MESSAGE_TYPE, case, action,
    results:(.findings // {} | with_entries(.value |= (.verdict // .available))),
    status:.assessment.verdict, rules:.assessment.rules, missing:.join.missing,
-   error:(.assessment.reason // .error)}
+   tally, error:(.assessment.reason // .error)}
   | with_entries(select(.value != null and .value != {}))
 '''
 ]
 subscribes = [
   "action.assessed", "conflict.detected", "decision.partial", "obligation.fulfilled",
-  "obligation.violated", "prohibition.violated", "report.opened", "handler.error", "workflow.error"
+  "obligation.violated", "prohibition.violated", "report.opened", "handler.error", "workflow.error",
+  "tally.closed", "tally.error"
 ]

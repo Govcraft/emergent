@@ -392,6 +392,7 @@ a tool, an assessment or a test harness is involved.
 | Verify the agent publishing an event | [Agent URI bindings](references/configuration.md#agent_identity) and the [SDK handshake](references/sdk-api.md#agent-identity) |
 | Identify explicit permission and prohibition | `permission-handler` and `prohibition-handler` as independent subscribers |
 | Track a duty and its deadline | `obligation-handler` from assignment through release, fulfillment or expiry |
+| Count proposals, decisions, refusals and receipts by run | [`tally-handler`](references/primitives.md#tally-handler-handler) for live counts, SQLite for retained history |
 | Detect a prohibited act | `violation-handler` on trusted observations |
 | Record a verifiable, redacted trail | `audit-sink`, with a separately retained trusted head |
 

@@ -23,6 +23,7 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [http-source](#http-source-source)
 - [websocket-handler](#websocket-handler-handler)
 - [stream-runner](#stream-runner-handler)
+- [tally-handler](#tally-handler-handler)
 - [threshold-handler](#threshold-handler-handler)
 - [Durable handlers](#durable-handlers)
 - [llm-handler](#llm-handler-handler)
@@ -490,6 +491,41 @@ to carry it.
 
 Use this when the consumer is the bottleneck (rate-limited APIs, LLM calls). Use
 plain fan-out when it is not.
+
+---
+
+## tally-handler (Handler)
+
+Use this for a live count across topics with no expected number of
+responses. Marketplace 0.18.0 adds the handler. Engine 0.18.0 supplies
+the correlation ID on refused publishes.
+
+```toml
+[[handlers]]
+name = "count-run"
+path = "~/.local/share/emergent/primitives/bin/tally-handler"
+args = [
+  "-s", "action.proposed", "-s", "authorization.*",
+  "-s", "system.error.*", "-s", "action.observed",
+  "--count-by", ".kind", "--count-by", ".operation",
+  "--idle-ms", "750", "--error-as", "tally.error"
+]
+subscribes = ["action.proposed", "authorization.*", "system.error.*", "action.observed"]
+publishes = ["tally.closed", "tally.error"]
+```
+
+The summary contains `tally.key` (an array), `counts` by topic, optional
+`breakdown` rows with ordered field values, `first_ms`, `last_ms`,
+`skipped` and `reason`. Route `tally.error` to the same observer as
+`tally.closed`. Only a report with `kind=rejection` and `operation=publish`
+counts as a refused publish. Keep verdicts in a separate subscriber.
+
+Repeat `--key` to group on payload paths instead of the envelope correlation
+ID. Choose `--idle-ms` for a quiet interval or `--close-on` for an exact
+subscribed topic, optionally with `--grace-ms` for delayed reports.
+Shutdown flushes open groups while connected. Recently closed keys produce
+a late diagnostic until expiry or eviction. State is local to one process.
+Use the event store to reconcile gaps. System topics cannot replay over IPC.
 
 ---
 

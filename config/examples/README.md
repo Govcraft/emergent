@@ -80,7 +80,7 @@ emergent --config ./config/examples/slack-bot.toml
 
 ### [deontic/](deontic/)
 
-An editor has access to publish a report and a duty to do so while an embargo is in force. [Run seven scenarios](deontic/README.md) to see how Cedar authorization, explicit permissions, prohibitions and deadlines interact. The example uses local builds of the new handlers.
+An editor has access to publish a report and a duty to do so while an embargo is in force. [Run eight scenarios](deontic/README.md) to see how Cedar authorization, explicit permissions, prohibitions and deadlines interact. The verifier compares each run’s live counts with the event store.
 
 ## Secrets
 

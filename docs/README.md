@@ -27,6 +27,7 @@ To write a custom primitive, choose [Rust](sdks/rust.md), [Python](sdks/python.m
 - [Subscribe to MCP events](primitives/mcp-events.md) and alert on a burst of activity.
 - [Send workflow alerts to Claude Code](primitives/agent-events.md) while keeping raw telemetry private.
 - [Verify who published an event](agent-identity.md) and [check what that agent may do](../config/examples/deontic/README.md).
+- [Count proposals, decisions, refusals and receipts by run](primitives/tally.md).
 - [Trace a refused publish](refusals.md) back to a run and the proposal the agent named.
 - [Test a tool-using agent](../config/examples/calendar-agent/README.md) with simulated calendars.
 
@@ -41,6 +42,7 @@ Verify the checksum before extracting the archive.
 | Task | Guide |
 | --- | --- |
 | Check a configuration before startup | [TOML reference](configuration.md) and [validation](configuration.md#validation) |
+| Check the identity of a wrapped primitive on Linux or macOS | [Launcher and startup checks](configuration.md#running-a-primitive-through-a-launcher) |
 | Run on a host and inspect live processes | [Local deployment](local-deployment.md) and [topology API](topology.md) |
 | Limit disk use or recover missed events | [Event storage](configuration.md#event-store-section) and [private replay](event-replay.md) |
 | Keep a process alive across a connection loss | [SDK connection recovery](sdks/reconnect.md) |

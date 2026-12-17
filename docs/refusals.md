@@ -9,6 +9,10 @@ The agent gets `ACCESS_DENIED`. A sink on `system.error.*` receives a
 subscriber or becomes an application event. The engine records a redacted
 attempt locally so you can investigate without retaining the receipt.
 
+For a live summary alongside policy decisions and receipts, use
+[the tally handler](primitives/tally.md). To check a finished run, use
+the retained event history below.
+
 ## Count refusals by run
 
 Open the SQLite file at [`event_store.sqlite_path`](configuration.md#event-store-section)

@@ -362,6 +362,27 @@ Emit a JSON collection one item at a time, waiting for downstream ack before adv
 - `--ack-timeout-ms`  How long an item may wait for its ack, in milliseconds (default: unset, it waits forever)
 - `--on-timeout`  skip the item or end the run when an ack times out (default: skip, needs --ack-timeout-ms)
 
+## [tally-handler](primitives.md#tally-handler-handler)
+
+Count live events across topics per correlation ID or composite key
+
+**subscribes** `action.proposed`, `authorization.*`, `system.error.*`, `action.observed`
+
+**publishes** `tally.closed`, `handler.error`
+
+- `--subscribe`, `-s` (required)  Input topic or trailing wildcard, repeated for each subscription
+- `--key`  Payload path, repeated in key order (defaults to the envelope correlation ID)
+- `--count-by`  Also break down each topic by these payload paths in order, with null for missing values
+- `--close-on`  Count this exact subscribed topic as the final event for its key
+- `--grace-ms`  Keep counting for this many milliseconds after the first final event (default immediate close)
+- `--idle-ms`  Close after this many quiet milliseconds unless a final event has arrived
+- `--closed-ttl-ms`  Remember closed keys for this many milliseconds to report late events (default 60000)
+- `--max-groups`  Maximum open groups and, separately, recently closed keys (default 1024)
+- `--max-buckets`  Maximum distinct topics and, separately, breakdown rows per group (1 to 255, default 128)
+- `--publish-as`  Summary topic (default tally.closed)
+- `--error-as`  Diagnostic topic for invalid, late or excess inputs (default handler.error)
+- `--jsonl`  Append acknowledged summary payloads to this JSON Lines file
+
 ## [threshold-handler](primitives.md#threshold-handler-handler)
 
 Report each rising count or growth threshold crossing per key in adjacent sliding windows

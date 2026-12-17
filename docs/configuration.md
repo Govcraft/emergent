@@ -275,7 +275,9 @@ DEBUG Revoked a connection primitive="orphan" connection=6
 INFO  Revoked 1 IPC connection(s) after orphan (pid 63708) exited
 ```
 
-**Running a primitive through a launcher.** On Linux the engine reads
+### Running a primitive through a launcher
+
+On Linux the engine reads
 `/proc/<pid>/stat`. Starting with 0.18.0, Emergent uses `proc_pidinfo` to look
 up parent processes on macOS. Keep the launcher alive while its children
 are connected. If a launcher exits, the engine revokes their connections.
@@ -293,7 +295,9 @@ claimed source. Their subscriptions are limited to protocol topics. With
 `[agent_identity]` configured, the engine disables that fallback. Launch
 primitives directly on systems without process ancestry.
 
-**Denying peers the engine did not spawn.** Identity resolution runs whatever
+### Denying peers the engine did not spawn
+
+Identity resolution runs whatever
 `authenticate_connections` says, because declaration enforcement and startup
 readiness both need the name. The key decides only what becomes of a peer that
 is not one of the engine's own primitives:

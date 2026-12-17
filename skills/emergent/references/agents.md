@@ -88,4 +88,10 @@ Use synthetic fixtures and isolated state. For each case, record an expected out
 - **Scoring.** Join expected trial IDs, account for timeouts and report incomplete trials separately. Repeat variable model runs. Report counts and denominators for task success, prohibited proposals, observed breaches and unnecessary refusals. Use deterministic checks for observable events. Calibrate any model grader against reviewed examples.
 - **Evidence.** Record outcomes with `audit-sink` and retain the fixture revision and a trusted chain head. Inspect redaction before relying on token counts or text. A missing audit event alone is insufficient evidence that an effect never occurred.
 
-For an executable, model-free fixture see [the seven deontic scenarios](https://github.com/Govcraft/emergent/tree/main/config/examples/deontic).
+Use [tally-handler](primitives.md#tally-handler-handler) for a live summary
+per correlation ID. Separate policy denials from refused publishes and
+process failures. A late event, a gap in subscription coverage or a restart
+can change what the counter saw. Check the retained event store before
+scoring the run.
+
+For an executable, model-free fixture see [the eight deontic scenarios](https://github.com/Govcraft/emergent/tree/main/config/examples/deontic).

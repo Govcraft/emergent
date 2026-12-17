@@ -36,8 +36,8 @@ The agent declares that it publishes `action.proposed` and nothing else.
 checks each proposal against a Cedar policy and is the only process declared
 to publish `authorization.granted`. The tool listens for that event alone.
 The [publishing rules example](config/examples/deontic/) wires this under
-strict enforcement, and its verifier checks seven cases, including a guest
-whom Cedar denies by default.
+strict enforcement. You can see how a guest denied access by Cedar differs
+from a publisher whose message the engine refused.
 
 With `enforce_declarations = "strict"` in the
 [engine section](docs/configuration.md#engine-section), those declarations
