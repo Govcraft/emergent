@@ -1,127 +1,88 @@
 # Getting Started
 
-*From zero to a running AI pipeline in minutes.*
-
-Emergent turns CLI tools into composable pipeline building blocks. You declare the topology in TOML, and the engine handles process lifecycle, message routing, and graceful shutdown. This guide starts with pre-built marketplace primitives (no code required), then shows how to write custom primitives when you need more control.
-
----
+Run a command every five seconds, then change how its output appears.
+This tutorial uses `date` and [jq](https://jqlang.org/) on Linux or macOS.
+For the [issue tracker](../README.md#try-the-issue-tracker), install the engine,
+check the paths in step 2 and return to the tracker instructions.
 
 ## 1. Install the Engine
 
-The engine is a single binary. No Rust toolchain, no runtime dependencies.
+Choose one installation method.
 
-### Arch Linux (AUR)
+- **Prebuilt binary.** Open the [latest release](https://github.com/Govcraft/emergent/releases/latest).
+  Download the `.tar.gz` for your platform and its matching `.sha256` file.
+  Verify the archive, then extract the `emergent` executable into a directory
+  on your `PATH`.
+- **Arch Linux.** Install [`emergent-bin`](https://aur.archlinux.org/packages/emergent-bin)
+  from the AUR.
+- **Cargo.** With a stable Rust toolchain, run `cargo install --locked emergent-engine`.
+- **Source checkout.** Run `cargo build --locked --release -p emergent-engine`
+  at the repository root. The executable is `target/release/emergent`.
 
-```bash
-yay -S emergent-bin
-```
+For a prebuilt binary, match the end of the archive name to your platform.
 
-### Cargo
+| Platform | Filename ending |
+| --- | --- |
+| Linux on Intel or AMD | `x86_64-unknown-linux-gnu.tar.gz` |
+| Linux on ARM64 | `aarch64-unknown-linux-gnu.tar.gz` |
+| macOS on Apple silicon | `aarch64-apple-darwin.tar.gz` |
+| macOS on Intel | `x86_64-apple-darwin.tar.gz` |
 
-If you have a Rust toolchain installed:
-
-```bash
-cargo install emergent-engine
-```
-
-### Download a Pre-built Binary
-
-Download the latest release from [GitHub Releases](https://github.com/Govcraft/emergent/releases/latest):
-
-```bash
-# Linux (x86_64)
-curl -LO https://github.com/Govcraft/emergent/releases/latest/download/emergent-x86_64-unknown-linux-gnu.tar.gz
-tar xzf emergent-x86_64-unknown-linux-gnu.tar.gz
-sudo mv emergent /usr/local/bin/
-
-# Linux (aarch64 / ARM64)
-curl -LO https://github.com/Govcraft/emergent/releases/latest/download/emergent-aarch64-unknown-linux-gnu.tar.gz
-tar xzf emergent-aarch64-unknown-linux-gnu.tar.gz
-sudo mv emergent /usr/local/bin/
-
-# macOS (Apple Silicon)
-curl -LO https://github.com/Govcraft/emergent/releases/latest/download/emergent-aarch64-apple-darwin.tar.gz
-tar xzf emergent-aarch64-apple-darwin.tar.gz
-sudo mv emergent /usr/local/bin/
-
-# macOS (Intel)
-curl -LO https://github.com/Govcraft/emergent/releases/latest/download/emergent-x86_64-apple-darwin.tar.gz
-tar xzf emergent-x86_64-apple-darwin.tar.gz
-sudo mv emergent /usr/local/bin/
-```
-
-Verify the installation:
-
-```bash
-emergent --help
-```
-
-You can also install to `~/.local/bin/` instead of `/usr/local/bin/` (make sure `~/.local/bin` is on your PATH).
-
-### Build from Source (Alternative)
-
-```bash
-git clone https://github.com/Govcraft/emergent
-cd emergent
-cargo build --release
-```
-
-This produces the engine binary at `./target/release/emergent` along with example primitives.
+Run `emergent --version` to check that your shell can find the engine.
 
 ## 2. Install Marketplace Primitives
 
-The marketplace ships pre-built primitives you can compose without writing code. The exec primitives are the primary integration mechanism -- they turn any CLI tool into a pipeline building block.
+The examples use the default Linux paths. When your installation differs,
+replace the directory in each `path` entry, keeping the executable name.
 
-```bash
-# See what's available
-emergent marketplace list
+| System | Marketplace binary directory |
+| --- | --- |
+| Linux | `~/.local/share/emergent/primitives/bin/` |
+| Linux with `XDG_DATA_HOME` set | `$XDG_DATA_HOME/emergent/primitives/bin/` (use the expanded path in TOML) |
+| macOS | `~/Library/Application Support/ai.govcraft.emergent/primitives/bin/` |
 
-# Install the core exec primitives
+For the command-line tutorial, install the three primitives that run commands.
+
+```sh
 emergent marketplace install exec-source exec-handler exec-sink
-
-# Install others as needed
-emergent marketplace install http-source websocket-handler sse-sink topology-viewer
-
-# Durable joins, silence detection and duplicate handling (primitives 0.13.0)
-emergent marketplace install join-handler timer-handler once-handler
-
-# Calibrated judgment: typed questions about each event, answered with confidence
-emergent marketplace install jev-handler
 ```
 
-Installed primitives are placed in `~/.local/share/emergent/primitives/bin/`.
+Run `emergent marketplace list` to [browse the catalog](https://github.com/Govcraft/emergent-primitives#available-primitives).
+The [issue tracker](primitives/mcp-events.md) and [Claude Code alerts](primitives/agent-events.md)
+examples have their own installation commands.
 
-Try [MCP events and alerts](primitives/mcp-events.md) with a local tracker
-and a sliding count threshold. The guide also covers WebSocket idle detection.
+<details>
+<summary>Version pinning, offline use and private catalogs</summary>
 
-To send alerts in the other direction, [turn OpenTelemetry logs into MCP events](primitives/agent-events.md).
-Give the bridge [replay access](event-replay.md) only to those alerts.
-The [0.17.0 upgrade guide](releases/0.17.0.md) covers version requirements.
+Pass `--version` when installing a single primitive to select a release.
+The engine reads that release's manifest and verifies the download against
+its `checksums.txt`. The `list` and `info` commands can use cached data
+offline and report its age.
 
-The catalog comes from the emergent-primitives release over HTTPS, so nothing
-needs git installed. Pass `--version` to install an older release: the engine
-reads that release's manifest and verifies the download against that release's
-checksums. The catalog is cached, so `marketplace list` and `marketplace info`
-still work offline and say how old the cached copy is.
+To host a catalog, serve `index.toml` and `manifests.toml` over HTTPS and set
+`registry_url` in the marketplace configuration file. On Linux the default
+location is `~/.config/emergent/marketplace.toml`. A base URL ending in
+`/releases` selects GitHub release assets. A static host serves the current
+catalog at its root and pinned catalogs under `v<version>/`.
 
----
+</details>
 
 ## 3. Run Your First Pipeline
 
-Create a pipeline that runs `date` every 5 seconds and pretty-prints the output. No code, just TOML.
-
-Create `emergent.toml`:
+In an empty directory, save this as `emergent.toml`. The source runs
+`date` every five seconds. The sink passes its output to `jq` for display.
 
 ```toml
 [engine]
 name = "my-pipeline"
 socket_path = "auto"
+api_port = 0
 
 [[sources]]
 name = "ticker"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "date", "--interval", "5000"]
-publishes = ["exec.output"]
+publishes = ["exec.output", "exec.error", "exec.exit"]
 
 [[sinks]]
 name = "printer"
@@ -130,61 +91,52 @@ args = ["-s", "exec.output", "--", "jq", "."]
 subscribes = ["exec.output"]
 ```
 
-Run it:
+Check the configuration, then start the engine.
 
-```bash
-emergent --config ./emergent.toml
+```sh
+emergent validate --config emergent.toml
+emergent --config emergent.toml
 ```
 
-You should see the current date printed every 5 seconds:
+You should see a record like this every five seconds.
 
 ```json
 {
   "command": "date",
-  "stdout": "Thu Mar 13 17:23:50 UTC 2025",
-  "exit_code": 0
+  "exit_code": 0,
+  "stdout": "Thu Mar 13 17:23:50 UTC 2025\n"
 }
 ```
 
-Stop with Ctrl+C. The engine stops the source first (no new events), then drains the sink (consumes remaining output). No messages lost.
-
-**You built a working pipeline with zero code.** One TOML file, two marketplace primitives, one binary.
-
----
+Press Ctrl+C to stop. The engine stops the source first so the sink can
+finish processing events already in flight.
 
 ## 4. Add a Transformation Step
 
-Now add a handler that transforms the data between source and sink. This is where real pipelines take shape -- every handler is a processing step that subscribes to events, transforms them, and publishes new events.
-
-Update `emergent.toml`:
+Add this handler to `emergent.toml`. With `unwrap_stdout = true`, the
+handler receives the date string. The `jq` expression removes the trailing
+newline and builds a new object.
 
 ```toml
-[engine]
-name = "my-pipeline"
-socket_path = "auto"
-
-[[sources]]
-name = "ticker"
-path = "~/.local/share/emergent/primitives/bin/exec-source"
-args = ["--command", "date", "--interval", "5000"]
-publishes = ["exec.output"]
-
 [[handlers]]
 name = "transform"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "exec.output", "--publish-as", "data.transformed", "--", "jq", "-c", ". + {processed: true}"]
+args = ["-s", "exec.output", "--publish-as", "data.transformed",
+        "--", "jq", "-c", '{date: rtrimstr("\n"), processed: true}']
 unwrap_stdout = true
 subscribes = ["exec.output"]
-publishes = ["data.transformed"]
+publishes = ["data.transformed", "exec.error"]
+```
 
-[[sinks]]
-name = "printer"
-path = "~/.local/share/emergent/primitives/bin/exec-sink"
+In the existing `printer` sink, replace the `args` and `subscribes` lines
+so the printer listens for the handler's result.
+
+```toml
 args = ["-s", "data.transformed", "--", "jq", "."]
 subscribes = ["data.transformed"]
 ```
 
-Now the output is transformed:
+Validate and run the workflow again. Each record now has two fields.
 
 ```json
 {
@@ -192,8 +144,6 @@ Now the output is transformed:
   "processed": true
 }
 ```
-
-The handler used jq, but it could be any executable. Replace jq with `claude -p "Summarize this"` and you have an AI pipeline. Replace it with `python3 predict.py` and you have an ML inference step. The tool is incidental -- the engine manages everything else.
 
 ---
 

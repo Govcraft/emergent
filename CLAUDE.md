@@ -229,9 +229,14 @@ Two repos are released, in this order: the SDKs, then emergent-primitives, then 
 A release is not ready until the docs describe what it ships. Green CI and closed issues do not cover this, and 0.14.0 was tagged without it. Before the first tag, on the branches being tagged:
 
 1. Name the headline features of the release, in one line each. Anything a user would upgrade for counts, including a new marketplace primitive.
-2. For each one, confirm it appears in the engine `README.md` (a section, not only a table row), in `docs/` (its own page or section, plus pointers from `getting-started.md`, `examples.md` and the README's Documentation list), and in the emergent-primitives `README.md` when it is a primitive. A new primitive also gets a runnable topology under `config/examples/`, run once before it is documented.
+2. Cover each feature in `docs/releases/<version>.md` and in a task guide under `docs/`.
+   Link the guide from `docs/README.md` and the relevant getting-started or examples section.
+   For a new primitive, update the catalog in the emergent-primitives README and run a
+   topology under `config/examples/` before documenting it.
+   Keep the engine `README.md` focused on what Emergent does, who should use it and one
+   working example. Change it when those answers change. Keep version history in the release notes.
 3. Run every command and config the new docs show. A docs example that was never run is a guess.
-4. Merge each release branch into `main` in both repos. GitHub renders the README from the default branch, so a tag on an unmerged branch publishes a release whose repo page does not mention it.
+4. Merge each release branch into `main` in both repos so readers can find the shipped guides and examples on the default branch.
 5. Put the drafted release notes on the GitHub release. `generate_release_notes` alone produces a changelog link and nothing else.
 
 ### Step 1: Release emergent (SDKs, then engine)
