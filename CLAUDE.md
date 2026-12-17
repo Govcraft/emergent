@@ -233,8 +233,9 @@ A release is not ready until the docs describe what it ships. Green CI and close
    Link the guide from `docs/README.md` and the relevant getting-started or examples section.
    For a new primitive, update the catalog in the emergent-primitives README and run a
    topology under `config/examples/` before documenting it.
-   Keep the engine `README.md` focused on what Emergent does, who should use it and one
-   working example. Change it when those answers change. Keep version history in the release notes.
+   Keep the engine `README.md` focused on what Emergent does and who should use it.
+   Link to a few workflows that show different uses and walk through one in full.
+   Keep version history in the release notes.
 3. Run every command and config the new docs show. A docs example that was never run is a guess.
 4. Merge each release branch into `main` in both repos so readers can find the shipped guides and examples on the default branch.
 5. Put the drafted release notes on the GitHub release. `generate_release_notes` alone produces a changelog link and nothing else.

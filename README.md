@@ -5,7 +5,7 @@ command-line tools, services and AI agents in a TOML file by naming the
 events each one publishes and the events it listens for. Emergent starts
 a process for each step and delivers events to subscribers.
 
-[Try it locally](#try-the-issue-tracker) · [Browse examples](docs/examples.md) · [Read the docs](docs/README.md)
+[Explore use cases](#when-to-use-emergent) · [Try it locally](#try-the-issue-tracker) · [Read the docs](docs/README.md)
 
 ## One event, two responses
 
@@ -28,15 +28,16 @@ publishing any.
 
 ## When to use Emergent
 
-Consider Emergent when several tools react to the same event or a decision
-depends on results that arrive at different times.
+Consider Emergent when several tools react to the same event, results arrive
+at different times or a tool's answer changes what an agent tries next.
 
-- [Wait for several workers](docs/primitives/durable-handlers.md#plan-for-restarts)
-  and keep the original deadline across a restart.
-- [Let an agent propose an action](docs/agent-identity.md) while a separate
-  policy decides whether to allow it.
-- [Feed a tool result back to a model](config/examples/calendar-agent/)
-  until it answers or reaches a turn limit.
+| Example | What to look for |
+| --- | --- |
+| [Bluesky activity map](config/advanced-examples/bluesky-live/) | [Watch Starfield live](https://starfield.govcraft.ai/). When a post takes off, Emergent checks whether people keep reacting over the next ten seconds. |
+| [Parcel sorter](config/advanced-examples/parcel-sorter/) | Scan a label twice and it counts once. If the seal scan is still missing after eight seconds, the sorter holds the parcel. |
+| [Calendar agent](config/examples/calendar-agent/) | Two calendars show an opening at 11 a.m. Someone else takes the room. The booking tool reports the conflict so the agent can try noon. |
+| [Publishing rules](config/examples/deontic/) | One receipt can show that an editor met a deadline and broke an embargo. |
+| [Live test results](docs/streaming.md#try-it-with-a-live-test-run) | Python streams test output to a TypeScript console that flags gaps in the log even when all the tests pass. |
 
 The engine runs on **one machine**. It uses Unix sockets for delivery and
 SQLite for event history, so you can inspect a run without setting up a
@@ -93,6 +94,6 @@ a primitive in [Rust](docs/sdks/rust.md), [Python](docs/sdks/python.md),
 [TypeScript](docs/sdks/typescript.md) or [Go](docs/sdks/go.md). You can
 mix languages in the same workflow.
 
-[Configuration](docs/configuration.md) · [Agent skill](skills/emergent/SKILL.md) · [Release notes](https://github.com/Govcraft/emergent/releases)
+[More examples](docs/examples.md) · [Configuration](docs/configuration.md) · [Agent skill](skills/emergent/SKILL.md) · [Release notes](https://github.com/Govcraft/emergent/releases)
 
 Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
