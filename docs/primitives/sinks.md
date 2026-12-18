@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var("EMERGENT_NAME")
         .unwrap_or_else(|_| "my_sink".to_string());
 
-    let sink = EmergentSink::connect(&name).await?;
+    let mut sink = EmergentSink::connect(&name).await?;
     let topics = sink.get_my_subscriptions().await?;
     let mut stream = sink.subscribe(&topics).await?;
 

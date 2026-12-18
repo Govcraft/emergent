@@ -114,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var("EMERGENT_NAME")
         .unwrap_or_else(|_| "my_handler".to_string());
 
-    let handler = EmergentHandler::connect(&name).await?;
+    let mut handler = EmergentHandler::connect(&name).await?;
     let mut stream = handler.subscribe(["input.event"]).await?;
 
     while let Some(msg) = stream.next().await {

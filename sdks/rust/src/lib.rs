@@ -37,7 +37,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let handler = EmergentHandler::connect("my_handler").await?;
+//!     let mut handler = EmergentHandler::connect("my_handler").await?;
 //!     let mut stream = handler.subscribe(&["timer.tick"]).await?;
 //!
 //!     while let Some(msg) = stream.next().await {
@@ -58,7 +58,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let sink = EmergentSink::connect("my_sink").await?;
+//!     let mut sink = EmergentSink::connect("my_sink").await?;
 //!     let mut stream = sink.subscribe(&["timer.processed"]).await?;
 //!
 //!     while let Some(msg) = stream.next().await {

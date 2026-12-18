@@ -5,7 +5,7 @@
 //! ```rust,ignore
 //! use emergent_client::prelude::*;
 //!
-//! let sink = EmergentSink::connect("my_sink").await?;
+//! let mut sink = EmergentSink::connect("my_sink").await?;
 //! let mut stream = sink.subscribe(["timer.tick"]).await?;
 //!
 //! while let Some(msg) = stream.next().await {

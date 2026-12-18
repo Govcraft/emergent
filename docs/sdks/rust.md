@@ -175,7 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var("EMERGENT_NAME")
         .unwrap_or_else(|_| "my_handler".to_string());
 
-    let handler = EmergentHandler::connect(&name).await?;
+    let mut handler = EmergentHandler::connect(&name).await?;
     let mut stream = handler.subscribe(["input.event"]).await?;
 
     while let Some(msg) = stream.next().await {
@@ -247,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = std::env::var("EMERGENT_NAME")
         .unwrap_or_else(|_| "my_sink".to_string());
 
-    let sink = EmergentSink::connect(&name).await?;
+    let mut sink = EmergentSink::connect(&name).await?;
     let topics = sink.get_my_subscriptions().await?;
     let mut stream = sink.subscribe(&topics).await?;
 
@@ -483,7 +483,7 @@ use tokio::signal::unix::{signal, SignalKind};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let handler = EmergentHandler::connect("my_handler").await?;
+    let mut handler = EmergentHandler::connect("my_handler").await?;
     let mut stream = handler.subscribe(["events"]).await?;
     let mut sigterm = signal(SignalKind::terminate())?;
 
