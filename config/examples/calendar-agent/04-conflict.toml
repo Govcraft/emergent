@@ -19,11 +19,13 @@ Make one tool call per turn. As soon as both Maya and the room are
 free, use hold_slot for that time. If the hold fails, continue with
 the next time. Stop after a successful hold and tell me the time.
 ''']
-publishes = ["exec.output"]
+# exec-source also publishes stderr and the exit status. Under strict
+# declarations every topic it publishes must be listed, in this order.
+publishes = ["exec.output", "calendar.error", "exec.exit"]
 
 # Keep a copy of the conversation in context for the next subscriber.
 [[handlers]]
-name = "prepare"
+name = "start-conversation"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "exec.output", "--", "jq", "-c", '''
   [{role:"user",content:.stdout}] as $messages
@@ -44,7 +46,7 @@ subscribes = ["exec.output"]
 publishes = ["llm.requested", "calendar.error"]
 
 [[handlers]]
-name = "qwen"
+name = "model"
 path = "~/.local/share/emergent/primitives/bin/llm-handler"
 args = ["-s", "llm.requested", "--model", "qwen3:4b-instruct"]
 subscribes = ["llm.requested"]
@@ -121,12 +123,12 @@ publishes = ["call.validated", "call.invalid"]
 name = "select-check"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "call.validated", "--", "jq", "-c", '''
-  select(.name == "check_slot")
+  select(.name == "check_slot") | .calendars = ["room", "maya"]
 ''']
 subscribes = ["call.validated"]
 publishes = ["slot.requested", "calendar.error"]
 
-# Room is busy at 09:00.
+# The check names the calendars that must answer it. Room is busy at 09:00.
 [[handlers]]
 name = "room"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
@@ -146,26 +148,27 @@ args = ["-s", "slot.requested", "--", "jq", "-c", '''
 subscribes = ["slot.requested"]
 publishes = ["calendar.checked", "calendar.error"]
 
-# One result per calendar for this tool call. A timeout never means free.
+# One result from each calendar the check named. A timeout never means free.
 [[handlers]]
 name = "pair"
 path = "~/.local/share/emergent/primitives/bin/join-handler"
 args = [
   "-s", "calendar.checked", "--state", "./pairs.db",
   "--key", ".id", "--key", ".context.turn", "--item-key", ".calendar",
-  "--expect", "2", "--timeout-ms", "5000",
+  "--arm-on", "slot.requested", "--expect-items-field", ".calendars",
+  "--timeout-ms", "5000",
   "--publish-as", "calendars.paired", "--timeout-as", "calendars.partial"
 ]
-subscribes = ["calendar.checked"]
+subscribes = ["calendar.checked", "slot.requested"]
 publishes = ["calendars.paired", "calendars.partial", "handler.error"]
 
-# Both calendars must agree. Either reply may arrive first.
+# Both calendars must agree. Either reply may arrive first, so sort busy.
 [[handlers]]
 name = "availability"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "calendars.paired", "--", "jq", "-c", '''
   {id,context,result:{time,free:all(.join.results[]; .free),
-    busy:[.join.results[] | select(.free == false) | .calendar]}}
+    busy:([.join.results[] | select(.free == false) | .calendar] | sort)}}
 ''']
 subscribes = ["calendars.paired"]
 publishes = ["slot.checked", "calendar.error"]
@@ -220,7 +223,8 @@ args = ["-s", "hold.checked", "--", "jq", "-c", '''
 subscribes = ["hold.checked"]
 publishes = ["hold.placed", "calendar.error"]
 
-# Only a result for the outstanding call can reenter the conversation.
+# Pass a result only when it names the call this conversation is waiting on.
+# It cannot tell a repeated result for the same call from the first one.
 [[handlers]]
 name = "match-result"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"

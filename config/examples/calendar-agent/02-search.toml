@@ -18,11 +18,13 @@ Check 09:00, 10:00, 11:00 and 12:00 in that order using check_slot.
 Make one tool call per turn. Stop at the first free time and tell me
 when the room is available.
 ''']
-publishes = ["exec.output"]
+# exec-source also publishes stderr and the exit status. Under strict
+# declarations every topic it publishes must be listed, in this order.
+publishes = ["exec.output", "calendar.error", "exec.exit"]
 
 # Keep a copy of the conversation in context for the next subscriber.
 [[handlers]]
-name = "prepare"
+name = "start-conversation"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "exec.output", "--", "jq", "-c", '''
   [{role:"user",content:.stdout}] as $messages
@@ -40,7 +42,7 @@ subscribes = ["exec.output"]
 publishes = ["llm.requested", "calendar.error"]
 
 [[handlers]]
-name = "qwen"
+name = "model"
 path = "~/.local/share/emergent/primitives/bin/llm-handler"
 args = ["-s", "llm.requested", "--model", "qwen3:4b-instruct"]
 subscribes = ["llm.requested"]
@@ -132,7 +134,8 @@ args = ["-s", "slot.requested", "--", "jq", "-c", '''
 subscribes = ["slot.requested"]
 publishes = ["slot.checked", "calendar.error"]
 
-# Only a result for the outstanding call can reenter the conversation.
+# Pass a result only when it names the call this conversation is waiting on.
+# It cannot tell a repeated result for the same call from the first one.
 [[handlers]]
 name = "match-result"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
