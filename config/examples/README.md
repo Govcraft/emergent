@@ -9,7 +9,8 @@ Install the engine and the primitives used by these examples:
 ```bash
 # Install all primitives used across examples
 emergent marketplace install exec-source exec-handler exec-sink \
-  http-source websocket-handler topology-viewer llm-handler join-handler
+  http-source websocket-handler topology-viewer llm-handler join-handler \
+  once-handler timer-handler
 ```
 
 ## Examples
@@ -68,15 +69,20 @@ emergent --config ./config/examples/jev-triage/emergent.toml
 
 ### slack-bot.toml
 
-A Claude-powered Slack chatbot using Socket Mode (no public URL needed). Receives messages via WebSocket, auto-acks envelopes within Slack's 3-second window, sends message text to Claude, and posts the response back to the channel.
+A Slack bot that answers messages with Claude over Socket Mode, so it needs no public URL. Every envelope is acknowledged at once. Bot messages and Slack redeliveries are dropped before the model call. `llm-handler` drafts the reply and the bot posts it with `chat.postMessage`. A refused post lands on `reply.post-failed`. When Slack closes the socket, the bot opens a new one after two seconds. Declarations are enforced in `strict` mode.
 
-Requires a Slack app configured with Socket Mode, `chat:write`, and message event subscriptions. See the comments in the TOML file for full setup steps.
+It needs a Slack app with Socket Mode, `chat:write` and message event subscriptions. The comments in the TOML file list the setup steps.
 
 ```bash
+emergent marketplace install exec-source exec-handler exec-sink \
+  websocket-handler once-handler timer-handler llm-handler
 export SLACK_APP_TOKEN="xapp-..."
 export SLACK_BOT_TOKEN="xoxb-..."
+export ANTHROPIC_API_KEY="..."
 emergent --config ./config/examples/slack-bot.toml
 ```
+
+Set `SLACK_API_URL` to point both Slack calls at a local stub for testing.
 
 ### [deontic/](deontic/)
 
