@@ -191,7 +191,9 @@ args = [
   "-s", "action.assessed", "-s", "conflict.detected", "-s", "decision.partial",
   "-s", "obligation.fulfilled", "-s", "obligation.violated", "-s", "prohibition.violated",
   "-s", "report.opened", "-s", "handler.error", "-s", "workflow.error",
-  "-s", "tally.closed", "-s", "tally.error",
+  "-s", "tally.closed", "-s", "tally.error", "-s", "exec.error",
+  "-s", "obligation.late", "-s", "obligation.released",
+  "-s", "report.overdue", "-s", "report.late", "-s", "report.fulfilled",
   "--", "jq", "-c", '''
   {event:env.EMERGENT_MESSAGE_TYPE, case, action,
    results:(.findings // {} | with_entries(.value |= (.verdict // .available))),
@@ -203,5 +205,6 @@ args = [
 subscribes = [
   "action.assessed", "conflict.detected", "decision.partial", "obligation.fulfilled",
   "obligation.violated", "prohibition.violated", "report.opened", "handler.error", "workflow.error",
-  "tally.closed", "tally.error"
+  "tally.closed", "tally.error", "exec.error", "obligation.late", "obligation.released",
+  "report.overdue", "report.late", "report.fulfilled"
 ]

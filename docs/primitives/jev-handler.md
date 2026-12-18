@@ -136,10 +136,10 @@ publishes = ["triage.confident"]
 [[handlers]]
 name = "route-review"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "mail.judged", "--publish-as", "triage.needs-review",
+args = ["-s", "mail.judged", "--publish-as", "triage.low-confidence",
         "--", "jq", "-c", "select(.answers.kind.confidence < 0.9)"]
 subscribes = ["mail.judged"]
-publishes = ["triage.needs-review"]
+publishes = ["triage.low-confidence"]
 ```
 
 A `jq -c 'select(...)'` that matches nothing writes nothing and exits 0, which `exec-handler` treats as a filter, so a band that does not apply publishes nothing rather than an empty event.

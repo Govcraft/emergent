@@ -30,7 +30,7 @@ The check needs no Claude account, model call or live telemetry.
 | Step | What reaches the next step |
 | --- | --- |
 | `otel-source` | One `otel.log` per record. Only the four selected attributes and the service name pass through alongside log metadata. The log body is dropped. |
-| `exec-handler` | [failures.jq](../../config/examples/agent-events/failures.jq) checks the claimed service, event, tool and failure status. It emits a fixed tool name and a nonempty call ID. |
+| `exec-handler` | A `jq` filter in [emergent.toml](../../config/examples/agent-events/emergent.toml) checks the claimed service, event, tool and failure status. It emits a fixed tool name and a nonempty call ID. |
 | `threshold-handler` | The first crossing of two distinct IDs in 60 seconds emits `tool.alert`. The result contains a count, a group key, timing and a source reference. Call IDs stay upstream. |
 | `mcp-server` | The client sees the event ID and provenance. A separate `get_event` call can retrieve the alert payload. The tool marks that payload untrusted. |
 

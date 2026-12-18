@@ -1,4 +1,4 @@
-# Run from this directory with the three marketplace primitives installed.
+# Run from this directory with the four marketplace primitives installed.
 # Paths assume the default Linux installation. The tracker uses only Python 3.
 [engine]
 name = "mcp-events"
@@ -26,8 +26,23 @@ args = [
 subscribes = ["tracker.opened"]
 publishes = ["tracker.surge", "handler.error"]
 
-[[sinks]]
-name = "alerts"
-path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "tracker.surge", "--", "python3", "write_alert.py"]
+# Append one alert per line, including when the workflow runs again. A failed
+# write publishes alert.write-failed instead of disappearing.
+[[handlers]]
+name = "append-alert"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "tracker.surge", "--", "bash", "-c", '''
+jq -c . >> alerts.jsonl && jq -cn '{file: "alerts.jsonl"}'
+''']
 subscribes = ["tracker.surge"]
+publishes = ["alert.written", "alert.write-failed"]
+
+# Print gaps in the event stream and every failure.
+[[sinks]]
+name = "problems"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = [
+    "-s", "tracker.gap", "-s", "tracker.error", "-s", "handler.error",
+    "-s", "alert.write-failed", "--", "jq", "-c", "{event: env.EMERGENT_MESSAGE_TYPE} + .",
+]
+subscribes = ["tracker.gap", "tracker.error", "handler.error", "alert.write-failed"]
