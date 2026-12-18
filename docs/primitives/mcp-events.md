@@ -7,12 +7,12 @@ The tracker uses Python 3's standard library and needs no account or network.
 
 ## Run the example
 
-Install the three primitives on Linux. Open a terminal in
+Install the four primitives on Linux. Open a terminal in
 [`config/examples/mcp-events`](../../config/examples/mcp-events/).
 If you use a custom install location, update the three paths in the TOML file.
 
 ```sh
-emergent marketplace install mcp-source threshold-handler exec-sink
+emergent marketplace install mcp-source threshold-handler exec-handler exec-sink
 ~/.local/share/emergent/primitives/bin/mcp-source --command python3 --arg=tracker.py --list-events
 emergent validate --config emergent.toml
 emergent --config emergent.toml --log-stdout
@@ -26,7 +26,7 @@ with Ctrl+C, then inspect the file the sink appended to in this directory.
 cat alerts.jsonl
 ```
 
-On each run, [the sink script](../../config/examples/mcp-events/write_alert.py)
+On each run, [the `append-alert` handler](../../config/examples/mcp-events/emergent.toml)
 appends one JSON line. Look for `threshold.key` equal to `["docs"]`,
 `current` equal to 2, `previous` equal to 0 and `trigger` equal to `input`.
 The example starts from the beginning on each run.

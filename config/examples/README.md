@@ -9,7 +9,8 @@ Install the engine and the primitives used by these examples:
 ```bash
 # Install all primitives used across examples
 emergent marketplace install exec-source exec-handler exec-sink \
-  http-source websocket-handler topology-viewer llm-handler join-handler
+  http-source websocket-handler topology-viewer llm-handler join-handler \
+  once-handler timer-handler
 ```
 
 ## Examples
@@ -24,12 +25,21 @@ the MCP server with a local client and synthetic input.
 
 Run a local Python 3 tracker, subscribe to its MCP events and write an alert
 when two distinct issues arrive in one minute. Follow the
-[walkthrough](../../docs/primitives/mcp-events.md) to install the three primitives
+[walkthrough](../../docs/primitives/mcp-events.md) to install the four primitives
 and inspect the result.
 
 ### [calendar-agent/](calendar-agent/)
 
-Build a tool-using calendar agent with a local Qwen model. Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.
+Build a tool-using calendar agent with a local model (Qwen in Ollama, or any OpenAI-compatible server). Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test that scores every run, including runs that fail or stall. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.
+
+### [durable-handlers/](durable-handlers/)
+
+One worker finishes and the other falls silent. A timer supplies the second outcome, a join collects both, and a once handler forwards the first completion for the run. Follow the [guide](../../docs/primitives/durable-handlers.md) to run it and try a partial join.
+
+```bash
+emergent marketplace install exec-source exec-handler exec-sink join-handler timer-handler once-handler
+emergent --config ./config/examples/durable-handlers/emergent.toml
+```
 
 ### basic-pipeline.toml
 
@@ -42,7 +52,7 @@ emergent --config ./config/examples/basic-pipeline.toml
 
 ### ouroboros-loop.toml
 
-A self-seeding infinite loop. The loopback sink subscribes to `system.started.webhook` to seed the first iteration, then `loop.iteration` keeps it going. The counter increments on every pass.
+A self-seeding feedback loop. The loopback subscribes to `system.started.webhook` to seed the first pass and posts the message back to the HTTP source. Each pass increments a counter. Below ten, `timer-handler` waits one second before the next post. At ten the loop publishes `loop.finished` and stops.
 
 ```bash
 emergent --config ./config/examples/ouroboros-loop.toml
@@ -50,7 +60,7 @@ emergent --config ./config/examples/ouroboros-loop.toml
 
 ### websocket-echo.toml
 
-Connects to a WebSocket echo server, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge.
+Connects to the public echo server at `wss://echo.websocket.org`, sends a test message and prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge. websocket-handler sends an event's whole payload as the frame, so the payload is the message itself.
 
 ```bash
 emergent --config ./config/examples/websocket-echo.toml
@@ -68,15 +78,20 @@ emergent --config ./config/examples/jev-triage/emergent.toml
 
 ### slack-bot.toml
 
-A Claude-powered Slack chatbot using Socket Mode (no public URL needed). Receives messages via WebSocket, auto-acks envelopes within Slack's 3-second window, sends message text to Claude, and posts the response back to the channel.
+A Slack bot that answers messages with Claude over Socket Mode, so it needs no public URL. Every envelope is acknowledged at once. Bot messages and Slack redeliveries are dropped before the model call. `llm-handler` drafts the reply and the bot posts it with `chat.postMessage`. A refused post lands on `reply.post-failed`. When Slack closes the socket, the bot opens a new one after two seconds. Declarations are enforced in `strict` mode.
 
-Requires a Slack app configured with Socket Mode, `chat:write`, and message event subscriptions. See the comments in the TOML file for full setup steps.
+It needs a Slack app with Socket Mode, `chat:write` and message event subscriptions. The comments in the TOML file list the setup steps.
 
 ```bash
+emergent marketplace install exec-source exec-handler exec-sink \
+  websocket-handler once-handler timer-handler llm-handler
 export SLACK_APP_TOKEN="xapp-..."
 export SLACK_BOT_TOKEN="xoxb-..."
+export ANTHROPIC_API_KEY="..."
 emergent --config ./config/examples/slack-bot.toml
 ```
+
+Set `SLACK_API_URL` to point both Slack calls at a local stub for testing.
 
 ### [deontic/](deontic/)
 

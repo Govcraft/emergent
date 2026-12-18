@@ -32,7 +32,7 @@ People who want to wire models and AI tools into real workflows without adopting
 - Process isolation = if a model call hangs or crashes, the rest of the pipeline stays alive
 - Composability scales linearly: add sentiment analysis before the LLM? Add one handler. Log every interaction? Add a sink. Add a second input channel? Add a source. The config grows by a few lines, not a new abstraction layer.
 
-**Proof point:** The [slack-bot example](../config/examples/slack-bot.toml) is an 8-step AI chatbot with WebSocket connectivity, LLM processing, and Slack API integration — zero application code, just TOML + jq + curl + a model call.
+**Proof point:** The [slack-bot example](../config/examples/slack-bot.toml) is an AI chatbot with WebSocket connectivity, deduplication, reconnection, one LLM call and Slack API integration. It has no application code: only marketplace primitives, jq and curl.
 
 **Pain they feel today:**
 - Framework lock-in (LangChain requires their abstractions, their Python, their way)

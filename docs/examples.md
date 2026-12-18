@@ -46,7 +46,8 @@ These pipelines require no application code. Install the marketplace primitives,
 
 ```bash
 emergent marketplace install exec-source exec-handler exec-sink \
-  http-source websocket-handler topology-viewer
+  http-source websocket-handler topology-viewer join-handler \
+  timer-handler once-handler llm-handler
 ```
 
 ---
@@ -57,46 +58,53 @@ One worker finishes and the other falls silent. The timer supplies the
 second outcome, the join collects both, and the once handler forwards the
 first completion for this run. Follow the [guide](primitives/durable-handlers.md)
 to run the [topology](../config/examples/durable-handlers/emergent.toml)
-and try a partial join. It needs `jq` and emergent-primitives 0.13.0.
+and try a partial join. It needs `jq` and emergent-primitives 0.13.0 or later.
 
 ---
 
 ### slack-bot
 
-An 8-step Claude-powered Slack chatbot using Socket Mode (no public URL needed). This is the flagship example of tool-agnostic AI orchestration: the entire chatbot -- WebSocket connectivity, message filtering, LLM processing, Slack API calls -- is pure TOML composition with jq, curl, and one model call.
+A Slack bot that answers messages with Claude over Socket Mode, so it needs no public URL. Every step is a marketplace primitive or one `jq` or `curl` command, and every failure has its own topic.
 
-**Pipeline:**
+**Topology:**
 
 ```
-slack-connect ──> url-extractor ──> slack-ws ──> slack-ack (auto-ack envelopes)
-                                       │
-                                       └──> slack-extract ──> prepare-prompt ──> claude-respond ──> slack-poster
+start ──> open-connection ──> route-socket-url ──> slack-socket ──> ack-envelope ──> slack-socket
+            ▲                └─> route-connection-refused  │
+            │                                              └──> extract-message ──> dedupe-message
+            │                                                    ──> compose-request ──> draft-reply
+            │                                                    ──> compose-reply ──> post-reply
+            │                                                    ──> route-posted / route-post-failed
+            └── reconnect-backoff <── route-connection-lost <── slack.socket.disconnected
 ```
 
-**What each step does:**
+**What each part does:**
 
-1. **slack-connect** (source): Calls the Slack API to get a Socket Mode WebSocket URL
-2. **url-extractor** (handler): Unwraps the URL from the exec-source stdout wrapper
-3. **slack-ws** (handler): Connects to Slack via WebSocket, publishes inbound frames
-4. **slack-ack** (handler): Auto-acknowledges Slack envelopes within the 3-second window
-5. **slack-extract** (handler): Filters for user messages (ignores bot messages, acks, hellos)
-6. **prepare-prompt** (handler): Extracts channel + text for the LLM
-7. **claude-respond** (handler): Sends message text to Claude, returns channel + response
-8. **slack-poster** (sink): Posts the LLM's response back to the Slack channel
+1. **start** (source): publishes `bot.started` once at startup
+2. **open-connection** (handler): POSTs `apps.connections.open` at startup and after each reconnect delay. Two routers split Slack's answer on `.ok` into the socket URL or `slack.connection.refused`
+3. **slack-socket** (`websocket-handler`): holds the Socket Mode connection and publishes each frame
+4. **ack-envelope** (handler): sends `{"envelope_id": ...}` back for every envelope, within Slack's 3-second window
+5. **extract-message** (handler): a `jq select()` that keeps human messages and drops bot messages and subtypes, so the bot never answers itself
+6. **dedupe-message** (`once-handler`): passes the first delivery of each `event_id` and reports redeliveries on `message.redelivered`
+7. **compose-request**, **draft-reply** (`llm-handler`), **compose-reply**: build one inference request, call Claude and shape the reply. The model has no tools or shell, so the Slack text is only ever a user message
+8. **post-reply** (handler): POSTs `chat.postMessage`. Slack answers HTTP 200 with `ok: false` for most failures, so two routers on `.ok` publish `reply.posted` or `reply.post-failed`
+9. **route-connection-lost**, **reconnect-backoff** (`timer-handler`): when a socket that had opened ends, wait two seconds and open a new one. Slack closes the socket periodically after a `disconnect` frame, and this feedback edge keeps the bot connected. A socket that never opened ends the loop on `slack.connection.failed`
+10. **log-failures** (sink): prints every failure topic and `system.error.*` as one JSON line
 
-**The model is interchangeable.** Step 7 calls `claude -p`, but you can substitute any CLI tool:
-- `curl` to Ollama for local inference
-- `curl` to OpenAI, Anthropic, or any HTTP API
-- `python3 classify.py` for a scikit-learn classifier
-- Any executable that reads stdin and writes stdout
+**The model is interchangeable.** `draft-reply` takes `--provider anthropic`. Switch it to `ollama`, `openai` or `openai-compatible` with a `--base-url` and nothing else changes.
 
 **Running it:**
 
 ```bash
+emergent marketplace install exec-source exec-handler exec-sink \
+  websocket-handler once-handler timer-handler llm-handler
 export SLACK_APP_TOKEN="xapp-..."
 export SLACK_BOT_TOKEN="xoxb-..."
+export ANTHROPIC_API_KEY="..."
 emergent --config ./config/examples/slack-bot.toml
 ```
+
+Set `SLACK_API_URL` (default `https://slack.com/api`) to test against a local stub instead of Slack.
 
 **Slack App Setup:**
 
@@ -104,7 +112,7 @@ emergent --config ./config/examples/slack-bot.toml
 2. Enable Socket Mode and create an App-Level Token with `connections:write`
 3. Under OAuth & Permissions, add scopes: `chat:write`, `channels:history`, `im:history`
 4. Under Event Subscriptions, subscribe to: `message.channels`, `message.im`
-5. Install to your workspace
+5. Install the app to your workspace and invite the bot to a channel
 
 Never hardcode tokens in TOML. See [Configuration > Secrets](configuration.md#secrets) for production patterns (systemd-creds, macOS Keychain).
 
@@ -168,12 +176,12 @@ Edit `config/examples/jev-triage/message.txt` and run it again to watch the answ
 
 ### ouroboros-loop
 
-A self-seeding infinite loop. An exec-sink subscribes to both `system.started.webhook` (to seed the first iteration) and `loop.iteration` (to keep it going), curling back to the http-source on each pass. The counter increments every cycle.
+A self-seeding feedback loop. When the HTTP source starts, the loopback posts the first message to it. Each pass increments a counter. Two exclusive routers decide what happens next: below ten, `timer-handler` waits one second and the loopback posts the message again; at ten the loop publishes `loop.finished` and stops. A failed post publishes `loop.error`.
 
 ```
-http-source ──> exec-handler (jq: increment counter) ──> exec-sink (printer)
-     ^                                                └─> exec-sink (loopback curl)
-     └────────────────────────────────────────────────────┘
+http-source ──> count-pass ──> below-limit ──> pace (timer) ──> loopback (curl) ──┐
+     ^                    └──> at-limit ──> loop.finished                          │
+     └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ```bash
@@ -186,13 +194,13 @@ emergent --config ./config/examples/ouroboros-loop.toml
 
 ### websocket-echo
 
-Connects to a WebSocket echo server, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge: subscribe to `ws.send` to transmit outbound frames, receive inbound frames as `ws.frame` events.
+Connects to the public echo server at `wss://echo.websocket.org`, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge: publish to `ws.send` to transmit an outbound frame, receive inbound frames as `ws.frame` events. The handler sends an event's whole payload as the frame.
 
 ```
-exec-source (URL) ──> url-extractor ──> websocket-handler ──> exec-sink (print frames)
-                                            ^       |
-                                            |       └─> exec-handler (send test message on connect)
-                                            └───────────┘
+exec-source (URL) ──> websocket-handler ──> exec-sink (print frames and closes)
+                          ^       |
+                          |       └─> exec-handler (send test message on connect)
+                          └───────────┘
 ```
 
 ```bash
@@ -390,7 +398,7 @@ The examples above demonstrate patterns you can combine:
 | **Self-seeding loop** | System events trigger application logic (ouroboros-loop) |
 | **Bidirectional bridge** | WebSocket/SSE handler bridges protocols (slack-bot) |
 | **Stateful handler** | Custom SDK primitive maintains state (game-of-life) |
-| **Tool-agnostic model call** | exec-handler wraps any CLI tool (slack-bot) |
+| **Model call** | llm-handler runs one inference per event (slack-bot) |
 
 Start with exec primitives. When you need persistent state, custom protocols, or high-performance processing, reach for a custom SDK primitive. The mental model is the same either way: Sources publish, Handlers transform, Sinks consume.
 

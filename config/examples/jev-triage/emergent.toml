@@ -17,13 +17,16 @@
 [engine]
 name = "jev-triage"
 socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
 
 # Read the message once. The text arrives as `.stdout` in the payload.
+# exec-source publishes stdout, stderr and the exit status, in that order.
 [[sources]]
 name = "inbox"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "cat", "--args", "./config/examples/jev-triage/message.txt"]
-publishes = ["exec.output"]
+publishes = ["exec.output", "inbox.stderr", "inbox.exited"]
 
 # Ask the questions. One POST per message. The key is read from the
 # TYPESAFE_API_KEY environment variable and from nowhere else.
@@ -48,7 +51,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "mail.judged", "--publish-as", "triage.confident",
         "--", "jq", "-c", "select(.answers.kind.confidence >= 0.9)"]
 subscribes = ["mail.judged"]
-publishes = ["triage.confident"]
+publishes = ["triage.confident", "route.failed"]
 
 [[handlers]]
 name = "route-uncertain"
@@ -56,42 +59,49 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "mail.judged", "--publish-as", "triage.uncertain",
         "--", "jq", "-c", "select(.answers.kind.confidence >= 0.6 and .answers.kind.confidence < 0.9)"]
 subscribes = ["mail.judged"]
-publishes = ["triage.uncertain"]
+publishes = ["triage.uncertain", "route.failed"]
 
 [[handlers]]
 name = "route-review"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "mail.judged", "--publish-as", "triage.needs-review",
+args = ["-s", "mail.judged", "--publish-as", "triage.low-confidence",
         "--", "jq", "-c", "select(.answers.kind.confidence < 0.6)"]
 subscribes = ["mail.judged"]
-publishes = ["triage.needs-review"]
+publishes = ["triage.low-confidence", "route.failed"]
 
 # One sink per band. A real topology files, labels, or pages here.
 [[sinks]]
 name = "print-confident"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
 args = ["-s", "triage.confident", "--", "jq",
-        "{band: \"confident\", kind: .answers.kind.choice, confidence: .answers.kind.confidence, lure: .answers.lure.noul, pressure: .answers.pressure.score}"]
+        '{band: "confident", kind: .answers.kind.choice, confidence: .answers.kind.confidence, lure: .answers.lure.noul, pressure: .answers.pressure.score}']
 subscribes = ["triage.confident"]
 
 [[sinks]]
 name = "print-uncertain"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
 args = ["-s", "triage.uncertain", "--", "jq",
-        "{band: \"uncertain\", kind: .answers.kind.choice, confidence: .answers.kind.confidence, probabilities: .answers.kind.probabilities}"]
+        '{band: "uncertain", kind: .answers.kind.choice, confidence: .answers.kind.confidence, probabilities: .answers.kind.probabilities}']
 subscribes = ["triage.uncertain"]
 
 [[sinks]]
 name = "print-review"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "triage.needs-review", "--", "jq",
-        "{band: \"needs-review\", kind: .answers.kind.choice, confidence: .answers.kind.confidence, probabilities: .answers.kind.probabilities}"]
-subscribes = ["triage.needs-review"]
+args = ["-s", "triage.low-confidence", "--", "jq",
+        '{band: "low-confidence", kind: .answers.kind.choice, confidence: .answers.kind.confidence, probabilities: .answers.kind.probabilities}']
+subscribes = ["triage.low-confidence"]
 
 # A failure is an event too. `error.kind` says what to do with the item.
 [[sinks]]
 name = "print-failure"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
 args = ["-s", "mail.judge-failed", "--", "jq",
-        "{failed: .error.kind, status: .error.status, message: .error.message}"]
+        '{failed: .error.kind, status: .error.status, message: .error.message}']
 subscribes = ["mail.judge-failed"]
+
+# A message that cannot be read or routed is printed as it arrived.
+[[sinks]]
+name = "print-problem"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s", "inbox.stderr", "-s", "route.failed", "--", "jq", "-c", "{event: env.EMERGENT_MESSAGE_TYPE} + ."]
+subscribes = ["inbox.stderr", "route.failed"]

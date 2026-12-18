@@ -13,17 +13,20 @@ sqlite_path = "./events.db"
 [[sources]]
 name = "question"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
-args = ["--command", "echo", "--args", '''
+# --correlate gives every event in this run one correlation ID: the run ID.
+args = ["--correlate", "--command", "echo", "--args", '''
 Check 09:00, 10:00, 11:00 and 12:00 in that order using check_slot.
 Make one tool call per turn. As soon as both Maya and the room are
 free, use hold_slot for that time. If the hold fails, continue with
 the next time. Stop after a successful hold and tell me the time.
 ''']
-publishes = ["exec.output"]
+# exec-source also publishes stderr and the exit status. Under strict
+# declarations every topic it publishes must be listed, in this order.
+publishes = ["exec.output", "calendar.error", "exec.exit"]
 
 # Keep a copy of the conversation in context for the next subscriber.
 [[handlers]]
-name = "prepare"
+name = "start-conversation"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "exec.output", "--", "jq", "-c", '''
   [{role:"user",content:.stdout}] as $messages
@@ -38,13 +41,14 @@ args = ["-s", "exec.output", "--", "jq", "-c", '''
        input_schema:$schema}
     ] as $tools
   | {messages:$messages, tools:$tools, sampling:{temperature:0},
-     context:{turn:1, limit:8, messages:$messages, tools:$tools}}
+     context:{run:env.EMERGENT_CORRELATION_ID, turn:1, limit:8,
+              messages:$messages, tools:$tools}}
 ''']
 subscribes = ["exec.output"]
 publishes = ["llm.requested", "calendar.error"]
 
 [[handlers]]
-name = "qwen"
+name = "model"
 path = "~/.local/share/emergent/primitives/bin/llm-handler"
 args = ["-s", "llm.requested", "--model", "qwen3:4b-instruct"]
 subscribes = ["llm.requested"]
@@ -121,12 +125,12 @@ publishes = ["call.validated", "call.invalid"]
 name = "select-check"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "call.validated", "--", "jq", "-c", '''
-  select(.name == "check_slot")
+  select(.name == "check_slot") | .calendars = ["room", "maya"]
 ''']
 subscribes = ["call.validated"]
 publishes = ["slot.requested", "calendar.error"]
 
-# Room is busy at 09:00.
+# The check names the calendars that must answer it. Room is busy at 09:00.
 [[handlers]]
 name = "room"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
@@ -146,26 +150,27 @@ args = ["-s", "slot.requested", "--", "jq", "-c", '''
 subscribes = ["slot.requested"]
 publishes = ["calendar.checked", "calendar.error"]
 
-# One result per calendar for this tool call. A timeout never means free.
+# One result from each calendar the check named. A timeout never means free.
 [[handlers]]
 name = "pair"
 path = "~/.local/share/emergent/primitives/bin/join-handler"
 args = [
   "-s", "calendar.checked", "--state", "./pairs.db",
   "--key", ".id", "--key", ".context.turn", "--item-key", ".calendar",
-  "--expect", "2", "--timeout-ms", "5000",
+  "--arm-on", "slot.requested", "--expect-items-field", ".calendars",
+  "--timeout-ms", "5000",
   "--publish-as", "calendars.paired", "--timeout-as", "calendars.partial"
 ]
-subscribes = ["calendar.checked"]
+subscribes = ["calendar.checked", "slot.requested"]
 publishes = ["calendars.paired", "calendars.partial", "handler.error"]
 
-# Both calendars must agree. Either reply may arrive first.
+# Both calendars must agree. Either reply may arrive first, so sort busy.
 [[handlers]]
 name = "availability"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "calendars.paired", "--", "jq", "-c", '''
   {id,context,result:{time,free:all(.join.results[]; .free),
-    busy:[.join.results[] | select(.free == false) | .calendar]}}
+    busy:([.join.results[] | select(.free == false) | .calendar] | sort)}}
 ''']
 subscribes = ["calendars.paired"]
 publishes = ["slot.checked", "calendar.error"]
@@ -220,7 +225,8 @@ args = ["-s", "hold.checked", "--", "jq", "-c", '''
 subscribes = ["hold.checked"]
 publishes = ["hold.placed", "calendar.error"]
 
-# Only a result for the outstanding call can reenter the conversation.
+# Pass a result only when it names the call this conversation is waiting on.
+# It cannot tell a repeated result for the same call from the first one.
 [[handlers]]
 name = "match-result"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
@@ -245,13 +251,26 @@ args = ["-s", "tool.result", "--", "jq", "-c", '''
 subscribes = ["tool.result"]
 publishes = ["llm.requested", "calendar.error"]
 
+# A run that stalls expires after five minutes without a score.
+[[handlers]]
+name = "deadline"
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = [
+  "--state", "./deadline.db", "--key", ".context.run",
+  "--arm-on", "llm.requested", "--on-rearm", "keep",
+  "--cancel-on", "run.graded", "--delay-ms", "300000",
+  "--publish-as", "run.expired", "--late-as", "deadline.late"
+]
+subscribes = ["llm.requested", "run.graded"]
+publishes = ["run.expired", "deadline.late", "handler.error"]
+
 # Compare the actual calendar results, including who was busy.
 [[handlers]]
 name = "grade"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "agent.answered", "--", "jq", "-c", '''
   [.context.messages[] | select(.role == "tool") | .content | fromjson] as $trace
-  | {trace:$trace, passed:($trace == [
+  | {outcome:"answered", context:{run:.context.run}, trace:$trace, passed:($trace == [
       {time:"09:00", free:false, busy:["room"]},
       {time:"10:00", free:false, busy:["maya"]},
       {time:"11:00", free:true, busy:[]},
@@ -261,7 +280,37 @@ args = ["-s", "agent.answered", "--", "jq", "-c", '''
     ])}
 ''']
 subscribes = ["agent.answered"]
-publishes = ["eval.completed", "calendar.error"]
+publishes = ["run.graded", "calendar.error"]
+
+# A run that stops without an answer fails. The outcome names the stopping event.
+[[handlers]]
+name = "grade-stopped"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = [
+  "-s", "turn.exhausted", "-s", "reply.invalid", "-s", "call.invalid",
+  "-s", "result.unmatched", "-s", "hold.rejected", "-s", "calendars.partial",
+  "-s", "llm.error", "-s", "run.expired",
+  "--", "jq", "-c", '''
+  {outcome:env.EMERGENT_MESSAGE_TYPE, context:{run:env.EMERGENT_CORRELATION_ID},
+   trace:null, passed:false}
+''']
+subscribes = [
+  "turn.exhausted", "reply.invalid", "call.invalid", "result.unmatched",
+  "hold.rejected", "calendars.partial", "llm.error", "run.expired",
+]
+publishes = ["run.graded", "calendar.error"]
+
+# Keep the first grade of each run. An answer that arrives after the run
+# expired is reported as a duplicate, never as a second score.
+[[handlers]]
+name = "first-grade"
+path = "~/.local/share/emergent/primitives/bin/once-handler"
+args = [
+  "-s", "run.graded", "--state", "./grades.db", "--key", ".context.run",
+  "--ttl-ms", "0", "--publish-as", "eval.completed", "--duplicate-as", "grade.duplicate"
+]
+subscribes = ["run.graded"]
+publishes = ["eval.completed", "grade.duplicate", "handler.error"]
 
 # Print the observable steps without repeating the conversation.
 [[sinks]]
@@ -272,7 +321,7 @@ args = [
   "-s", "llm.error", "-s", "calendar.error", "-s", "reply.invalid",
   "-s", "turn.exhausted", "-s", "call.invalid", "-s", "result.unmatched",
   "-s", "calendars.partial", "-s", "handler.error", "-s", "hold.rejected",
-  "-s", "eval.completed",
+  "-s", "eval.completed", "-s", "deadline.late", "-s", "grade.duplicate",
   "--", "jq", "-c", "del(.context)"
 ]
 subscribes = [
@@ -280,5 +329,5 @@ subscribes = [
   "llm.error", "calendar.error", "reply.invalid",
   "turn.exhausted", "call.invalid", "result.unmatched",
   "calendars.partial", "handler.error", "hold.rejected",
-  "eval.completed",
+  "eval.completed", "deadline.late", "grade.duplicate",
 ]

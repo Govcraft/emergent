@@ -1,10 +1,12 @@
-# Ouroboros Loop: self-seeding infinite loop
+# Ouroboros Loop: a self-seeding feedback loop
 #
-# Starts automatically — no manual curl needed. An exec-source seeds the
-# loop, then the message circulates forever with an incrementing counter.
+# Starts automatically, with no manual curl. When the HTTP source starts,
+# the loopback posts the first message to it. Each pass increments a
+# counter. Below ten, a timer waits one second and the loopback posts the
+# message again. At ten the loop publishes loop.finished and stops.
 #
 # Prerequisites:
-#   emergent marketplace install http-source exec-handler exec-sink
+#   emergent marketplace install http-source exec-handler exec-sink timer-handler
 #
 # Usage:
 #   emergent --config ./config/examples/ouroboros-loop.toml
@@ -13,6 +15,7 @@
 name = "ouroboros"
 socket_path = "auto"
 api_port = 0
+enforce_declarations = "strict"
 
 [[sources]]
 name = "webhook"
@@ -21,22 +24,58 @@ args = ["--port", "8088"]
 publishes = ["http.request"]
 
 [[handlers]]
-name = "enrich"
+name = "count-pass"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "http.request", "--publish-as", "loop.iteration", "--", "jq", "-c", ".body.count += 1 | .body.timestamp = now"]
+args = ["-s", "http.request", "--", "jq", "-c", ".body.count += 1 | .body.timestamp = now"]
 subscribes = ["http.request"]
-publishes = ["loop.iteration"]
+publishes = ["loop.iteration", "loop.error"]
+
+# Two exclusive routers: the loop continues below ten and ends at ten.
+[[handlers]]
+name = "below-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "loop.iteration", "--", "jq", "-c", "select(.body.count < 10)"]
+subscribes = ["loop.iteration"]
+publishes = ["loop.unfinished", "loop.error"]
+
+[[handlers]]
+name = "at-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "loop.iteration", "--", "jq", "-c", "select(.body.count >= 10)"]
+subscribes = ["loop.iteration"]
+publishes = ["loop.finished", "loop.error"]
+
+# Wait one second between passes. The delay is an event, not a sleep.
+[[handlers]]
+name = "pace"
+path = "~/.local/share/emergent/primitives/bin/timer-handler"
+args = [
+  "--arm-on", "loop.unfinished", "--key", ".body.message",
+  "--delay-ms", "1000", "--publish-as", "loop.due"
+]
+subscribes = ["loop.unfinished"]
+publishes = ["loop.due", "handler.error"]
+
+# Post the message back to the source. The startup event seeds the first pass.
+# curl prints the status, so a post always publishes loop.posted or loop.error.
+[[handlers]]
+name = "loopback"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "loop.due", "-s", "system.started.webhook", "--", "bash", "-c", '''
+set -o pipefail
+jq -c '.body // {count: 0, message: "hello ouroboros"}' \
+  | curl -fsS --retry 5 --retry-connrefused --retry-delay 1 -o /dev/null \
+      -w '{"http_status":%{http_code}}' -X POST \
+      -H 'Content-Type: application/json' -d @- http://127.0.0.1:8088
+''']
+subscribes = ["loop.due", "system.started.webhook"]
+publishes = ["loop.posted", "loop.error"]
 
 [[sinks]]
 name = "printer"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "loop.iteration", "--", "jq", "."]
-subscribes = ["loop.iteration"]
-
-# Loopback: curls back to the webhook on each iteration AND on startup
-# system.started.webhook seeds the loop, loop.iteration keeps it going
-[[sinks]]
-name = "loopback"
-path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "loop.iteration", "-s", "system.started.webhook", "--", "sh", "-c", "payload=$(jq -c '.body // {count:0, message:\"hello ouroboros\"}') && sleep 1 && echo \"$payload\" | curl -s -X POST -H 'Content-Type: application/json' -d @- http://localhost:8088"]
-subscribes = ["loop.iteration", "system.started.webhook"]
+args = [
+  "-s", "loop.iteration", "-s", "loop.finished", "-s", "loop.error",
+  "-s", "handler.error", "--", "jq", "."
+]
+subscribes = ["loop.iteration", "loop.finished", "loop.error", "handler.error"]

@@ -5,9 +5,11 @@ import os
 import secrets
 import select
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -65,6 +67,15 @@ def export(token):
         http.close()
 
 
+def failed_calls(root):
+    db = (root / ".state/events.db").as_uri()
+    with closing(sqlite3.connect(f"{db}?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            "SELECT payload_json FROM events WHERE message_type = 'tool.failed'"
+        )
+        return [json.loads(payload)["call"] for (payload,) in rows]
+
+
 def receive(client):
     if not select.select([client.stdout], [], [], 10)[0]:
         raise TimeoutError("No MCP response within 10 seconds")
@@ -80,7 +91,7 @@ def send(client, request_id, method, **params):
     client.stdin.write(json.dumps(request).encode() + b"\n")
 
 
-def check(client, token):
+def check(client, token, root):
     send(client, 1, "server/discover")
     discovery = receive(client)["result"]
     assert EXTENSION in discovery["capabilities"]["extensions"]
@@ -107,13 +118,15 @@ def check(client, token):
     )
     threshold = result["payload"]["threshold"]
     assert threshold["key"] == ["Read"] and threshold["current"] == 2
+    # The alert fires at the second failure whatever the filter passed, so
+    # check the filter itself: only the failed calls, the retried one once.
+    assert sorted(failed_calls(root)) == ["three", "two", "two"]
     print(f"{event['eventId']} tool.alert from burst, 2 distinct failed Read calls")
 
 
 def run(root):
     token = secrets.token_hex(32)
-    for file in ("emergent.toml", "failures.jq"):
-        shutil.copy(HERE / file, root)
+    shutil.copy(HERE / "emergent.toml", root)
     (root / ".state").mkdir(mode=0o700)
     log = root / "engine.log"
     with (
@@ -138,7 +151,7 @@ def run(root):
                 stdout=subprocess.PIPE,
                 bufsize=0,
             ) as client:
-                check(client, token)
+                check(client, token, root)
         finally:
             engine.terminate()
 

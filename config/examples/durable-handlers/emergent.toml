@@ -10,7 +10,7 @@ enforce_declarations = "strict"
 name = "start"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "date", "--correlate"]
-publishes = ["build.requested", "exec.error", "exec.exit"]
+publishes = ["build.requested", "start.stderr", "start.exited"]
 
 # The start message ID is unique per run. Both workers inherit it.
 [[handlers]]
@@ -19,7 +19,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "build.requested", "--publish-as", "stage.split", "--", "jq", "-c",
         '{run_id: env.EMERGENT_MESSAGE_ID, stage_id: "build", shard_ids: ["fast", "slow"]}']
 subscribes = ["build.requested"]
-publishes = ["stage.split", "exec.error"]
+publishes = ["stage.split", "split.failed"]
 
 [[handlers]]
 name = "fast-worker"
@@ -27,7 +27,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "stage.split", "--publish-as", "shard.finished", "--", "jq", "-c",
         '. + {shard_id: "fast", status: "ok"}']
 subscribes = ["stage.split"]
-publishes = ["shard.finished", "exec.error"]
+publishes = ["shard.finished", "worker.failed"]
 
 # The slow worker opens a shard and deliberately never finishes it.
 [[handlers]]
@@ -36,7 +36,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "stage.split", "--publish-as", "shard.opened", "--", "jq", "-c",
         '. + {shard_id: "slow"}']
 subscribes = ["stage.split"]
-publishes = ["shard.opened", "exec.error"]
+publishes = ["shard.opened", "worker.failed"]
 
 [[handlers]]
 name = "silence"
@@ -78,6 +78,10 @@ name = "print"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
 args = [
   "-s", "stage.first", "-s", "stage.partial", "-s", "stage.duplicate",
-  "-s", "exec.error", "-s", "handler.error", "--", "jq", "-c", "."
+  "-s", "start.stderr", "-s", "split.failed", "-s", "worker.failed",
+  "-s", "handler.error", "--", "jq", "-c", "."
 ]
-subscribes = ["stage.first", "stage.partial", "stage.duplicate", "exec.error", "handler.error"]
+subscribes = [
+  "stage.first", "stage.partial", "stage.duplicate",
+  "start.stderr", "split.failed", "worker.failed", "handler.error",
+]

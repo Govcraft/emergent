@@ -29,12 +29,18 @@ publishes = ["otel.log", "otel.span", "otel.metric"]
 [[handlers]]
 name = "failed-reads"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = [
-    "-s", "otel.log", "--publish-as", "tool.failed",
-    "--", "jq", "-c", "-f", "failures.jq",
-]
+# Evidence from one local exporter. Drop everything except a failed Read and
+# its distinct call ID. The threshold handler strips that ID from the alert.
+args = ["-s", "otel.log", "--", "jq", "-c", '''
+  select(.resource_attributes["service.name"] == "claude-code")
+  | select(.name == "tool_result")
+  | .attributes
+  | select(.tool_name == "Read" and (.success == false or .success == "false"))
+  | select(.tool_use_id | type == "string" and length > 0)
+  | {tool: "Read", call: .tool_use_id}
+''']
 subscribes = ["otel.log"]
-publishes = ["tool.failed", "exec.error"]
+publishes = ["tool.failed", "filter.failed"]
 
 [[handlers]]
 name = "burst"
@@ -55,3 +61,10 @@ publishes = [
     "action.proposed", "agent.subscribed", "agent.unsubscribed",
     "agent.delivered", "agent.disconnected",
 ]
+
+# Every failure inside the topology is printed for the operator.
+[[sinks]]
+name = "errors"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s", "filter.failed", "-s", "handler.error", "--", "jq", "-c", "."]
+subscribes = ["filter.failed", "handler.error"]
