@@ -56,7 +56,7 @@ publishes = ["timer.tick"]
 [[handlers]]
 name = "filter"
 path = "deno"
-args = ["run", "--allow-env", "--allow-net=unix", "/home/user/my-project/filter.ts"]
+args = ["run", "--allow-env", "--allow-read", "--allow-write", "--allow-net=unix", "/home/user/my-project/filter.ts"]
 enabled = true
 subscribes = ["timer.tick"]
 publishes = ["timer.filtered", "filter.processed"]

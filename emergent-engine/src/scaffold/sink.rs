@@ -284,7 +284,7 @@ fn format_config_snippet(
         Language::TypeScript => (
             resolve_interpreter_path("deno"),
             format!(
-                "[\"run\", \"--allow-env\", \"--allow-read\", \"--allow-net=unix\", \"{output_dir_str}/main.ts\"]"
+                "[\"run\", \"--allow-env\", \"--allow-read\", \"--allow-write\", \"--allow-net=unix\", \"{output_dir_str}/main.ts\"]"
             ),
         ),
     };
@@ -367,9 +367,11 @@ mod tests {
         // path is resolved via which; may be absolute or bare "deno"
         assert!(snippet.contains("path = \"") && snippet.contains("deno\""));
         assert!(snippet.contains("./my_console/main.ts"));
+        // Deno gates a Unix socket connect on read and write access to its
+        // path, so without both the primitive never reaches the engine.
         assert!(
-            !snippet.contains("--allow-write"),
-            "should not request unnecessary --allow-write"
+            snippet.contains("\"--allow-read\", \"--allow-write\""),
+            "a Deno primitive needs read and write access to the engine socket"
         );
         assert!(snippet.contains("subscribes = [\"timer.tick\", \"system.started.*\"]"));
         assert!(!snippet.contains("publishes"));
