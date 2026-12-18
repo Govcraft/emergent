@@ -30,7 +30,16 @@ and inspect the result.
 
 ### [calendar-agent/](calendar-agent/)
 
-Build a tool-using calendar agent with a local Qwen model. Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.
+Build a tool-using calendar agent with a local model (Qwen in Ollama, or any OpenAI-compatible server). Five standalone configurations cover a single lookup, a bounded loop, parallel calendar checks, a failed hold and a regression test that scores every run, including runs that fail or stall. The calendars are simulated. See the [walkthrough](calendar-agent/README.md) for setup and expected results.
+
+### [durable-handlers/](durable-handlers/)
+
+One worker finishes and the other falls silent. A timer supplies the second outcome, a join collects both, and a once handler forwards the first completion for the run. Follow the [guide](../../docs/primitives/durable-handlers.md) to run it and try a partial join.
+
+```bash
+emergent marketplace install exec-source exec-handler exec-sink join-handler timer-handler once-handler
+emergent --config ./config/examples/durable-handlers/emergent.toml
+```
 
 ### basic-pipeline.toml
 
@@ -43,7 +52,7 @@ emergent --config ./config/examples/basic-pipeline.toml
 
 ### ouroboros-loop.toml
 
-A self-seeding infinite loop. The loopback sink subscribes to `system.started.webhook` to seed the first iteration, then `loop.iteration` keeps it going. The counter increments on every pass.
+A self-seeding feedback loop. The loopback subscribes to `system.started.webhook` to seed the first pass and posts the message back to the HTTP source. Each pass increments a counter. Below ten, `timer-handler` waits one second before the next post. At ten the loop publishes `loop.finished` and stops.
 
 ```bash
 emergent --config ./config/examples/ouroboros-loop.toml
@@ -51,7 +60,7 @@ emergent --config ./config/examples/ouroboros-loop.toml
 
 ### websocket-echo.toml
 
-Connects to a WebSocket echo server, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge.
+Connects to the public echo server at `wss://echo.websocket.org`, sends a test message and prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge. websocket-handler sends an event's whole payload as the frame, so the payload is the message itself.
 
 ```bash
 emergent --config ./config/examples/websocket-echo.toml

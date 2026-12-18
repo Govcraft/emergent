@@ -46,7 +46,8 @@ These pipelines require no application code. Install the marketplace primitives,
 
 ```bash
 emergent marketplace install exec-source exec-handler exec-sink \
-  http-source websocket-handler topology-viewer
+  http-source websocket-handler topology-viewer join-handler \
+  timer-handler once-handler llm-handler
 ```
 
 ---
@@ -57,7 +58,7 @@ One worker finishes and the other falls silent. The timer supplies the
 second outcome, the join collects both, and the once handler forwards the
 first completion for this run. Follow the [guide](primitives/durable-handlers.md)
 to run the [topology](../config/examples/durable-handlers/emergent.toml)
-and try a partial join. It needs `jq` and emergent-primitives 0.13.0.
+and try a partial join. It needs `jq` and emergent-primitives 0.13.0 or later.
 
 ---
 
@@ -175,12 +176,12 @@ Edit `config/examples/jev-triage/message.txt` and run it again to watch the answ
 
 ### ouroboros-loop
 
-A self-seeding infinite loop. An exec-sink subscribes to both `system.started.webhook` (to seed the first iteration) and `loop.iteration` (to keep it going), curling back to the http-source on each pass. The counter increments every cycle.
+A self-seeding feedback loop. When the HTTP source starts, the loopback posts the first message to it. Each pass increments a counter. Two exclusive routers decide what happens next: below ten, `timer-handler` waits one second and the loopback posts the message again; at ten the loop publishes `loop.finished` and stops. A failed post publishes `loop.error`.
 
 ```
-http-source ──> exec-handler (jq: increment counter) ──> exec-sink (printer)
-     ^                                                └─> exec-sink (loopback curl)
-     └────────────────────────────────────────────────────┘
+http-source ──> count-pass ──> below-limit ──> pace (timer) ──> loopback (curl) ──┐
+     ^                    └──> at-limit ──> loop.finished                          │
+     └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ```bash
@@ -193,13 +194,13 @@ emergent --config ./config/examples/ouroboros-loop.toml
 
 ### websocket-echo
 
-Connects to a WebSocket echo server, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge: subscribe to `ws.send` to transmit outbound frames, receive inbound frames as `ws.frame` events.
+Connects to the public echo server at `wss://echo.websocket.org`, sends a test message, prints the echoed response. Demonstrates the websocket-handler's bidirectional bridge: publish to `ws.send` to transmit an outbound frame, receive inbound frames as `ws.frame` events. The handler sends an event's whole payload as the frame.
 
 ```
-exec-source (URL) ──> url-extractor ──> websocket-handler ──> exec-sink (print frames)
-                                            ^       |
-                                            |       └─> exec-handler (send test message on connect)
-                                            └───────────┘
+exec-source (URL) ──> websocket-handler ──> exec-sink (print frames and closes)
+                          ^       |
+                          |       └─> exec-handler (send test message on connect)
+                          └───────────┘
 ```
 
 ```bash
