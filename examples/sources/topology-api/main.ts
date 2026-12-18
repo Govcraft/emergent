@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-env --allow-read --allow-net
+#!/usr/bin/env -S deno run --allow-env --allow-read --allow-write --allow-net
 /**
  * Topology API Source - HTTP endpoint for topology refresh requests.
  *
@@ -6,7 +6,7 @@
  * The engine will respond with system.response.topology which sinks can consume.
  *
  * Usage:
- *   deno run --allow-env --allow-read --allow-net main.ts --port 8892
+ *   deno run --allow-env --allow-read --allow-write --allow-net main.ts --port 8892
  *
  * Endpoints:
  *   GET /refresh - Triggers a topology refresh

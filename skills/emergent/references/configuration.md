@@ -4,19 +4,28 @@ Configuration is stored in TOML format, typically `emergent.toml`. The engine
 looks for `--config/-c FILE`, then `./emergent.toml`, then
 `~/.config/emergent/emergent.toml`. `--socket/-s PATH` overrides `socket_path`,
 and `--verbose/-v` logs to the terminal instead of
-`~/.local/share/emergent/<engine.name>/emergent.log`. `--log-stdout`, or
-`EMERGENT_LOG_STDOUT=1`, logs to stdout without colour codes, for containers.
+`~/.local/share/emergent/<engine.name>/emergent.log`. Both paths are the Linux
+locations; on macOS they are under
+`~/Library/Application Support/ai.govcraft.emergent/`. `--log-stdout`, or
+`EMERGENT_LOG_STDOUT=1`, logs to stdout for containers, without colour codes
+unless stdout is a terminal.
 
 `emergent validate [--json] [--skip-path-check]` runs every startup check
-(schema, names, restart policies, topics, `api_allowed_hosts`, primitive paths,
-IPC connection capacity) without starting anything, lists every problem with a
-`code` and a `path` such as `sinks[0].publishes`, and exits 1 when the engine
-would refuse the file. Run it after editing a config and before restarting.
+(schema, names and duplicate names, restart policies, wildcard placement in
+`subscribes`, `api_allowed_hosts`, `replay_readers`, `[agent_identity]`,
+primitive paths, IPC connection capacity) without starting anything, lists
+every problem with a `code` and a `path` such as `sinks[0].publishes`, and exits
+1 when the engine would refuse the file. Run it after editing a config and
+before restarting. A schema error (unknown key, wrong type) is reported alone,
+so fix it and run again. It does not check how a message type is spelled:
+`publishes = ["Bad Type"]` validates, so check topic names yourself.
 
 On engine 0.10.10 and earlier unknown keys were ignored without a warning, so a
 typo such as `subscribe =` produced a primitive that loaded and received nothing.
-From 0.14.0 an unknown key is a load error naming the key, the keys its table
-accepts, and the file. On an older engine, check spelling first when a primitive
+From 0.14.0 an unknown key is a load error naming the key and the file. An
+`[engine]` or `[event_store]` error also lists the keys the table accepts; a
+`[[sources]]`, `[[handlers]]` or `[[sinks]]` error does not, and its line
+number is the table header's. On an older engine, check spelling first when a primitive
 is silent.
 
 ## Complete Example
@@ -67,7 +76,7 @@ retention_days = 30
 name = "ticker"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "date", "--interval", "3000"]
-publishes = ["exec.output"]
+publishes = ["exec.output", "exec.error", "exec.exit"]
 
 [[sources]]
 name = "webhook"
@@ -84,7 +93,7 @@ name = "transform"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "exec.output", "--publish-as", "data.transformed", "--", "jq", "-c", ". + {transformed: true}"]
 subscribes = ["exec.output"]
-publishes = ["data.transformed"]
+publishes = ["data.transformed", "transform.failed"]
 
 [[handlers]]
 name = "ws"
@@ -131,6 +140,7 @@ subscribes = ["system.started.ticker", "system.stopped.ticker", "system.error.ti
 | `burst_size` | Positive integer | unset | Maximum tokens per connection, inherited from Acton (default 50) |
 | `shutdown_drain_ms` | Integer | `500` | From 0.14.0. How long a shutdown phase waits for its handlers or sinks to exit on the `system.shutdown` broadcast before SIGTERM. Sources skip it |
 | `shutdown_grace_ms` | Integer | `2000` | From 0.14.0. How long a phase waits after SIGTERM before it SIGKILLs whatever is still running |
+| `startup_ready_timeout_ms` | Integer | `5000` | From 0.14.0. How long startup waits for a tier's subscribers to reach the engine before starting the next tier. At the deadline the engine warns, naming who is missing, and carries on. `0` skips the wait |
 | `enforce_declarations` | String | `"off"` | From 0.14.0. Whether a primitive's `publishes` and `subscribes` lists bind it: `"off"`, `"warn"` or `"strict"` |
 | `authenticate_connections` | String | `"off"` | From 0.14.0. What becomes of an IPC connection from a process the engine did not spawn: `"off"` admits it, `"warn"` admits it with a WARN, `"strict"` admits it only if it runs as the same user |
 | `replay_readers` | Array of names | `[]` | Requires engine 0.17.0 or later. Each named, enabled handler or sink can read retained events on all its exact application subscriptions. Wildcard and system subscriptions invalidate the grant. |
@@ -151,6 +161,10 @@ points to a redacted `system.attempt.<name>` record in local storage.
 Count only the reports when grading a run. The attempt never reaches
 subscribers. IPC replay excludes both system topics.
 
+`system.attempt.*` is reserved from 0.18.0. A publish to it is refused with
+`ACCESS_DENIED` in every enforcement mode, `"off"` included, and
+`emergent validate` does not flag a declaration that names it.
+
 Matching uses the same rule as subscriptions, an exact type or a single trailing
 `*`. A subscribe batch is applied all or nothing, so one undeclared topic
 refuses the batch and the denial names it.
@@ -165,9 +179,11 @@ check.
 
 The default is `"off"` because enforcement can stop messages a working topology
 depends on. The shipped example configs are clean under `"strict"`, but an
-`exec` handler configured the way its documented example is written violates on
-every failure, because its `--error-as` topic (default `exec.error`) is not in
-`publishes`. Run `"warn"`, fix what it names, then go `"strict"`.
+`exec-handler` that lists only its success topic violates on every failure,
+because its error topic (default `exec.error`) is not in `publishes`, and an
+`exec-source` that lists only its stdout topic violates on every run, because
+its exit event is not. Declare every position a primitive publishes on. Run
+`"warn"`, fix what it names, then go `"strict"`.
 
 Be precise about the guarantee. The name a check is made under is the engine's
 own answer, not the client's. At admission the engine walks the peer's pid up
@@ -180,7 +196,7 @@ the primitive that really sent it; a connection the engine could not tie to a
 primitive may use the protocol topics and nothing else, so it cannot borrow a
 configured name; and subscriptions are checked, because the name comes from the
 connection rather than the frame. On engine 0.10.10 and earlier none of this
-held, and the engine warned at startup that it was checking self-reported names.
+held: nothing was checked.
 The engine checks parent processes through `/proc` on Linux and, from
 0.18.0, `proc_pidinfo` on macOS. If process ancestry is unavailable at
 startup, an unnamed publisher falls back to its claimed `source` unless
@@ -252,10 +268,12 @@ Use only with an engine that supports Agent URI verification and
 `trusted_roots`, a table mapping each quoted trust root to an array of
 Ed25519 public keys in hex or standard base64. Optional `revoked_tokens`
 denies token IDs and `revoked_keys` denies issuer or holder public keys.
-Restart to apply changes. Keep private keys and tokens out of TOML.
+Restart to apply changes. Keep private keys and tokens out of TOML. A section
+with no `primitives` or `external` entry is a load error.
 
 Each `[agent_identity.primitives.<name>]` adds `uri` and `capability` to an
-existing managed name. The primitive must prove its key on each socket.
+existing managed name. The `uri` must be canonical and under a listed trust
+root, and `capability` must sit within the URI's capability path. The primitive must prove its key on each socket.
 Its role and declared topics still apply. For an independently launched
 client use `[agent_identity.external.<name>]` with a distinct name, the same
 two required fields and exact `publishes` and `subscribes` lists. No patterns
@@ -296,12 +314,13 @@ SQLite removes oldest events first. A record larger than the target can
 expire on the next pass. Allow extra space for indexes, reusable pages, WAL,
 and arrivals between passes. An enabled JSONL copy gets a separate budget.
 It uses `events-YYYY-MM-DD.jsonl` with one line per event. With a duration
-or log budget, the engine seals the active log on each pass and evicts
-whole closed segments. The engine needs exclusive write access. Do not run
+or log budget, the engine seals the active log on each pass, renaming it
+`events-YYYY-MM-DDTHHMMSS.mmmZ.jsonl`, and evicts whole closed segments. The engine needs exclusive write access. Do not run
 an external cleanup job alongside it. Event pruning leaves handler state alone.
 
 Inspect `event_retention` for `last_success_ms`, `retained_bytes`,
-`deleted_total` and `evicted_through_ms`. In one read transaction, check the
+`deleted_total` and `evicted_through_ms`. `retained_bytes` stays null until a
+`max_size` is first set. In one read transaction, check the
 marker and read the requested rows. A start at or before that marker means
 history is incomplete. A null marker only means this engine has recorded
 no evictions. Use literal paths for storage and sockets. Tilde expansion
@@ -361,7 +380,7 @@ Engine 0.10.10 and earlier never restart a primitive and do not know these keys.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `restart` | String | `"never"` | `"never"`, `"on-failure"` (non-zero exit, or death by a signal other than SIGTERM) or `"always"` (any exit). Any other value stops the engine at config load with an error naming the primitive |
+| `restart` | String | `"never"` | `"never"`, `"on-failure"` (any exit other than code 0, code 143 or death by SIGTERM) or `"always"` (any exit). Any other value stops the engine at config load with an error naming the primitive |
 | `restart_backoff_ms` | Integer | `500` | Delay before the first restart. Doubles each attempt |
 | `restart_max_backoff_ms` | Integer | `30000` | Ceiling for the doubling |
 | `restart_max_retries` | Integer | `5` | Restarts allowed inside the window. One more exit after that leaves the primitive failed, with `system.error.<name>` carrying `"Restarts exhausted: N attempts within W ms"` |
@@ -453,7 +472,7 @@ args = ["run", "--with", "emergent-client", "my_handler.py"]
 
 # TypeScript (via Deno)
 path = "deno"
-args = ["run", "--allow-env", "--allow-net=unix", "my_handler.ts"]
+args = ["run", "--allow-env", "--allow-read", "--allow-write", "--allow-net=unix", "my_handler.ts"]
 
 # Go (compiled binary)
 path = "./my_handler"

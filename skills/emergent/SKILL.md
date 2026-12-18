@@ -274,10 +274,21 @@ a one-line literal too: `'select(.verdict == "approved")'`.
 exits 0 with empty stdout, which is what a false `jq select()` does. Every
 non-zero exit publishes the error type. So `[ cond ] && cmd` is not a filter:
 its false case exits 1 and lands on `exec.error`. If a non-zero exit really is a
-normal outcome, declare it with `--silent-exit-codes`. The silence you did not
+normal outcome, declare it with `--silent-exit-codes`. A listed code is silent
+only when the command also wrote nothing to stderr. The silence you did not
 choose is the dangerous one: an act that fails in the middle of a pipe without
 `pipefail`, or an HTTP call that answers 2xx with an empty body. For the second,
 have `curl` print the status (`-w`) so there is always something to publish.
+
+**Declare every topic a primitive publishes on.** For the exec primitives and
+`stream-runner`, `publishes` is positional: `exec-source` (stdout, stderr,
+exit), `exec-handler` (output, error), `stream-runner` (item, end, rejected,
+timed out). An entry names the topic for its position. A position you leave
+out still publishes, on the flag's topic or its default, and
+`enforce_declarations = "strict"` refuses that publish as undeclared. Other
+handlers read `publishes` differently and some exit at startup when an output
+is missing. See
+[primitive config fields](references/primitives.md#primitive-config-fields).
 
 ## Translating code constructs into topology
 
@@ -380,7 +391,7 @@ a tool, an assessment or a test harness is involved.
 
 | Need | First choice |
 | --- | --- |
-| Fixed typed classification | `jev-handler` with a named rubric |
+| Fixed typed classification | `jev-handler` with a `--questions` file of typed questions |
 | Generate text or propose calls | `llm-handler` for a single inference, including local Ollama |
 | Meter spend | `budget-handler` before dispatch and on the terminal usage event |
 | Execute one trusted fixed program with JSON input | `sandbox-handler` |
@@ -395,6 +406,10 @@ a tool, an assessment or a test harness is involved.
 | Count proposals, decisions, refusals and receipts by run | [`tally-handler`](references/primitives.md#tally-handler-handler) for live counts, SQLite for retained history |
 | Detect a prohibited act | `violation-handler` on trusted observations |
 | Record a verifiable, redacted trail | `audit-sink`, with a separately retained trusted head |
+| Detect a count or growth threshold crossed per key in a sliding window | [`threshold-handler`](references/primitives.md#threshold-handler-handler), marketplace 0.17.0 or later |
+| Hold a WebSocket open and exchange frames as events | [`websocket-handler`](references/primitives.md#websocket-handler-handler) |
+| Push events to a browser | [`sse-sink`](references/primitives.md#sse-sink-sink) |
+| Watch the live topology | [`topology-viewer`](references/primitives.md#topology-viewer-sink) |
 
 Use `exec-handler` for projections, selectors or a command that has no
 dedicated adapter. A CLI agent with its own working environment is a specific

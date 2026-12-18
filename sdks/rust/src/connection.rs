@@ -959,7 +959,7 @@ impl EmergentSource {
 /// use emergent_client::{EmergentHandler, EmergentMessage};
 /// use futures::StreamExt;
 ///
-/// let handler = EmergentHandler::connect("my_filter").await?;
+/// let mut handler = EmergentHandler::connect("my_filter").await?;
 /// let mut stream = handler.subscribe("timer.tick").await?;
 ///
 /// while let Some(msg) = stream.next().await {
@@ -1508,7 +1508,7 @@ impl EmergentHandler {
 /// ```rust,ignore
 /// use emergent_client::EmergentSink;
 ///
-/// let sink = EmergentSink::connect("my_sink").await?;
+/// let mut sink = EmergentSink::connect("my_sink").await?;
 /// let mut stream = sink.subscribe(&["alert.high_temp"]).await?;
 ///
 /// while let Some(msg) = stream.next().await {

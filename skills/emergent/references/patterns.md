@@ -7,6 +7,7 @@ expensive.
 
 ## Contents
 
+- [Turning a collection into events](#turning-a-collection-into-events)
 - [Fan-out: concurrency](#fan-out-concurrency)
 - [Fan-in: convergence](#fan-in-convergence)
 - [The join: waiting for N](#the-join-waiting-for-n)
@@ -79,21 +80,25 @@ args = ["--load-topic", "inbox.listed", "--publish-as", "invoice.detected",
         "--ack-topic", "invoice.settled", "--end-topic", "inbox.drained"]
 unwrap_stdout = true
 subscribes = ["inbox.listed", "invoice.settled"]
-publishes = ["invoice.detected", "inbox.drained"]
+publishes = ["invoice.detected", "inbox.drained", "stream.rejected", "stream.item-timed-out"]
 ```
 
 The load must be a bare JSON array, or an object holding one under
 `--items-key` (default `items`). An `exec-source` payload is neither: it is
 `{command, stdout, exit_code}`. `unwrap_stdout = true` has the SDK parse
 `.stdout` before `stream-runner` sees the message, so the array arrives bare and
-no shaping handler is needed. A load of the wrong shape is dropped, and the
-warning is visible only with `RUST_LOG=warn` in the primitive's `env`.
+no shaping handler is needed. A load of the wrong shape is not delivered. From
+primitives 0.12.0 it is published on `--rejected-topic` (default
+`stream.rejected`) with `reason: "bad_shape"`, a `hint` and the original
+`payload`, so give that topic a subscriber. On 0.11.0 and earlier it was
+dropped with only a log line.
 
 It holds each item until the ack topic fires, so exactly one item is in flight
 at a time. That is a feature: in-flight work is bounded, and a slow downstream
 stage applies backpressure to the whole batch rather than building a queue.
 Items and the end event carry the load's `correlation_id` and a `causation_id`
-pointing at the load. The end payload is `{"count": N}`, and an empty array
+pointing at the load. The end payload is
+`{"count", "total", "timed_out", "incomplete"}`, and an empty array
 publishes it immediately.
 
 Three constraints to design around. Through primitives 0.11.0 each one fails
@@ -160,8 +165,9 @@ publishes = ["invoice.claimed", "invoice.claim-failed"]
 
 `exec-source` cannot watch a directory for you. It waits for its command to exit
 and then publishes, so a command that never exits (`inotifywait -m`, `tail -f`)
-never publishes anything. Poll on `--interval` instead. Runs never overlap: a
-run that outlasts the interval is followed immediately by the next. Directories
+never publishes anything. Poll on `--interval` instead. Runs never overlap, and
+every tick missed during a slow run is replayed back to back until the
+schedule catches up. Directories
 like `/srv/claimed` are deployment prerequisites. Create them where you install
 the config (a systemd `ExecStartPre`, a Taskfile step), not with a `mkdir`
 inside a primitive, where it would be a second act on every message.
@@ -211,10 +217,12 @@ about ten lines, publishes N events with no ack gating, and keeps causation
 intact.
 
 ```python
+import json
 from emergent import run_handler, create_message
 
 async def split(msg, handler):
-    for item in msg.payload_as(dict)["items"]:
+    # exec-source wraps its output: the array is a string in .stdout
+    for item in json.loads(msg.payload["stdout"]):
         await handler.publish(
             create_message("invoice.detected").caused_by(msg.id).payload(item)
         )
@@ -269,7 +277,7 @@ args = ["-s", "issue.found", "--publish-as", "issue.dupe-checked", "--", "bash",
      gh issue list --state open --search "$(jq -r .title <<< "$p")" --json number \
      | jq -c --argjson orig "$p" '{number: $orig.number, duplicate_of: (map(.number) - [$orig.number] | first)}' ''']
 subscribes = ["issue.found"]
-publishes = ["issue.dupe-checked"]
+publishes = ["issue.dupe-checked", "exec.error"]
 ```
 
 The model receives the prompt while the issue travels in `context.issue`.
@@ -304,7 +312,7 @@ args = ["-s", "metric.cpu", "-s", "metric.memory", "-s", "metric.disk",
         "--publish-as", "monitor.metric", "--",
         "jq", "-c", "{metric: env.EMERGENT_MESSAGE_TYPE, reading: .}"]
 subscribes = ["metric.cpu", "metric.memory", "metric.disk"]
-publishes = ["monitor.metric"]
+publishes = ["monitor.metric", "exec.error"]
 ```
 
 `exec-handler` exports the inbound message's type, id, source, correlation and
@@ -346,7 +354,14 @@ When counts vary, replace `--expect 3` with `--expect-field .expected`.
 A count cannot enforce membership. When the producer knows the exact
 analyses, replace the count with `--arm-on invoice.split --expect-items-field
 .analysis_ids` and add `invoice.split` to `subscribes`. Configure
-`--conflict-as` to route inconsistent counts or unexpected IDs separately.
+`--conflict-as` to route inconsistent counts or unexpected IDs separately, and
+add that topic to `publishes`.
+
+The durable handlers check their own flags against the config. One whose
+input topic is missing from `subscribes`, or whose output topic is missing
+from `publishes` (the error topic included, default `handler.error`), exits
+at startup with `declare "<topic>" in EMERGENT_PUBLISHES for this handler`,
+whatever `enforce_declarations` says.
 
 ### Choosing the join key
 
@@ -374,7 +389,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.triaged", "--",
         "jq", "-c", "select(.confidence >= 0.8)"]
 subscribes = ["issue.scored"]
-publishes = ["issue.triaged"]
+publishes = ["issue.triaged", "exec.error"]
 
 [[handlers]]
 name = "route-uncertain"
@@ -382,7 +397,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.uncertain", "--",
         "jq", "-c", "select(.confidence >= 0.8 | not)"]
 subscribes = ["issue.scored"]
-publishes = ["issue.uncertain"]
+publishes = ["issue.uncertain", "exec.error"]
 ```
 
 Why this beats a script with a branch: each route is separately observable in
@@ -409,7 +424,9 @@ That is the *only* silence. Every non-zero exit publishes the error type, so a
 shell test such as `[ -n "$x" ] && cmd` is not a filter: its false case exits 1
 and lands on `exec.error`. When a command's non-zero exit really is a normal
 outcome (`jq -e` exits 4 on no output, `grep` exits 1 on no match), declare it
-with `"--silent-exit-codes", "4"` before the `--`.
+with `"--silent-exit-codes", "4"` before the `--`. A listed code is silent
+only when the command also wrote nothing to stderr. With stderr output it
+still publishes the error type.
 
 ```toml
 args = ["-s", "raw.event", "--", "jq", "-c",
@@ -431,7 +448,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.uncertain", "--publish-as", "issue.enriched", "--",
         "jq", "-c", ".context += [\"related issues attached\"] | .attempt += 1"]
 subscribes = ["issue.uncertain"]
-publishes = ["issue.enriched"]
+publishes = ["issue.enriched", "exec.error"]
 
 # The upstream stage listens for the edge as well as the ingress event.
 [[handlers]]
@@ -465,7 +482,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.uncertain", "--",
         "jq", "-c", "select((.confidence >= 0.8 | not) and .attempt < 3)"]
 subscribes = ["issue.scored"]
-publishes = ["issue.uncertain"]
+publishes = ["issue.uncertain", "exec.error"]
 
 [[handlers]]
 name = "depth-guard"
@@ -473,7 +490,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.scored", "--publish-as", "issue.escalated", "--",
         "jq", "-c", "select((.confidence >= 0.8 | not) and .attempt >= 3) | {number, attempt}"]
 subscribes = ["issue.scored"]
-publishes = ["issue.escalated"]
+publishes = ["issue.escalated", "exec.error"]
 ```
 
 The two predicates split the uncertain case between them, so a third-attempt
@@ -499,8 +516,8 @@ The payload is the inbound payload with one reserved key added:
 
 A timeout reports `exit_code: null` and `stderr: "process timed out"`, after the
 whole process group gets SIGTERM and then, `--kill-grace-ms` later, SIGKILL. The
-error event keeps the inbound `correlation_id` and `causation_id`, so the failure
-sits in the same trace as the attempt. Because the original fields survive, a
+error event keeps the inbound `correlation_id` and takes the inbound message's
+ID as its `causation_id`, so the failure sits in the same trace as the attempt. Because the original fields survive, a
 retry handler can republish the item by dropping `.error`.
 
 Give failures a domain-specific name when the response differs by domain:
@@ -539,7 +556,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "invoice.submitted", "--publish-as", "invoice.filed", "--",
         "jq", "-c", "select(.status >= 200 and .status < 300)"]
 subscribes = ["invoice.submitted"]
-publishes = ["invoice.filed"]
+publishes = ["invoice.filed", "exec.error"]
 
 [[handlers]]
 name = "route-refused"
@@ -547,7 +564,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "invoice.submitted", "--publish-as", "invoice.refused", "--",
         "jq", "-c", "select(.status >= 400 and .status < 500)"]
 subscribes = ["invoice.submitted"]
-publishes = ["invoice.refused"]
+publishes = ["invoice.refused", "exec.error"]
 
 # The last arm is the negation of the others, so no status falls between them.
 [[handlers]]
@@ -556,7 +573,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "invoice.submitted", "--publish-as", "invoice.api-unavailable", "--",
         "jq", "-c", "select((.status >= 200 and .status < 500) | not)"]
 subscribes = ["invoice.submitted"]
-publishes = ["invoice.api-unavailable"]
+publishes = ["invoice.api-unavailable", "exec.error"]
 ```
 
 `invoice.refused` goes to a person. `invoice.api-unavailable` and
@@ -567,8 +584,8 @@ stdout, which publishes nothing.
 Which error topics need a name? Every handler that touches the world gets its
 own `--error-as`, and behind a `stream-runner` that topic is routed to an event
 that ends in the ack, because the world fails routinely. A pure `jq` router or
-projection may stay on the default `exec.error`, provided one sink
-subscribes to `exec.error`. A `jq` program that parses fails only on a payload
+projection may stay on the default `exec.error`, provided the handler lists
+`exec.error` second in `publishes` and one sink subscribes to it. A `jq` program that parses fails only on a payload
 shape nobody expected, which is a bug to fix rather than a condition to route.
 Behind a `stream-runner` that bug stalls the batch, and the `exec.error` sink is
 where you will read why.
@@ -671,7 +688,7 @@ args = ["--load-topic", "batch.ready", "--publish-as", "item.next",
         "--ack-topic", "item.processed", "--end-topic", "batch.done",
         "--items-key", "records"]
 subscribes = ["batch.ready", "item.processed"]
-publishes = ["item.next", "batch.done"]
+publishes = ["item.next", "batch.done", "stream.rejected", "stream.item-timed-out"]
 ```
 
 Use plain fan-out instead when the consumer is not the bottleneck. Pacing you do
@@ -731,7 +748,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "review.submitted", "--publish-as", "review.approved", "--",
         "jq", "-c", "select(.verdict == \"approved\")"]
 subscribes = ["review.submitted"]
-publishes = ["review.approved"]
+publishes = ["review.approved", "exec.error"]
 
 [[handlers]]
 name = "route-needs-work"
@@ -739,7 +756,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "review.submitted", "--publish-as", "review.needs-work", "--",
         "jq", "-c", "select(.verdict == \"needs_work\")"]
 subscribes = ["review.submitted"]
-publishes = ["review.needs-work"]
+publishes = ["review.needs-work", "exec.error"]
 
 # Exhaustiveness. Model output is untrusted input, so an unrecognized verdict
 # must become an event rather than a silent drop.
@@ -749,7 +766,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "review.submitted", "--publish-as", "review.invalid-verdict", "--",
         "jq", "-c", "select((.verdict // \"\") | IN(\"approved\", \"needs_work\") | not)"]
 subscribes = ["review.submitted"]
-publishes = ["review.invalid-verdict"]
+publishes = ["review.invalid-verdict", "exec.error"]
 ```
 
 The shell body is a TOML *literal* string (`'''`), and that matters. In a basic
@@ -893,7 +910,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "reviews.swept", "--publish-as", "reviews.stalled", "--",
         "jq", "-c", ".stdout | fromjson | select(.files | length > 0)"]
 subscribes = ["reviews.swept"]
-publishes = ["reviews.stalled"]
+publishes = ["reviews.stalled", "exec.error"]
 ```
 
 `reviews.stalled` carries every stale file from one sweep. Put a `stream-runner`
@@ -952,7 +969,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "system.error.score-severity", "-s", "system.error.poll-issues",
         "--publish-as", "triage.degraded", "--", "jq", "-c", "{name, error}"]
 subscribes = ["system.error.score-severity", "system.error.poll-issues"]
-publishes = ["triage.degraded"]
+publishes = ["triage.degraded", "exec.error"]
 ```
 
 This makes the system reflexive: the topology can respond to its own health the
@@ -1036,7 +1053,7 @@ name = "inject-issue"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "http.request", "--publish-as", "issue.found", "--", "jq", "-c", ".body"]
 subscribes = ["http.request"]
-publishes = ["issue.found"]
+publishes = ["issue.found", "exec.error"]
 ```
 
 `--host` defaults to `127.0.0.1` from primitives 0.12.0 (`0.0.0.0` on 0.11.0 and

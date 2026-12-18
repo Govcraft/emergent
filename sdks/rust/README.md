@@ -10,7 +10,7 @@ use emergent_client::prelude::*;
 
 #[tokio::main]
 async fn main() -> emergent_client::Result<()> {
-    let sink = EmergentSink::connect("my_sink").await?;
+    let mut sink = EmergentSink::connect("my_sink").await?;
     let mut stream = sink.subscribe(["timer.tick"]).await?;
 
     while let Some(msg) = stream.next().await {
@@ -73,7 +73,7 @@ while let Some(msg) = stream.next().await {
 For explicit lifecycle control, connect and subscribe separately:
 
 ```rust
-let sink = EmergentSink::connect("my_sink").await?;
+let mut sink = EmergentSink::connect("my_sink").await?;
 let mut stream = sink.subscribe(["timer.tick", "timer.filtered"]).await?;
 
 while let Some(msg) = stream.next().await {
@@ -126,7 +126,7 @@ triggered them:
 use emergent_client::prelude::*;
 use serde_json::json;
 
-let handler = EmergentHandler::connect("order_processor").await?;
+let mut handler = EmergentHandler::connect("order_processor").await?;
 let mut stream = handler.subscribe(["order.created"]).await?;
 
 while let Some(msg) = stream.next().await {

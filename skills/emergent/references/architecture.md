@@ -32,6 +32,10 @@ pub struct EmergentMessage {
 }
 ```
 
+`metadata.verified_agent` is reserved from 0.17.0. The engine strips any value a
+client sends under it and writes it only for a connection that proved an Agent
+URI.
+
 ### Message ID Format
 
 - Format: `msg_<UUIDv7>` (TypeID specification)
@@ -84,9 +88,11 @@ variables above are applied last, so they win over a same-named `env` key.
 4. Sources: Publish messages. Sources have no subscribe API.
 5. Handlers/Sinks: Subscribe to message types, receive push notifications
 
-**One connection per primitive, capped.** A primitive connects once and keeps
-that connection until it exits; publishing reuses the connection's writer rather
-than opening another, so ingress never competes with subscribers for a slot. The
+**One connection per primitive, capped.** A primitive keeps one long-lived
+connection until it exits; publishing reuses the connection's writer rather
+than opening another, so ingress never competes with subscribers for a slot. An
+SDK that asks the engine for its configured subscriptions opens a second,
+short-lived connection for the question. The
 engine's IPC listener admits at most `max_connections` at a time, a limit
 acton-reactive resolves from the selected `ipc.toml` or its own
 default and `[engine].max_connections` overrides. A connection refused at that
@@ -98,10 +104,14 @@ limit.
 **Declarations bind only when told to.** From 0.14.0,
 `[engine].enforce_declarations` makes a primitive's `publishes` list
 authoritative: `"warn"` logs a publish outside it, `"strict"` also refuses it. A
-refused publish never reaches the event store or the subscribers, fails
-`publish_ack` with `ACCESS_DENIED` carrying the engine's sentence, and emits
-`system.error.<name>`. The default is `"off"`, which is the 0.10.10 behavior,
-and in that mode the engine does not install a policy at all.
+refused message never reaches the subscribers or the event store (from 0.18.0
+the store keeps a redacted `system.attempt.<name>` record of it instead). The
+refusal fails `publish_ack` with `ACCESS_DENIED` carrying the engine's
+sentence and emits `system.error.<name>` with `kind: "rejection"`. The default
+is `"off"`, which checks no declaration. The policy is still installed in that
+mode, because startup readiness and connection revocation observe through it,
+and one rule holds in every mode: from 0.18.0 a publish to `system.attempt.*`
+is refused.
 
 Enforcement lives in an `IpcSecurityPolicy` (acton-reactive 9.4.0), split across
 two modules. `ipc_policy.rs` holds the policy: `authorize` decides, and the
@@ -180,11 +190,12 @@ The type is concrete, one per primitive, so naming each one is always correct: `
 | `system.started.<name>` | `{name, kind, pid, publishes, subscribes}` | Process spawned. Fires right after the spawn, before the child has connected to the socket |
 | `system.stopped.<name>` | `{name, kind, pid, publishes, subscribes}` | Process exited with code 0, code 143, or on SIGTERM. This includes a primitive that exits on its own, not only an engine-requested stop |
 | `system.error.<name>` | `{name, kind, pid, publishes, subscribes, error}` | Any other exit (`error` is `"Exited with status: N"`), or the spawn itself failed (`error` is the OS error text and there is no `pid`). From 0.14.0 also `"Restarts exhausted: N attempts within W ms"` when a restart policy gives up |
+| `system.error.<name>` (refusal, from 0.18.0) | `{kind: "rejection", primitive, operation, message_type, reason, mode, rejected_message_id, rejected_correlation_id, rejected_causation_id}` | A strict declaration refusal. It has no `name`, `pid` or `error`, and the three `rejected_*` IDs are null when the submitted message had none. For a refused publish the envelope carries the submitted `correlation_id` and its `causation_id` points at the `system.attempt.<name>` row in the event store, which is never delivered to subscribers |
 | `system.restarted.<name>` | `{name, kind, pid, publishes, subscribes, restart_attempt}` | From 0.14.0 only. The restart policy respawned the primitive. `restart_attempt` is 1-based inside the current window. It follows the `system.error.<name>` or `system.stopped.<name>` that reported the exit |
 
 **Payload fields:**
 - `name: String`: primitive name
-- `kind: String`: one of: `"source"`, `"handler"`, `"sink"`
+- `kind: String`: `"source"`, `"handler"` or `"sink"` on a lifecycle event; `"rejection"` on a declaration refusal, which has the different shape in the table. Branch on it before reading `error`
 - `pid: u32`: process ID. Omitted when the spawn failed
 - `publishes: [String]`: message types this primitive publishes. Omitted when empty
 - `subscribes: [String]`: message types this primitive subscribes to. Omitted when empty
@@ -199,7 +210,7 @@ Absent means omitted, not `null` or `[]`, so read these with a default: `jq '.pu
 | `system.shutdown.requested` | `{}` | Engine received shutdown signal (before drain starts) |
 | `system.shutdown` | `{kind: String}` | Broadcast once per drain phase, with `kind` `"source"`, then `"handler"`, then `"sink"`. Never reaches user code |
 
-`system.shutdown.requested` fires first and reaches user code like any other message. Use it for cleanup tasks (e.g., stopping web servers started by exec-source). The engine adds no grace period after it: the drain starts immediately, so the cleanup window is only the fixed timers under Shutdown Order.
+`system.shutdown.requested` fires first and reaches user code like any other message. Use it for cleanup tasks (e.g., stopping web servers started by exec-source). The engine adds no grace period after it: the drain starts immediately, so the cleanup window is only the drain and grace windows under Shutdown Order.
 
 Every SDK subscribes to `system.shutdown` on its own and swallows it, so it is three events in the event store and none in your handler. It closes the handler/sink stream whose `kind` matches. On SDK release 0.13.1 and earlier none of them did: the engine delivers the whole message envelope as the notification payload, which puts `kind` one level deeper than any of the four SDKs looked for it, so a sink there logs an unknown or empty shutdown kind on all three broadcasts and stops only on the SIGTERM that follows (Govcraft/emergent#43 for Rust, Python and TypeScript, Govcraft/emergent#49 for Go). From 0.14.0 all four SDKs read the inner envelope, and a Rust, a Python, a TypeScript and a Go sink each closed its stream within 60 ms of the `{"kind":"sink"}` broadcast, well inside the 500 ms before SIGTERM. Make SIGTERM a clean exit anyway: it is still the fallback, and it is where a primitive on 0.13.1 or earlier ends.
 
@@ -213,6 +224,18 @@ Every SDK subscribes to `system.shutdown` on its own and swallows it, so it is t
 | `system.response.topology` | Engine's answer: `{primitives: [...]}`, built by the same function as `GET /api/topology`, with the request's `correlation_id` |
 
 The engine answers both requests itself and does not forward them to subscribers. `system.request.subscriptions` is how a primitive learns its config's `subscribes` list at runtime: the Rust SDK's `EmergentHandler::messages`, `EmergentSink::messages` and `get_my_subscriptions` use it, while a direct `subscribe([...])` call and the `run_*` helpers subscribe to the types the code passes in. On engine 0.10.10 and earlier a topology request got no answer at all (Govcraft/emergent#46), so there use `GET /api/topology`.
+
+### Event replay (from 0.17.0)
+
+With `[engine].replay_readers` set, a named handler or sink can read retained
+history by sending an Acton IPC request of type `EventReplay` to
+`message_broker` (`expects_reply = true`, no stream) with
+`{topics, after?, id?, correlation_id?, limit?}`: 1 to 64 exact topics, all
+inside its own `subscribes`, and at most 64 events per page. The reply goes to
+that connection only. Neither the request nor the reply enters pub/sub, the
+event store or the HTTP API, and `system.*` topics cannot be replayed. A
+refused query returns `{"error": "replay unavailable"}`. No SDK wraps the
+request yet. The marketplace `mcp-server` is the reader most topologies use.
 
 ## HTTP API
 
@@ -236,7 +259,7 @@ The engine starts primitives in dependency order:
 2. **Handlers second**: Ready to transform messages
 3. **Sources last**: Begin emitting messages
 
-Within each tier, primitives start in config order. From 0.14.0 the engine then waits for that tier before starting the next: it holds until every primitive in it that declares `subscribes` has reached the engine over IPC, so a slow-starting consumer no longer misses a source's first event. A primitive that declares no `subscribes`, every source among them, is never waited on. `[engine].startup_ready_timeout_ms` (default 5000) bounds the wait; at the deadline the engine logs a warning naming the primitives it never heard from and starts the next tier anyway, and a primitive that exits or fails during the wait releases its tier at once.
+Within each tier, primitives start in config order. From 0.14.0 the engine then waits for that tier before starting the next: it holds until every primitive in it that declares `subscribes` has reached the engine over IPC, so a slow-starting consumer no longer misses a source's first event. A primitive that declares no `subscribes`, every source among them, is never waited on. `[engine].startup_ready_timeout_ms` (default 5000, `0` skips the wait) bounds it; at the deadline the engine logs a warning naming the primitives it never heard from and starts the next tier anyway, and a primitive that exits or fails during the wait releases its tier at once.
 
 The engine observes subscriptions through its IPC policy. A named subscription
 counts whether the SDK discovers its topics or receives them in code. On Linux

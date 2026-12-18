@@ -134,7 +134,7 @@ for p in &topology.primitives {
 [[sources]]
 name = "topology-api"
 path = "/usr/bin/deno"
-args = ["run", "--allow-env", "--allow-read", "--allow-net", "./examples/sources/topology-api/main.ts"]
+args = ["run", "--allow-env", "--allow-read", "--allow-write", "--allow-net", "./examples/sources/topology-api/main.ts"]
 enabled = true
 publishes = ["system.request.topology"]
 
