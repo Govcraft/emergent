@@ -156,7 +156,7 @@ issue.settled
 
 issues.drained
   fired when:   every issue from one poll has settled
-  payload:      {count}
+  payload:      {count, total, timed_out, incomplete}
   published by: split-issues
   consumed by:  nobody yet, on purpose (a digest or a metrics sink can take it later)
 ```
@@ -245,8 +245,9 @@ publishes = ["issues.listed", "issues.list-failed", "issues.list-done"]
 # poll that lands while a batch is still draining is dropped, which is the
 # behavior you want from an interval poller: no issue is ever in flight twice.
 # The price is that every path an issue can take MUST end in `issue.settled`,
-# or the batch stalls until the engine restarts. That is why both failure
-# topics below are routed and none is left to `exec.error`.
+# or the batch stalls until the engine restarts. That is why every failure
+# topic on the ack path is routed to an event that ends in `issue.settled`.
+# Only the pure `jq` routers and the side branch stay on `exec.error`.
 [[handlers]]
 name = "split-issues"
 path = "~/.local/share/emergent/primitives/bin/stream-runner"
@@ -310,7 +311,7 @@ args = ["-s", "issue.found", "--publish-as", "issue.dupe-checked", "--", "bash",
      gh issue list --state open --search "$(jq -r .title <<< "$p")" --json number \
      | jq -c --argjson orig "$p" '{number: $orig.number, duplicate_of: (map(.number) - [$orig.number] | first)}' ''']
 subscribes = ["issue.found"]
-publishes = ["issue.dupe-checked"]
+publishes = ["issue.dupe-checked", "exec.error"]
 
 # Rung 2. "Not a duplicate" needs no response, so this filter has one arm.
 [[handlers]]
@@ -319,7 +320,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.dupe-checked", "--publish-as", "issue.duplicate-found", "--",
         "jq", "-c", "select(.duplicate_of != null)"]
 subscribes = ["issue.dupe-checked"]
-publishes = ["issue.duplicate-found"]
+publishes = ["issue.duplicate-found", "exec.error"]
 
 # ------------------------------------------------------ routing (the branch)
 
@@ -335,7 +336,7 @@ args = ["-s", "issue.scored", "--publish-as", "issue.triaged", "--", "jq", "-c",
   '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select(settled)''']
 subscribes = ["issue.scored"]
-publishes = ["issue.triaged"]
+publishes = ["issue.triaged", "exec.error"]
 
 [[handlers]]
 name = "route-uncertain"
@@ -344,7 +345,7 @@ args = ["-s", "issue.scored", "--publish-as", "issue.uncertain", "--", "jq", "-c
   '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select((settled | not) and .attempt < 3)''']
 subscribes = ["issue.scored"]
-publishes = ["issue.uncertain"]
+publishes = ["issue.uncertain", "exec.error"]
 
 # The guard that keeps the loop finite. It is the third arm of the same branch,
 # not a bystander: an attempt-3 issue matches here and nowhere else, so it
@@ -356,7 +357,7 @@ args = ["-s", "issue.scored", "--publish-as", "issue.escalated", "--", "jq", "-c
   '''def settled: (.confidence | type) == "number" and .confidence >= 0.8 and .confidence <= 1 and (.severity | IN("low", "medium", "high", "critical"));
      select((settled | not) and .attempt >= 3) | {number, attempt, reason: "still uncertain"}''']
 subscribes = ["issue.scored"]
-publishes = ["issue.escalated"]
+publishes = ["issue.escalated", "exec.error"]
 
 # ------------------------------------------------------------ the feedback edge
 
@@ -385,7 +386,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.score-retryable", "--",
         "jq", "-c", 'select(.attempt < 3 and .error.retryable != false) | del(.error) | .attempt += 1']
 subscribes = ["issue.score-failed"]
-publishes = ["issue.score-retryable"]
+publishes = ["issue.score-retryable", "exec.error"]
 
 [[handlers]]
 name = "escalate-unscorable"
@@ -393,7 +394,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.score-failed", "--publish-as", "issue.escalated", "--", "jq", "-c",
         'select(.attempt >= 3 or .error.retryable == false) | {number, attempt, reason: "scoring failed"}']
 subscribes = ["issue.score-failed"]
-publishes = ["issue.escalated"]
+publishes = ["issue.escalated", "exec.error"]
 
 # The timer re-emits the arming payload with deadline metadata.
 [[handlers]]
@@ -410,7 +411,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.enrich-failed", "--publish-as", "issue.escalated", "--", "jq", "-c",
         '{number, attempt, reason: "enrichment failed"}']
 subscribes = ["issue.enrich-failed"]
-publishes = ["issue.escalated"]
+publishes = ["issue.escalated", "exec.error"]
 
 # Fan-in. Both exits from triage become the one ack `split-issues` waits for.
 [[handlers]]
@@ -419,7 +420,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "issue.triaged", "-s", "issue.escalated", "--publish-as", "issue.settled", "--",
         "jq", "-c", "{number}"]
 subscribes = ["issue.triaged", "issue.escalated"]
-publishes = ["issue.settled"]
+publishes = ["issue.settled", "exec.error"]
 
 # ---------------------------------------------------------------------- egress
 

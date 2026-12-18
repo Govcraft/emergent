@@ -168,18 +168,37 @@ if let Err(e) = source.publish(message).await {
 source.publish(message).await?;
 ```
 
+### Building a Message from a Runtime Name
+
+`EmergentMessage::new` panics on an invalid message type, so it is only safe
+with a literal. A type that comes from config or a payload goes through the
+fallible constructor:
+
+```rust
+// BAD - panics when `topic` is not a valid message type
+let msg = EmergentMessage::new(&topic);
+
+// GOOD
+let msg = EmergentMessage::try_new(&topic)
+    .map_err(|e| MyPrimitiveError::InvalidPayload(e.to_string()))?;
+```
+
 ## Error Types
 
 ### The SDK's Own Errors
 
 | Type | Returned by | Variants |
 |---|---|---|
-| `emergent_client::ClientError` | `connect`, `subscribe`, `publish`, `discover`, `disconnect` | `ConnectionFailed`, `SocketNotFound`, `IoError`, `IpcError`, `SerializationError`, `SubscriptionFailed`, `PublishFailed`, `DiscoveryFailed`, `Timeout`, `EngineError`, `ProtocolError` |
+| `emergent_client::ClientError` | `connect`, `subscribe`, `publish`, `discover`, `disconnect`, `authenticate_agent`, the `run_reconnecting_*` runners | `ConnectionFailed`, `SocketNotFound`, `IoError`, `IpcError`, `SerializationError`, `SubscriptionFailed`, `InvalidSubscriptionTopic`, `PublishFailed`, `DiscoveryFailed`, `Timeout`, `EngineError`, `ProtocolError` |
 | `emergent_client::helpers::HelperError` | `run_source`, `run_handler`, `run_sink` | `ConnectionFailed { name, error }`, `UserFunction`, `PublishFailed`, `SubscribeFailed`, `SignalHandlerFailed`, `DisconnectFailed` |
 | `serde_json::Error` | `msg.payload_as::<T>()` | n/a |
 
-The closures passed to the `run_*` helpers return `Result<(), String>`, which is
-why the examples end calls with `.map_err(|e| e.to_string())`. An `Err` from
+The closures passed to `run_source`, `run_handler` and `run_sink` return
+`Result<(), String>`, which is why the examples end calls with
+`.map_err(|e| e.to_string())`. The `run_reconnecting_*` runners differ: their
+closures return `emergent_client::Result<()>`, so `?` on an SDK call needs no
+`map_err`, and the runner returns `ClientError`. `ClientError` has no
+`From<String>`, so map your own failures into a variant yourself. An `Err` from
 the closure makes the helper return `HelperError::UserFunction`, which ends the
 primitive, and the engine does not restart it unless the primitive's config sets
 a `restart` policy (from 0.14.0). Return `Err` only for a failure

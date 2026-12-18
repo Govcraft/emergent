@@ -45,6 +45,29 @@ messages. Events can be missed during a gap. The SDK never resends a publish
 whose result is unknown. Start a new stream on a new session. Cancellation,
 explicit close and matching engine shutdown stop recovery.
 
+```rust
+use emergent_client::prelude::*;
+
+let policy = ReconnectPolicy { resubscribe: true, ..Default::default() };
+run_reconnecting_handler(Some("transform"), ["sensor.online"], policy, |msg, handler| async move {
+    handler
+        .publish_ack(EmergentMessage::new("audit.session").with_payload(msg.payload))
+        .await
+})
+.await?;
+```
+
+The Rust runners differ from `run_source`, `run_handler` and `run_sink`: the
+closure returns `emergent_client::Result<()>`, not `Result<(), String>`, so an
+SDK call is the tail expression as it stands, and the runner returns
+`ClientError`, not `HelperError`. An `Err` from the closure ends the run and is
+never retried.
+
+Argument order differs by SDK. Rust takes `(name, topics, policy, callback)`,
+Python `(name, subscriptions, callback, *, policy=...)`, TypeScript
+`(name, subscriptions, callback, policy?)` and Go
+`(ctx, name, subscriptions, policy, fn)`. The source runners take no topics.
+
 See the [cross-language guide](https://github.com/Govcraft/emergent/blob/main/docs/sdks/reconnect.md)
 for time units and examples for each role.
 
@@ -206,6 +229,8 @@ source.disconnect().await?;
 | `publish_stats` | `fn publish_stats(&self) -> PublishStats` | Counts of accepted, rejected and unanswered `publish` calls. From 0.14.0 |
 | `publish_all` | `async fn publish_all(&self, messages: impl IntoIterator<Item = EmergentMessage>) -> Result<usize>` | Publish each message with `publish_ack`; returns the count |
 | `publish_stream` | `async fn publish_stream<S>(&self, stream: S) -> Result<usize>` | Same, from an async `Stream` |
+| `open_stream` | `async fn open_stream(&self, topic: &str, cause: Option<&EmergentMessage>) -> Result<StreamPublisher>` | Start an indexed stream. See Progressive output below. From 0.16.0 |
+| `authenticate_agent` | `async fn authenticate_agent(&self, audience: &str, token: &str, sign: impl FnOnce(&[u8]) -> [u8; 64]) -> Result<VerifiedAgent>` | Prove an Agent URI on this connection. See Agent identity above. From 0.17.0 |
 | `discover` | `async fn discover(&self) -> Result<DiscoveryInfo>` | List the engine's IPC type names and IPC-exposed actors. These are not topics or primitives: the sink's topology call or `GET /api/topology` lists those |
 | `name` | `fn name(&self) -> &str` | Get the source name |
 | `disconnect` | `async fn disconnect(&self) -> Result<()>` | Gracefully disconnect |
@@ -234,6 +259,7 @@ handler.disconnect().await?;
 | `publish_ack` | `async fn publish_ack(&self, message: EmergentMessage) -> Result<()>` | Publish and wait for the engine's acknowledgment |
 | `publish_stats` | `fn publish_stats(&self) -> PublishStats` | Counts of accepted, rejected and unanswered `publish` calls. From 0.14.0 |
 | `publish_all` / `publish_stream` | as on `EmergentSource` | Acked batch publish; returns the count |
+| `open_stream` / `authenticate_agent` | as on `EmergentSource` | Indexed stream, and Agent URI proof |
 | `stream_offer` / `stream_consume` | see Pull-Based Streaming below | Consumer-driven streaming |
 | `discover` | `async fn discover(&self) -> Result<DiscoveryInfo>` | List the engine's IPC type names and IPC-exposed actors. These are not topics or primitives: the sink's topology call or `GET /api/topology` lists those |
 | `get_my_subscriptions` | `async fn get_my_subscriptions(&self) -> Result<Vec<String>>` | The `subscribes` list from the engine config |
@@ -254,9 +280,10 @@ while let Some(msg) = stream.next().await {
     println!("Received: {:?}", msg.payload());
 }
 
-// Or the convenience method, which does exactly the three lines above.
-// Its second argument is IGNORED: the stream carries the config's `subscribes`.
-let mut stream = EmergentSink::messages("my_sink", ["timer.tick"]).await?;
+// Or the convenience method: connect, subscribe, return the stream.
+// The topics you pass win. An empty list defers to the config's `subscribes`,
+// which is what the three lines above do.
+let mut stream = EmergentSink::messages("my_sink", Vec::<String>::new()).await?;
 ```
 
 | Method | Signature | Description |
@@ -267,6 +294,7 @@ let mut stream = EmergentSink::messages("my_sink", ["timer.tick"]).await?;
 | `subscribe` | `async fn subscribe(&mut self, types: impl IntoSubscription) -> Result<MessageStream>` | Subscribe and get stream |
 | `discover` | `async fn discover(&self) -> Result<DiscoveryInfo>` | List the engine's IPC type names and IPC-exposed actors. These are not topics or primitives: the sink's topology call or `GET /api/topology` lists those |
 | `get_my_subscriptions` | `async fn get_my_subscriptions(&self) -> Result<Vec<String>>` | Get configured subscriptions |
+| `authenticate_agent` | as on `EmergentSource` | Agent URI proof |
 | `get_topology` | `async fn get_topology(&self) -> Result<TopologyState>` | Publishes `system.request.topology` and waits up to 30 s for `system.response.topology`. Engines from 0.14.0 answer it at once. On 0.10.10 and earlier nothing answers, so it returns `ClientError::Timeout` (Govcraft/emergent#46); use `GET /api/topology` there |
 | `name` | `fn name(&self) -> &str` | Get sink name |
 | `subscribed_types` | `fn subscribed_types(&self) -> &[String]` | Types passed to the last `subscribe` call |
@@ -329,7 +357,7 @@ Every form takes either an exact message type or a terminal-wildcard prefix.
 From 0.14.0, `"timer.*"` delivers every `timer.` type and `"*"`
 delivers everything; on 0.10.10 and earlier both were accepted and delivered
 nothing. The star has to be last: `"tim*.tick"` is rejected with
-`Error::InvalidSubscriptionTopic` rather than accepted and starved.
+`ClientError::InvalidSubscriptionTopic` rather than accepted and starved.
 
 ```rust
 // `handler` must be a `let mut` binding for all of these
@@ -407,7 +435,8 @@ Available on `EmergentSource` and `EmergentHandler` in all four SDKs.
 // and stops at the first error.
 let count = source.publish_all(messages).await?;
 
-// Publish from an async stream (e.g., a channel); returns count published
+// Publish from an async stream (e.g., a channel); returns count published.
+// ReceiverStream needs `tokio-stream = "0.1"` in your own Cargo.toml.
 use tokio_stream::wrappers::ReceiverStream;
 let count = source.publish_stream(ReceiverStream::new(rx)).await?;
 ```
@@ -481,9 +510,11 @@ use emergent_client::{
 use emergent_client::types::{CorrelationId, MessageId, MessageType};
 use serde_json::json;
 
-// Or everything at once: the three clients, EmergentMessage, create_message,
-// MessageStream, IntoSubscription, ClientError, Result, the system event
-// payload types, and futures::StreamExt.
+// Or most things at once: the three clients, EmergentMessage, create_message,
+// MessageStream, IntoSubscription, ClientError, Result, ReconnectPolicy and the
+// run_reconnecting_* runners, VerifiedAgent, StreamPublisher, StreamSubscriber,
+// StreamEvent, StreamId, the system event payload types, and futures::StreamExt.
+// Not run_source, run_handler or run_sink: import those from `helpers`.
 use emergent_client::prelude::*;
 ```
 
@@ -492,10 +523,24 @@ use emergent_client::prelude::*;
 `with_source(&str)`, `with_causation_id(id)`, `source() -> &PrimitiveName`, and
 `has_stdout_payload() -> bool`.
 
+`EmergentMessage::new` and `with_source` panic on an invalid name. A message
+type is lowercase ASCII letters, digits, `.`, `-` and `_`, with no leading,
+trailing or doubled dot. When the type or source comes from config or a
+payload, use `EmergentMessage::try_new(s)?` and `try_with_source(s)?` instead.
+`with_source_name(PrimitiveName)` is infallible.
+
+From engine 0.18.0 a `system.error.<name>` payload is either a lifecycle
+event or a refusal report with `kind: "rejection"`, which is not a
+`SystemEventPayload`. Branch on `kind` before decoding. See
+[the event table](architecture.md#primitive-lifecycle-events).
+
 ### Environment variables the SDKs read
 
-The engine sets all of these for a managed primitive. They matter when you run
-a primitive by hand or wonder where its logs went.
+The engine sets `EMERGENT_SOCKET` and `EMERGENT_NAME` for every managed
+primitive, and `EMERGENT_UNWRAP_STDOUT` when the config asks for it. It never
+sets `EMERGENT_LOG`: a managed primitive sees it only when the engine's own
+environment has it or the primitive's `env` table sets it. They matter when you
+run a primitive by hand or wonder where its logs went.
 
 | Variable | Read by | Effect |
 |---|---|---|
@@ -504,9 +549,10 @@ a primitive by hand or wonder where its logs went.
 | `EMERGENT_LOG` | all four SDKs | `stderr` sends SDK logs to stderr. Otherwise they go to `~/.local/share/emergent/<name>/primitive.log`, which is why a managed primitive looks silent. Any other value is a log level (Rust takes a full tracing filter such as `emergent_client=trace`); TypeScript and Go also accept `off` |
 | `EMERGENT_UNWRAP_STDOUT` | all four SDKs | `true` replaces an exec-source `{command, stdout, exit_code}` payload with its parsed `stdout` before your code sees it. The engine sets it to `true` only when the config has `unwrap_stdout = true`. By hand: all four SDKs trim the value, ignore letter case, take `true` or `1`, and treat anything else, including `false`, as off. On SDK release 0.13.1 and earlier the SDKs disagreed: Rust and Go needed exactly `true` or `1` (so `TRUE` was off), TypeScript needed exactly `true`, and Python treated any non-empty value (including `false`) as on (Govcraft/emergent#75) |
 
-**Signals differ by SDK.** The Rust `run_*` helpers trap SIGTERM only, so
-Ctrl-C on a hand-run Rust primitive kills it without the graceful disconnect.
-Python, TypeScript, and Go trap both SIGTERM and SIGINT. Under the engine this
+**Signals differ by SDK.** The Rust `run_source`, `run_handler` and `run_sink`
+helpers trap SIGTERM only, so Ctrl-C on a hand-run Rust primitive kills it
+without the graceful disconnect. The Rust `run_reconnecting_*` runners, and
+every Python, TypeScript and Go helper, trap both SIGTERM and SIGINT. Under the engine this
 does not matter: shutdown arrives as `system.shutdown` and then SIGTERM. A
 Source's shutdown signal also fires when the engine closes the connection, in
 all four SDKs (see `run_source` above).
@@ -562,11 +608,17 @@ and reported a timeout (Govcraft/emergent#62 for Go, Govcraft/emergent#80 for
 Python and TypeScript). On those releases the TypeScript stream never ended and
 the Python stream ended only when the read failed, not on a clean close, so a
 consumer loop could wait for ever on a dead engine. In Rust the wait ends with
-`ConnectionFailed` as soon as acton's client sees the connection go.
+`ConnectionFailed`, or `SubscriptionFailed` for a subscribe, as soon as acton's
+client sees the connection go.
 
 Rust's `ClientError` also has `IoError`, `IpcError`, `ProtocolError` and
-`EngineError`. The SDK returns none of them. The first two have `From`
-conversions for your own `?`.
+`EngineError`. From 0.17.0 `authenticate_agent` returns `ProtocolError` for bad
+input or a malformed reply, `EngineError` for a refusal and `IpcError` for a
+failed request. The `run_reconnecting_*` runners return `IpcError` for a failed
+dial or a typed refusal other than capacity, and `IoError` when a signal
+handler cannot be installed. The ordinary connect, subscribe, publish and
+discover paths return none of them. The first two have `From` conversions for
+your own `?`.
 
 ### A malformed frame from the engine
 
@@ -602,8 +654,8 @@ uses `write_all`.
 
 ```toml
 [dependencies]
-emergent-client = "0.14"  # Use latest version from crates.io
-tokio = { version = "1", features = ["full", "signal"] }
+emergent-client = "0.18"  # match the engine's minor; `emergent scaffold` renders this line for you
+tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```

@@ -5,7 +5,7 @@ so does `remove`). Everything lands in `~/.local/share/emergent/primitives/bin/`
 From 0.14.0 the catalog is fetched over HTTPS from the
 emergent-primitives release and cached, so `list` and `info` answer offline and
 git is not needed; `--version X.Y.Z` installs from that release, reading its
-manifest and its checksums. On 0.10.10 and earlier the engine cloned the
+manifest and its checksums, and takes one primitive per command. On 0.10.10 and earlier the engine cloned the
 emergent-registry repository with git, and a pinned install asked the old
 release for a filename only the current one has.
 
@@ -26,15 +26,20 @@ Use the [complete flag index](marketplace.md) for the matching marketplace build
 - [tally-handler](#tally-handler-handler)
 - [threshold-handler](#threshold-handler-handler)
 - [Durable handlers](#durable-handlers)
+- [join-handler](#join-handler-handler)
+- [timer-handler](#timer-handler-handler)
+- [once-handler](#once-handler-handler)
 - [llm-handler](#llm-handler-handler)
 - [budget-handler](#budget-handler-handler)
 - [sandbox-handler](#sandbox-handler-handler)
 - [mcp-handler](#mcp-handler-handler)
 - [mcp-server](#mcp-server-handler)
-- [mcp-source](#mcp-source-source)
 - [otel-source](#otel-source-source)
+- [mcp-source](#mcp-source-source)
 - [audit-sink](#audit-sink-sink)
+- [Assessment payloads](#assessment-payloads)
 - [cedar-handler](#cedar-handler-handler)
+- [Permission and prohibition rules](#permission-and-prohibition-rules)
 - [permission-handler](#permission-handler-handler)
 - [prohibition-handler](#prohibition-handler-handler)
 - [violation-handler](#violation-handler-handler)
@@ -57,7 +62,7 @@ seeding, and timers.
 name = "ticker"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "date", "--interval", "3000"]
-publishes = ["exec.output"]
+publishes = ["exec.output", "exec.error", "exec.exit"]
 ```
 
 **Flags**
@@ -66,7 +71,7 @@ publishes = ["exec.output"]
 |---|---|
 | `-c, --command <CMD>` | Command to execute (required) |
 | `-a, --args <ARGS>` | One string of arguments. Split on whitespace with no quote handling, unless `--shell` is set, in which case `<shell> -c "<command> <args>"` runs |
-| `-i, --interval <MS>` | Repeat interval; omit or 0 to run once. Runs never overlap, and a run that outlasts the interval is followed immediately by the next |
+| `-i, --interval <MS>` | Repeat interval; omit or 0 to run once. The first run is immediate. Runs never overlap, and every tick missed during a slow run is replayed back to back until the schedule catches up |
 | `-s, --shell <SHELL>` | Shell to run through (`sh`, `bash`) |
 | `-d, --working-dir <DIR>` | Working directory |
 | `--correlate` | Mint one correlation ID at startup, stamp it on every published message |
@@ -103,11 +108,21 @@ inspecting the payload.
 |---|---|---|
 | first, stdout | stdout is non-blank | `{"command", "stdout", "exit_code"}` |
 | second, stderr | stderr is non-blank | `{"command", "stderr", "exit_code"}` |
-| third, exit | always | `{"command", "exit_code"}` |
+| third, exit | whenever the command was spawned | `{"command", "exit_code"}` |
 
 `command` is the bare `--command` value without `--args`. `exit_code` is `-1`
 when the process was killed by a signal. A command that prints nothing publishes
 only the exit event, so subscribe to the third topic when "it ran" matters.
+
+Declare all three topics in `publishes`. The exit event fires on every run, so
+under `enforce_declarations = "strict"` a source that lists only its stdout
+topic has a publish refused on every tick.
+
+A command that cannot be spawned (program not found, a pipe without `--shell`,
+a missing `--working-dir`) publishes nothing on any of the three topics. A
+one-shot source exits 1 with the OS error on stderr. An `--interval` source
+logs `Command execution failed: ...` to stderr and tries again on the next
+tick.
 
 **One execution publishes at most one stdout event.** `stdout` is a single
 string holding all output, however many lines it has. Printing ten JSON objects
@@ -140,9 +155,9 @@ new event. This is the workhorse of idiomatic topologies.
 [[handlers]]
 name = "transform"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "input.topic", "--publish-as", "output.topic", "--", "jq", "-c", ". + {processed: true}"]
+args = ["-s", "input.topic", "--", "jq", "-c", ". + {processed: true}"]
 subscribes = ["input.topic"]
-publishes = ["output.topic"]
+publishes = ["output.topic", "transform.failed"]
 ```
 
 **Flags**
@@ -187,9 +202,15 @@ outcome, declare it: `--silent-exit-codes 1`.
 **Error payload.** The inbound payload's fields are spread at the top level and a
 reserved `error` object is added: `{"exit_code", "stderr", "command"}`. An
 inbound payload that is not a JSON object is carried under `input` instead, and
-an inbound key named `error` is overwritten. A timeout gives
-`exit_code: null, stderr: "process timed out"`. Because the original fields
-survive, a retry handler can republish the item from the error event alone.
+an inbound key named `error` is overwritten. `exit_code` is `null` for a timeout
+(`stderr: "process timed out"`) and for a command that could not be spawned
+(`stderr` is the OS error), and `-1` for a command killed by a signal.
+`error.command` is the whole command line joined with spaces. Because the
+original fields survive, a retry handler can republish the item from the error
+event alone.
+
+A successful run that also wrote to stderr carries it in the message
+`metadata` as `{"stderr"}`, not in the payload.
 
 **One execution publishes exactly one event.** stdout is parsed as a *single*
 JSON value; if that parse fails it is wrapped as `{"output": "<all stdout>"}`.
@@ -268,7 +289,8 @@ args = ["--port", "8080"]
 publishes = ["http.request"]
 ```
 
-**Flags:** `-p, --port <PORT>` (8080), `--host <HOST>` (`127.0.0.1` from
+**Flags:** `-p, --port <PORT>` (8080), `--host <IP>` (an IP literal: `localhost` is
+refused at startup and IPv6 needs brackets; `127.0.0.1` from
 primitives 0.12.0, `0.0.0.0` on 0.11.0 and earlier; pass `0.0.0.0` only when the
 caller is remote), `--path <PATH>` (`/`),
 `--secret <SECRET>` for signature validation. Each reads an environment
@@ -300,11 +322,17 @@ names are never part of a request and may be written as you like.
 
 With a secret set, a request must carry an `X-Signature` header holding the hex
 HMAC-SHA256 of the raw body, with an optional `sha256=` prefix. A missing or
-wrong signature gets `401`. A published request gets `202`.
+wrong signature gets `401`. A published request gets `202`, a request the
+engine would not take gets `500`, and a body over axum's default 2 MiB limit is
+refused before anything is published.
 
 **Publishes:** the first entry of `publishes` (default `http.request`) with
 `{"method", "path", "query", "headers", "body", "remote_addr"}`. `body` is the
-parsed JSON, or the raw body as a string when it is not JSON.
+parsed JSON, or the raw body as a string when it is not JSON. `headers` is an
+object keyed by lowercase header name, so select on
+`.headers["x-github-event"]`, never the casing the sender documents. A header
+whose value is not valid UTF-8 is dropped, and a repeated header keeps one
+value.
 
 - On primitives 0.11.0 and earlier `path` is always `"/"`, `remote_addr` is
   always `null` and there is no `query`, so do not route on any of them.
@@ -344,6 +372,8 @@ publishes = ["ws.connected", "ws.frame", "ws.closed", "ws.disconnected", "ws.err
 ```
 
 Use `--prefix <PREFIX>` to change the fallback topic prefix (default `ws`).
+Write it as two arguments: `--prefix=slack` and any unknown flag are ignored
+without an error, leaving the prefix at `ws`.
 Set `--chunk-ms` to batch inbound messages into an indexed stream.
 
 **Subscribes:** `{prefix}.connect` (payload `{url}`), `{prefix}.send`,
@@ -372,6 +402,12 @@ with no close frame is always `code` 1006. `opened` is false when the
 connection failed before it was established. `error` is the first socket error
 seen, or null.
 
+A connect whose `url` is missing or is not a valid `ws:` or `wss:` URL never
+creates a socket, so it publishes only `{prefix}.error` and no terminal event.
+It still closes any open connection first, with `closed` and cause
+`reconnect`. Validate the URL upstream, because a reconnect loop keyed on
+`{prefix}.disconnected` never sees this failure.
+
 For a feed with a regular application heartbeat, set `--idle-timeout-ms`
 above its longest expected gap. For example, use `45000` for a feed that
 sends a message every 15 seconds. The clock starts when the socket opens.
@@ -399,11 +435,14 @@ the config wins over the flag. A topology that declares `slack.closed` and no
 declare and subscribe to it. One connection at a time: a new connect closes the
 old one. A send with no open socket publishes an error event, and a non-string
 send payload is JSON-stringified. Every event of a connection carries the
-connect message's id as `causation_id` but does **not** propagate
-`correlation_id`, so carry a key in the payload if you need to trace across the
-bridge.
+connect message's id as `causation_id`; the one exception is the error for a
+send with no open socket, which is caused by the send message. Ordinary events
+do **not** propagate `correlation_id`, so carry a key in the payload if you
+need to trace across the bridge. `--chunk-ms` stream frames differ: each
+carries the connect message's `correlation_id`, or one ID minted per stream
+when the connect message had none.
 
-With `--chunk-ms 50` (range 1 to 60000), each opened connection publishes an SDK stream on the frame topic. Read `payload.frames` in arrival order. A JSON array frame is a single element. The first frame starts the interval. Batches can flush early at 1024 frames or 1 MiB. A replacement connection gets a fresh stream ID. Handle interrupted streams and reconnect on the ordinary disconnect event. For paced collections use the handler below.
+With `--chunk-ms 50` (range 1 to 60000, from primitives 0.14.0), each opened connection publishes an SDK stream on the frame topic. Read `payload.frames` in arrival order. The stream's `start` and `end` messages arrive on the same topic with an empty payload, so consume it with a `StreamSubscriber` or skip messages without `frames`. A JSON array frame is a single element. The first frame starts the interval. Batches can flush early at 1024 frames or 1 MiB. A replacement connection gets a fresh stream ID. Handle interrupted streams and reconnect on the ordinary disconnect event. For paced collections use the handler below.
 
 ## stream-runner (Handler)
 
@@ -422,7 +461,7 @@ args = ["--load-topic", "batch.load", "--publish-as", "work.item",
         "--ack-topic", "work.done", "--end-topic", "batch.complete",
         "--items-key", "items"]
 subscribes = ["batch.load", "work.done"]
-publishes = ["work.item", "batch.complete"]
+publishes = ["work.item", "batch.complete", "stream.rejected", "stream.item-timed-out"]
 ```
 
 As with `exec-handler`, the `publishes` array overrides the topic flags by
@@ -436,11 +475,11 @@ position: keep it `[item, end]`, or from primitives 0.12.0
 | `--load-topic` | `stream.load` | Event carrying the collection |
 | `--publish-as` | `stream.item` | Topic for each item |
 | `--ack-topic` | `stream.ack` | Topic that advances the stream |
-| `--end-topic` | `stream.end` | Published when exhausted, payload `{"count": N}` |
+| `--end-topic` | `stream.end` | Published when exhausted. Payload below |
 | `--items-key` | `items` | Object key holding the array (ignored for a bare array) |
 | `--rejected-topic` | `stream.rejected` | After 0.11.0. Published when a load is dropped |
 | `--timed-out-topic` | `stream.item-timed-out` | After 0.11.0. Published when an ack does not arrive in time |
-| `--ack-key` | unset | After 0.11.0. Field that must agree between an item and its ack |
+| `--ack-key` | unset | After 0.11.0. Bare top-level field name (`txn_id`, not `.txn_id`, no nested path) that must agree between an item and its ack |
 | `--ack-timeout-ms` | unset | After 0.11.0. How long an item may wait for its ack |
 | `--on-timeout` | `skip` | After 0.11.0. `skip` the item or `end` the run; needs `--ack-timeout-ms` |
 
@@ -462,8 +501,8 @@ What to design around depends on the version, because through primitives
 - **A malformed load.** A payload missing `--items-key`, or whose key is not an
   array, publishes nothing on 0.11.0 and earlier. After 0.11.0 it is published
   on the rejected topic with `reason: "bad_shape"`, and a raw `exec-source`
-  envelope gets a `hint` to unwrap it first. An empty collection publishes the
-  end event with `count: 0` immediately on every version.
+  envelope gets a `hint` to unwrap it first. An empty collection arriving while
+  idle publishes the end event with `count: 0` immediately on every version.
 - **Acks and items.** Without `--ack-key`, any message on the ack topic advances
   the stream, so a duplicate or late ack puts two items in flight; make sure
   exactly one ack fires per item across all paths. After 0.11.0,
@@ -520,9 +559,22 @@ The summary contains `tally.key` (an array), `counts` by topic, optional
 `tally.closed`. Only a report with `kind=rejection` and `operation=publish`
 counts as a refused publish. Keep verdicts in a separate subscriber.
 
+`reason` is `idle`, `final` or `shutdown`. An error is
+`{"tally": {"kind", "source"}}`, where `kind` is `missing_key`, `invalid_key`,
+`invalid_breakdown`, `topic_too_long`, `capacity`, `bucket_limit` or `late`
+and `source` is the offending message ID. Without `--key`, an event with no
+`correlation_id` is a `missing_key` error.
+
+The handler exits at startup unless every `-s` is covered by `subscribes` and
+both outputs (`--publish-as`, default `tally.closed`, and `--error-as`,
+default `handler.error`) are declared in `publishes`, distinct, and outside
+every subscription.
+
 Repeat `--key` to group on payload paths instead of the envelope correlation
 ID. Choose `--idle-ms` for a quiet interval or `--close-on` for an exact
-subscribed topic, optionally with `--grace-ms` for delayed reports.
+subscribed topic, optionally with `--grace-ms` for delayed reports. With
+neither, a group closes only at shutdown and new groups past `--max-groups`
+(default 1024) are `capacity` errors.
 Shutdown flushes open groups while connected. Recently closed keys produce
 a late diagnostic until expiry or eviction. State is local to one process.
 Use the event store to reconcile gaps. System topics cannot replay over IPC.
@@ -561,6 +613,10 @@ for a nested array. To consume indexed SDK streams, set
 `--stream-timeout-ms` and route `handler.error` to an observer. A gap
 resets the affected stream. Windows live in memory and restart empty.
 
+`-s` takes one exact topic and cannot repeat, and `--publish-as` is required.
+The input, crossing and error topics must appear verbatim in `subscribes` and
+`publishes`, so a wildcard declaration fails at startup.
+
 ---
 
 ## Durable handlers
@@ -570,7 +626,11 @@ From primitives 0.13.0, install with
 Each instance uses a dedicated SQLite file. Use `--state` for an explicit
 location, especially with containers. With automatic sockets the default is
 `$XDG_STATE_HOME/emergent/<engine>/<primitive>.db`, with the state root
-defaulting to `~/.local/state`. Keep input and output topics disjoint.
+defaulting to `~/.local/state`. With an explicit `socket_path` the directory is
+`socket-<hash of the path>` instead; set `--state`, or `EMERGENT_ENGINE_NAME`
+in the handler's `env`, to pin it. Keep input and output topics disjoint.
+Input and control topics are exact message types: a trailing `*` is refused at
+startup, and so is a topic not listed verbatim in `subscribes` or `publishes`.
 Declare every control topic and output, including `handler.error` or the
 configured `--error-as`. Use `--changed-as` to observe intermediate changes.
 
@@ -586,7 +646,7 @@ Repeat `-s` for items. Choose `--expect`, `--expect-field` or `--arm-on` with `-
 
 ## timer-handler (Handler)
 
-`--arm-on`, optional `--reset-on` and `--cancel-on`. Choose `--delay-ms`, `--delay-field` or Unix milliseconds via `--at-field`. `--publish-as` carries the arming payload. Overdue timers fire with `timer.late` on restart unless `--on-missed drop` is set. Use `--late-as` for controls after firing.
+`--arm-on`, optional `--reset-on` and `--cancel-on`. Choose `--delay-ms`, `--delay-field` or Unix milliseconds via `--at-field`. `--publish-as` carries the arming payload. Overdue timers fire with `timer.late` on restart unless `--on-missed drop` is set. A second arm replaces the running timer and its payload unless `--on-rearm keep`. A reset can only extend the deadline. Use `--late-as` for controls after firing: a fired key is then remembered for `--closed-ttl-ms` (default 24 h), and without it later resets and cancels are dropped silently.
 
 ## once-handler (Handler)
 
@@ -602,27 +662,27 @@ that must never run twice.
 
 Run one inference per event. Supply `--model` and `-s llm.requested`. Ollama is the default. OpenAI and Anthropic use `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` respectively. For `openai-compatible` supply a trusted `--base-url` with the API prefix and optional `LLM_API_KEY`. Defaults are 4096 tokens, 120000 ms and one concurrent request.
 
-Send either `prompt` or nonempty `messages`. Optional `tools` use `{name,description,input_schema}`. `tool_choice` accepts `auto`, `any`, `none` or `{"tool":"name"}`. Sampling is provider dependent. `context` and upstream `budget` stay outside the provider request. Declare completion, error, then optional text stream in order. The declarations override output flags. With `--stream-as llm.tokens`, chunks carry `{"text":"..."}`. Match `stream_id` on the terminal outcome. Tool-only responses can have no text.
+Send either `prompt` or nonempty `messages`. Optional `tools` use `{name,description,input_schema}`. `tool_choice` accepts `auto`, `any`, `none` or `{"tool":"name"}`. Sampling is provider dependent. `context` and upstream `budget` stay outside the provider request. Any other top-level field fails the request with `invalid_request`, so carry run IDs and business keys inside `context`. `any` needs at least one tool, and a named tool must be in `tools`. Declare exactly completion then error, plus the stream topic third only when `--stream-as` is set. Any other count stops startup. The declarations override output flags. With `--stream-as llm.tokens`, chunks carry `{"text":"..."}`. Match `stream_id` on the terminal outcome. Tool-only responses can have no text.
 
-`llm.completed` carries `provider`, `model`, `text`, `stop_reason`, `tool_calls`, `usage` and any context. Each proposal is `{id,name,arguments}`. Usage reports input, output, cache read and cache creation tokens. `llm.error` carries `error.{kind,message,retryable}` and optional status and retry delay. There is no automatic retry. See [bounded feedback](agents.md#tool-calls-and-bounded-feedback).
+`llm.completed` carries `provider`, `model`, `text`, `stop_reason`, `tool_calls`, `usage` and any context. Each proposal is `{id,name,arguments}`. Usage reports input, output, cache read and cache creation tokens. `llm.error` carries `error.{kind,message,retryable}` and optional `error.status` and `error.retry_after_ms`. There is no automatic retry. See [bounded feedback](agents.md#tool-calls-and-bounded-feedback).
 
 ## budget-handler (Handler)
 
 Meter one model and provider per instance. Choose trusted keys such as `--key .context.account` and declare `budget.requested` and `llm.completed`. Use `--provider`, `--model`, `--limit-usd`, `--input-per-mtok` and `--output-per-mtok`. Rates are USD per million tokens. Cache rates default to the input rate. Use a private SQLite file per instance.
 
-The default outputs are `llm.requested`, `budget.denied`, `budget.recorded` and `handler.error`. The original payload gains a replacement `budget` object. Decisions include `spent_microusd`, `limit_microusd` and `incomplete`. Usage updates add `cost_microusd`, `warning` and `exceeded`. Send every completion back for accounting. Incomplete ledgers block admission. Admission reserves no money, so concurrent calls may overspend. Replays of the same message ID cannot double-charge a ledger. New rates, provider, model or key paths require new state.
+The default outputs are `llm.requested`, `budget.denied`, `budget.recorded` and `handler.error`. The original payload gains a replacement `budget` object. Decisions include `spent_microusd`, `limit_microusd` and `incomplete`. Usage updates add `cost_microusd`, `warning` and `exceeded`. Every `budget` object also carries `event` (`allowed`, `denied`, `recorded` or `error`) and the composite `key`. `warning` turns true at `--warn-at` percent of the limit, default 80. Send every completion back for accounting. Incomplete ledgers block admission. Admission reserves no money, so concurrent calls may overspend. Replays of the same message ID cannot double-charge a ledger. A new handler `name`, rates, provider, model or key paths require new state: the handler refuses a database written under a different configuration. The limit and `--warn-at` can change.
 
 ## sandbox-handler (Handler)
 
-Bind one trusted executable and fixed arguments at startup, for example `-s echo.requested --tool echo -- /bin/cat`. Send `{"id":"c1","name":"echo","arguments":{"text":"hello"}}` with optional `context` only. The exact tool name must match. The child receives the arguments object on stdin and must print one JSON value. The first two output declarations override the defaults `sandbox.completed` and `sandbox.error`. Expect `{id,name,result,context?}` or a non-retryable `error` instead of `result`.
+Bind one trusted executable and fixed arguments at startup, for example `-s echo.requested --tool echo -- /bin/cat`. The path after `--` must be absolute, and on Linux the tool must live under a system location such as `/usr` or `/bin`: one in a home or project directory fails every call. The tool runs with an empty environment apart from `TMPDIR=.`, so it has no `PATH` and no inherited secrets. Send `{"id":"c1","name":"echo","arguments":{"text":"hello"}}` with optional `context` only. The exact tool name must match. The child receives the arguments object on stdin and must print one JSON value. The first two output declarations override the defaults `sandbox.completed` and `sandbox.error`. Expect `{id,name,result,context?}` or a non-retryable `error` instead of `result`.
 
 Calls run serially in fresh temporary directories. The default timeout is 30000 ms and maximum stdout is 1 MiB. Linux requires sandbox enforcement. macOS lacks those Linux filesystem and syscall restrictions. Network access remains possible. Use trusted binaries and pass untrusted arguments as data.
 
 ## mcp-handler (Handler)
 
-Configure a trusted stdio server with `--command` and repeated `--arg`, or a streamable HTTP server with `--url` and optional `--auth-token-env`. Repeat `--allow-tool` for exact names. The stdio child inherits the handler environment. Use `-s mcp.requested` and declare success and failure in order, normally `mcp.completed` and `mcp.error`.
+Configure a trusted stdio server with `--command` and one `--arg=VALUE` per argument (the `=` form is required when the value starts with `-`), or a streamable HTTP server with `--url` and optional `--auth-token-env`. Repeat `--allow-tool` for exact names. The stdio child inherits the handler environment. Use `-s mcp.requested` and declare success and failure in order, normally `mcp.completed` and `mcp.error`.
 
-Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use the same single-call shape as sandbox-handler. Each call opens a fresh session. A successful call echoes ID, name and context with `content` and optional `structured_content`. On failure inspect `error.kind`. Calls are serial with a default 60000 ms deadline. Check for effects before retrying. Allowlisting a tool name leaves argument validation to the workflow and server.
+Send `{"operation":"list_tools"}` to discover allowed `tools`. For execution use the same single-call shape as sandbox-handler. Each call opens a fresh session. A successful call echoes ID, name and context with `content` and `structured_content` (null when the tool returns none). On failure inspect `error.kind`. Calls are serial with a default 60000 ms deadline. Check for effects before retrying. Allowlisting a tool name leaves argument validation to the workflow and server.
 
 ## mcp-server (Handler)
 
@@ -666,11 +726,26 @@ untrusted. `trace` follows visible causation links.
 
 `propose_action` accepts `action`, `resource`, optional `parameters` and an
 optional visible message ID as `in_reply_to`. Keep authorization and execution
-in separate handlers. `agent.delivered` can open a duty keyed by `.case`, the
-event ID. Deduplicate deliveries with `once-handler` keyed by `.case`
-and `.principal` before opening one duty per principal. Fulfill it only
-with independent evidence linked to that case. A late or missed response
-can trigger a second reviewer through `timer-handler`.
+in separate handlers.
+
+To require an answer to every request, open the duty on the trusted intake
+event, for example `--open-on triage.confident --key .case --fulfill-on
+action.observed`. Have the intake publisher supply `case`, `principal`,
+`action` and `resource`, and have the executor copy them into its receipt. A
+duty opened on `agent.delivered` never opens for an event that arrives while
+no client is subscribed, and nothing then reports that event as overdue. Open
+on `agent.delivered` only to measure response time per principal: its `.case`
+is the event ID, so deduplicate with `once-handler` keyed by `.case` and
+`.principal` first. Fulfill a duty only with independent evidence linked to
+that case. A late or missed response can trigger a second reviewer through
+`timer-handler`.
+
+`action.proposed` carries `{case, principal, action, resource, parameters,
+context, session_id}`, where `case` is the proposal's own message ID.
+`agent.delivered` carries `{session_id, subscription_id, topic, principal,
+event_id, case, action, resource}`. Declare exactly the five outputs and 1 to
+64 exact dotted subscriptions; `system.*` topics and the five outputs are
+refused.
 
 ## otel-source (Source)
 
@@ -697,6 +772,13 @@ Supply the secret in the environment. The default endpoint is
 together with the corresponding publication declaration. No attributes
 pass by default. Names and units can contain sensitive data. Treat them
 as untrusted. Log bodies never pass through.
+
+Declare all three topics even when only one signal is used, or the source
+exits at startup. Every payload has `name`, `attributes`,
+`resource_attributes` and `time_unix_nano` (a decimal string). Logs add
+`severity_number`, `trace_id` and `span_id`. Spans add `end_time_unix_nano`,
+`parent_span_id`, `kind` and `status_code`. Metric points add `kind`, `unit`,
+`flags` and either `value` or `count` and `sum`.
 
 For Claude Code, select `.name == "tool_result"`. Check
 `.attributes.success` for both strings and booleans. Deduplicate by
@@ -747,7 +829,7 @@ still fail. Protect payloads in the engine event store.
 
 ## audit-sink (Sink)
 
-Set `--path` to a private JSONL file and repeat `-s` for each recorded topic. Match the sink declaration. The sink syncs a hash chain of redacted envelopes. Extend recursive, case-insensitive substring redaction with `--redact-key`. The defaults also hide `input_tokens`. Free text can still contain sensitive data. Sink redaction leaves the engine event store unchanged.
+Set `--path` to a private JSONL file whose parent directory exists and repeat `-s` for each recorded topic. Match the sink declaration. The sink syncs a hash chain of redacted envelopes. Extend recursive, case-insensitive substring redaction with `--redact-key`. The defaults also hide `input_tokens`. Free text can still contain sensitive data. Sink redaction leaves the engine event store unchanged.
 
 Keep the file and its `.trail` identity together. Run `audit-sink --path events.jsonl --verify` on a stopped trail or consistent snapshot. Success reports `trail_id`, `sequence`, `entries` and `hash`. Keep trusted heads elsewhere to detect truncation or wholesale replacement.
 
@@ -759,7 +841,7 @@ The following five handlers use a common scope. The example uses `case` as a bus
 {"case":"daily-1","principal":"Agent::\"editor\"","action":"Action::\"publish\"","resource":"Report::\"daily\"","context":{"embargo":true}}
 ```
 
-Use exact, nonempty scope strings and an optional object of context facts. Preserve the original payload and reserve `assessment` for findings. Successful assessments include `kind`, `verdict` and `source`. The stateless handlers report the matching `rules` and loaded configuration `revision`. Separate inputs from outputs and declare `handler.error` or its override. Configuration errors stop startup. Invalid requests cannot grant access. See [composition and evidence](agents.md#independent-assessments).
+Use exact, nonempty scope strings and an optional object of context facts. Preserve the original payload and reserve `assessment` for findings. Successful assessments include `kind`, `verdict` and `source`. The stateless handlers report the matching `rules` and loaded configuration `revision`. Separate inputs from outputs and declare `handler.error` or its override. Rename outputs with the flags, not with the order of `publishes`: every input must be listed in `subscribes` and every output in `publishes`, or the handler exits at startup. Configuration errors stop startup. Invalid requests cannot grant access. See [composition and evidence](agents.md#independent-assessments).
 
 ## cedar-handler (Handler)
 
@@ -804,9 +886,9 @@ publishes = ["obligation.opened", "obligation.assessed", "obligation.fulfilled",
              "obligation.violated", "obligation.late", "obligation.released", "handler.error"]
 ```
 
-The durable key includes principal, action and resource automatically. Opening records `required` and `due_ms`. The optional check returns the status or `no_match` without changing it. On-time evidence or an authorized waiver closes the duty as `fulfilled` or `released`. Only declare assessment and release outputs when the corresponding inputs are configured.
+The durable key includes principal, action and resource automatically. Opening records `required` and `due_ms`, and every `assessment` also carries `key`, `opened_by` and `at_ms`. The optional check returns the status or `no_match` without changing it. On-time evidence or an authorized waiver closes the duty as `fulfilled` or `released`. Only declare assessment and release outputs when the corresponding inputs are configured.
 
-Deadlines use processing time and run before inputs at the same millisecond. Expiry emits `obligation.violated` with `overdue` and `on_restart`. Later evidence emits `obligation.late` and preserves the missed deadline. Closed keys and receipts persist. Use a new key per duty and a private database per instance. An unmatched completion or duplicate assignment under a different message ID is an error.
+Deadlines use processing time and run before inputs at the same millisecond. Expiry emits `obligation.violated` with `overdue` and `on_restart`. Later evidence emits `obligation.late` and preserves the missed deadline. Closed keys and receipts persist. Use a new key per duty and a private database per instance. The database is bound to the handler `name`, key paths, `--within-ms` and every input and output topic, so changing any of them needs a new file or the handler exits at startup. An unmatched completion or duplicate assignment under a different message ID is an error.
 
 ## jev-handler (Handler)
 
@@ -919,7 +1001,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "mail.judged", "--publish-as", "mail.settled", "--",
         "jq", "-c", "select(.answers.kind.confidence >= 0.9)"]
 subscribes = ["mail.judged"]
-publishes = ["mail.settled"]
+publishes = ["mail.settled", "exec.error"]
 
 [[handlers]]
 name = "route-uncertain"
@@ -927,7 +1009,7 @@ path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s", "mail.judged", "--publish-as", "mail.uncertain", "--",
         "jq", "-c", "select(.answers.kind.confidence < 0.9)"]
 subscribes = ["mail.judged"]
-publishes = ["mail.uncertain"]
+publishes = ["mail.uncertain", "exec.error"]
 ```
 
 Combining questions is a router predicate too
@@ -1034,7 +1116,7 @@ reverse proxy that forwards its public name, list that name.
 |---|---|
 | `GET /api/topology` | `{nodes, edges, health}` as the viewer currently holds it |
 | `POST /api/refresh` | From primitives 0.12.0. One re-read of the engine topology, then the same body. `200` when the engine answered, `502` with the held state and the reason when it did not, `405` for other methods |
-| `GET /events` | The SSE stream the page uses: `topology:full`, `node:updated`, `edges:updated`, `health:updated` |
+| `GET /events` | The SSE stream the page uses: `topology:full`, `node:added`, `node:updated`, `edges:updated`, `health:updated` |
 
 From primitives 0.12.0 the viewer reads the engine's own
 `GET /api/topology` (on `EMERGENT_API_PORT`, which the engine sets) when it
@@ -1087,8 +1169,10 @@ an ambient value cannot leak in and mislabel output.
 
 The engine also sets `EMERGENT_SOCKET`, `EMERGENT_NAME`, `EMERGENT_API_PORT`,
 `EMERGENT_PUBLISHES`, and `EMERGENT_SUBSCRIBES` for every primitive. The last
-two are how the config's arrays reach the primitive, which is why `publishes`
-order overrides the topic flags.
+two are how the config's arrays reach the primitive. A primitive that resolves
+topics by position reads `EMERGENT_PUBLISHES` in order, which is why its
+`publishes` order overrides the topic flags. The others only check that their
+flag topics are listed. The table below says which is which.
 
 ---
 
@@ -1100,10 +1184,27 @@ order overrides the topic flags.
 | `path` | required | required | required | Leading `~/` expands; a bare name with no `/` resolves via PATH. A missing path on an enabled primitive is a load error |
 | `args` | optional | optional | optional | Argument array |
 | `enabled` | optional | optional | optional | Default true |
-| `publishes` | optional | optional | n/a | Declared output types. Drives the topology view **and** overrides the primitive's topic flags by position |
-| `subscribes` | n/a | optional | optional | Types to receive. Defaults to `[]`, which parses but receives nothing, so set it |
+| `publishes` | optional | optional | n/a | Declared output types. Drives the topology view. See below for how each primitive reads it |
+| `subscribes` | n/a | optional | optional | Types to receive. Defaults to `[]`. Keep it equal to the primitive's `-s` and topic flags. See below |
 | `env` | optional | optional | optional | Environment map. Do not put secrets here; primitives inherit the engine's environment |
 | `unwrap_stdout` | n/a | optional | optional | Auto-extract and parse `.stdout` from the exec envelope |
+| `restart`, `restart_*` | optional | optional | optional | Supervision, default `never`. See `configuration.md` |
+
+**How a marketplace primitive reads `publishes`.** There are three behaviors,
+and renaming outputs the wrong way leaves a handler that never starts.
+
+| Primitives | `publishes` |
+|---|---|
+| `exec-source`, `exec-handler`, `stream-runner`, `http-source`, `jev-handler`, `llm-handler`, `sandbox-handler`, `mcp-handler`, `mcp-source` | Read by position and override the topic flags. Order matters |
+| `join-handler`, `timer-handler`, `once-handler`, `budget-handler`, `obligation-handler`, `cedar-handler`, `permission-handler`, `prohibition-handler`, `violation-handler`, `tally-handler`, `threshold-handler` | Order is ignored. Rename with the flags and list every resulting topic, the error topic included, or the handler exits at startup |
+| `mcp-server`, `otel-source` | Must be exactly the primitive's own topic set, in any order |
+
+**How `subscribes` is read.** A primitive with `-s` or topic flags subscribes
+to those flags whatever the config says. An SDK primitive that asks the engine
+for its list gets nothing from an empty one. `sse-sink` treats an empty list as
+`*`. The handlers in the second row above exit unless every input is listed.
+Under `enforce_declarations = "strict"` a subscription outside the list is
+refused for any of them.
 
 Language paths:
 
@@ -1117,8 +1218,11 @@ args = ["run", "--with", "emergent-client", "h.py"]
 
 # TypeScript (via Deno)
 path = "deno"
-args = ["run", "--allow-env", "--allow-net=unix", "h.ts"]
+args = ["run", "--allow-env", "--allow-read", "--allow-write", "--allow-net=unix", "h.ts"]
 ```
+
+Deno needs read and write access to connect to the engine's Unix socket.
+Without both flags the primitive fails at connect with `NotCapable`.
 
 ### Quoting long commands
 
@@ -1139,8 +1243,8 @@ input and the handler publishes nothing, not even an error.
 
 Do not use a multi-line basic string (`"""..."""`) for a shell body. TOML
 processes escapes in it first: `\"` becomes a bare `"` and closes the shell's
-quote, `\n` becomes a real newline, and `\(` is a parse error. Each of those
-breaks a prompt or a jq program in a way that still loads and still runs. The
+quote, `\n` becomes a real newline, and `\(` is a parse error. The first two
+break a prompt or a jq program in a way that still loads and still runs. The
 only thing a literal string cannot hold is `'''` itself. End the body with a
 space before the closing `'''` when its last character is a single quote.
 
