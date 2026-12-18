@@ -102,6 +102,9 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - **examples/sources/**: timer (Rust), timer-go (Go), webhook (Python), topology-api (TypeScript)
 - **examples/handlers/**: filter (Rust), filter-go (Go), exec (Rust)
 - **examples/sinks/**: console (Rust), console-go (Go), log (Rust), console_color (TypeScript), webhook_console (Python), topology-viewer (TypeScript)
+- **config/examples/**, **config/advanced-examples/**: runnable topologies built from marketplace primitives
+- **skills/emergent/**: the agent skill that teaches coding agents to build on Emergent (see Agent Skill below)
+- **docs/**: user guides and `docs/releases/<version>.md`
 
 ### Engine Modules
 
@@ -111,13 +114,20 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - `process_manager.rs` — Actor-based lifecycle for primitives
 - `primitive_actor.rs` — Per-primitive actor (spawns child process, monitors, broadcasts system events, owns the primitive's live state)
 - `lifecycle.rs`: pure state machine mapping a lifecycle event to a primitive's next state, pid and error
+- `supervision.rs`: pure decisions for the per-primitive restart policy (`restart`, backoff, retry window)
 - `readiness.rs` — pure decision for "is this startup tier ready, and who is still missing", plus the policy observer that feeds it
 - `declarations.rs` — pure decisions for declaration enforcement: modes, verdicts, the per-primitive topic table
+- `declarations/rejection.rs`: the strict refusal report on `system.error.<name>` and the redacted `system.attempt.<name>` record
 - `api_host.rs`: pure decisions for which host the HTTP API answers to, plus the one axum middleware that applies them
 - `ipc_policy.rs`: the `IpcSecurityPolicy` that holds each connection to those decisions
 - `ipc_identity.rs`: `ConnectionIdentity`, the process-ancestry resolver admission asks who a peer is, and the registry that revokes a dead primitive's connections
+- `agent_identity.rs`, `agent_identity/`: Agent URI verification bound to the admitted IPC connection (`[agent_identity]`)
+- `replay.rs`: private, opt-in event history for the managed readers named in `[engine].replay_readers`
+- `retention.rs`, `retention/`: bounded SQLite and JSONL maintenance by age and size
+- `topology.rs`: topology response types and the pure mapping from process-manager state
 - `event_store/` — JSON append-only logs + SQLite structured storage
-- `scaffold/` — Code generation for new primitives (Rust, Python, TypeScript templates)
+- `scaffold/` — Code generation for new primitives (Rust, Python, TypeScript templates under `emergent-engine/templates/`)
+- `update.rs`: the `emergent update` self-update command
 - `marketplace/` — Registry client for discovering and installing community primitives
 - `init/` — Interactive `emergent init` to create emergent.toml
 
@@ -141,8 +151,11 @@ Types are in `sdks/rust/src/types/` — `MessageId`, `MessageType`, `PrimitiveNa
 **System Events** — Engine broadcasts lifecycle events:
 - `system.started.<name>` - primitive started successfully
 - `system.stopped.<name>` - primitive stopped gracefully
-- `system.error.<name>` - primitive failed
-- `system.shutdown` - signals primitives to gracefully stop
+- `system.error.<name>` - primitive failed, with `kind` `source`, `handler` or `sink`. From 0.18.0 the same topic carries strict declaration refusals with `kind: "rejection"` and a different payload (`primitive`, `operation`, `message_type`, `reason`, `mode` and three `rejected_*` IDs), so a subscriber must branch on `kind`
+- `system.restarted.<name>` - the restart policy respawned the primitive (from 0.14.0)
+- `system.attempt.<name>` - redacted record of a refused publish, stored but never delivered to subscribers (from 0.18.0). The `system.attempt.*` prefix is reserved: a publish to it is refused in every enforcement mode
+- `system.shutdown.requested` - engine received a shutdown signal; reaches user code before the drain starts
+- `system.shutdown` - signals primitives to gracefully stop; the SDKs consume it
 - `system.request.subscriptions` / `system.response.subscriptions` - SDK subscription discovery
 - `system.request.topology` / `system.response.topology` - topology queries via pub/sub
 
@@ -161,7 +174,8 @@ and by the SDKs. Overlapping topics deliver one copy per message. Engine
 - Wire format: MessagePack, always. `[engine].wire_format` is accepted so older configs keep loading but selects nothing; from 0.14.0 setting it warns at startup
 - Transport: Unix domain sockets
 - Messages registered with `#[acton_message(ipc)]` macro from acton-reactive
-- Environment variables set by engine: `EMERGENT_SOCKET`, `EMERGENT_NAME`, `EMERGENT_PUBLISHES` (comma-separated), `EMERGENT_SUBSCRIBES` (comma-separated)
+- Environment variables set by engine: `EMERGENT_SOCKET`, `EMERGENT_NAME`, `EMERGENT_API_PORT`, `EMERGENT_PUBLISHES` (comma-separated), `EMERGENT_SUBSCRIBES` (comma-separated), and `EMERGENT_UNWRAP_STDOUT=true` when the primitive sets `unwrap_stdout`. The engine never sets `EMERGENT_LOG`
+- A Deno primitive needs `--allow-env --allow-read --allow-write --allow-net=unix`: Deno gates a Unix socket connect on read and write access to its path, so without both it fails at connect with `NotCapable`
 
 ### HTTP API
 
@@ -174,21 +188,25 @@ and by the SDKs. Overlapping topics deliver one copy per message. Engine
 TOML-based configuration in `config/emergent.toml`:
 
 - `[engine]` — `name`, `socket_path` ("auto" for XDG default), `api_port`, `api_allowed_hosts`, `max_connections`
-- `[engine]` also: `enforce_declarations`, `authenticate_connections`, `startup_ready_timeout_ms`, `shutdown_drain_ms`, `shutdown_grace_ms`
-- `[event_store]` — `json_log_dir`, `sqlite_path`, `retention_days` (paths support "auto" for XDG data dir)
+- `[engine]` also: `enforce_declarations`, `authenticate_connections`, `startup_ready_timeout_ms`, `shutdown_drain_ms`, `shutdown_grace_ms`, `requests_per_second`, `burst_size`, `replay_readers`
+- `[agent_identity]` — optional; `audience`, `trusted_roots`, `revoked_tokens`, `revoked_keys`, and `primitives.<name>` / `external.<name>` bindings. Needs `enforce_declarations = "strict"` and at least one binding
+- `[event_store]` — `json_log_dir`, `sqlite_path`, `retention_days`, `retention`, `max_size`, `prune_interval`, `json_log`, `json_log_max_size` (paths support "auto" for XDG data dir)
 - `[[sources]]` — `name`, `path`, `args`, `enabled`, `publishes`, `env`
-- `[[handlers]]` / `[[sinks]]` — `name`, `path`, `args`, `enabled`, `subscribes`, `publishes`, `env`, `unwrap_stdout`
+- `[[handlers]]` — `name`, `path`, `args`, `enabled`, `subscribes`, `publishes`, `env`, `unwrap_stdout`
+- `[[sinks]]` — `name`, `path`, `args`, `enabled`, `subscribes`, `env`, `unwrap_stdout` (a sink has no `publishes`)
+- Every primitive table also takes the restart keys: `restart` (`"never"` default, `"on-failure"`, `"always"`), `restart_backoff_ms`, `restart_max_backoff_ms`, `restart_max_retries`, `restart_window_ms`
 
 Path resolution: tilde expansion (`~/bin/app`), bare command lookup via PATH (`path = "uv"`), and "auto" XDG paths.
 
 Unknown keys: from 0.14.0 every config table denies unknown fields, so a typo is a load error that names the key and its table. On 0.10.10 and earlier it was ignored.
 
-Declaration enforcement: `[engine].enforce_declarations` is `"off"`, `"warn"` or `"strict"`, default `"off"`. From 0.14.0 it decides whether a primitive's `publishes` list binds it. `"warn"` logs a publish outside the declarations at WARN with the primitive, operation and message type; `"strict"` also refuses it, so the message is neither stored nor forwarded, the client gets an `ACCESS_DENIED` error carrying the engine's sentence, and the engine emits `system.error.<name>` with the reason. Matching is the same exact-or-trailing-wildcard rule as subscriptions. Protocol topics are always allowed on the operation they belong to: publishing `system.request.subscriptions` and `system.request.topology`, subscribing to `system.response.subscriptions`, `system.response.topology` and `system.shutdown`, all of which the SDKs do for you before your code runs. The engine's own `system.*` events arrive as `IpcSystemEvent` and never pass the check. On 0.10.10 and earlier the lists were advisory and nothing was checked. Enforcement runs in an `IpcSecurityPolicy` (acton-reactive 9.4.0), installed only when the mode is `warn` or `strict`, in `emergent-engine/src/ipc_policy.rs`; the decisions are pure functions in `emergent-engine/src/declarations.rs` and the lookup table is built once from config. The name a check is made under is the engine's own answer, not the client's: `emergent-engine/src/ipc_identity.rs` resolves a connection at admission by walking the peer's pid up its process ancestry (bounded at 16 generations, `/proc` on Linux and `proc_pidinfo` on macOS) to a live child of the engine, so a primitive behind `uv run` or `sh -c` is named by the child the engine spawned. A publish whose `source` names a different primitive than its connection is itself a violation; a connection the engine cannot tie to a primitive gets the protocol topics and nothing else, in either mode, and cannot borrow a configured name; subscriptions are checked because the name comes from the connection rather than the frame. A pid is a primitive only while the engine holds that child as live, which is what makes pid reuse safe. When a child exits, every connection admitted under its name is revoked through `IpcListenerHandle::revoke_connection`, which matters for a forking wrapper whose descendant outlives it. `[engine].authenticate_connections` (`"off"`, `"warn"`, `"strict"`, default `"off"`) governs only what happens to a peer the engine did not spawn: `strict` admits a same-uid peer, because the CLI, the topology viewer and a hand-run primitive are indistinguishable from an impostor at admission, and refuses a different uid, which the `0660` socket otherwise lets in. When process ancestry is unavailable at startup, an unnamed publisher falls back to the claimed `source` unless agent identity is enabled.
+Declaration enforcement: `[engine].enforce_declarations` is `"off"`, `"warn"` or `"strict"`, default `"off"`. From 0.14.0 it decides whether a primitive's `publishes` list binds it. `"warn"` logs a publish outside the declarations at WARN with the primitive, operation and message type; `"strict"` also refuses it, so the message is neither stored nor forwarded, the client gets an `ACCESS_DENIED` error carrying the engine's sentence, and the engine emits `system.error.<name>` with the reason. Matching is the same exact-or-trailing-wildcard rule as subscriptions. Protocol topics are always allowed on the operation they belong to: publishing `system.request.subscriptions` and `system.request.topology`, subscribing to `system.response.subscriptions`, `system.response.topology` and `system.shutdown`, all of which the SDKs do for you before your code runs. The engine's own `system.*` events arrive as `IpcSystemEvent` and never pass the check. On 0.10.10 and earlier the lists were advisory and nothing was checked. From 0.18.0 a strict refusal is traceable: the `system.error.<name>` report has `kind: "rejection"`, and for a refused publish it inherits the submitted correlation ID and its `causation_id` points at a redacted `system.attempt.<name>` row that is stored but never delivered; `system.attempt.*` is reserved and a publish to it is refused in every mode, `"off"` included (`emergent-engine/src/declarations/rejection.rs`). Enforcement runs in an `IpcSecurityPolicy` (in acton-reactive since 9.4.0) in `emergent-engine/src/ipc_policy.rs`. The policy is installed in every mode, `"off"` included, because startup readiness and connection revocation observe admissions and subscribes through it (`policy_is_needed(mode, true)` in `main.rs`); `"off"` only means no declaration is checked; the decisions are pure functions in `emergent-engine/src/declarations.rs` and the lookup table is built once from config. The name a check is made under is the engine's own answer, not the client's: `emergent-engine/src/ipc_identity.rs` resolves a connection at admission by walking the peer's pid up its process ancestry (bounded at 16 generations, `/proc` on Linux and `proc_pidinfo` on macOS) to a live child of the engine, so a primitive behind `uv run` or `sh -c` is named by the child the engine spawned. A publish whose `source` names a different primitive than its connection is itself a violation; a connection the engine cannot tie to a primitive gets the protocol topics and nothing else, in either mode, and cannot borrow a configured name; subscriptions are checked because the name comes from the connection rather than the frame. A pid is a primitive only while the engine holds that child as live, which is what makes pid reuse safe. When a child exits, every connection admitted under its name is revoked through `IpcListenerHandle::revoke_connection`, which matters for a forking wrapper whose descendant outlives it. `[engine].authenticate_connections` (`"off"`, `"warn"`, `"strict"`, default `"off"`) governs only what happens to a peer the engine did not spawn: `strict` admits a same-uid peer, because the CLI, the topology viewer and a hand-run primitive are indistinguishable from an impostor at admission, and refuses a different uid, which the `0660` socket otherwise lets in. When process ancestry is unavailable at startup, an unnamed publisher falls back to the claimed `source` unless agent identity is enabled.
 
 HTTP API host guard: the API has no authentication and binding `127.0.0.1` does not keep a browser out, because a page can re-resolve its own name to `127.0.0.1` and the browser then treats the API as that page's own origin. Up to engine 0.10.10 `curl -H 'Host: attacker.example' http://127.0.0.1:8891/api/topology` returned every primitive's name, kind, state, pid and topics. From 0.14.0 the API answers only when every host the request names is an IP literal, `localhost`, or a name in `[engine].api_allowed_hosts`, and returns `421 Misdirected Request` with a body naming that key otherwise. The port is never compared, so a port forward or a container opened as `localhost` is unaffected. Every `Host` header is checked rather than the first, and the request URI's authority as well, because hyper keeps a duplicate `Host` and an absolute-form request line intact, and `axum::serve` speaks HTTP/2 over cleartext where there is no `Host` header at all. A request naming no host is refused. The decisions are pure functions in `emergent-engine/src/api_host.rs`, whose table mirrors `primitives/sse-sink/host_test.ts` in emergent-primitives row for row so the two implementations cannot drift; `api_allowed_hosts` entries are validated at load, since a value with a scheme, port, path or `*` would be listed and never match.
 
-Connection lifetime: `create_ipc_config` loads acton's config, then forces
-`timeouts.read = 0` because publish-only sources may remain quiet indefinitely.
+Connection lifetime: `preflight::ipc_config` loads acton's config, then
+`apply_engine_ipc_overrides` forces `timeouts.read = 0` because publish-only
+sources may remain quiet indefinitely.
 Keep acton-reactive 10's independent `timeouts.admission` and
 `timeouts.subscription_read` unchanged; never disable admission to fix idle
 source disconnects. Operators configure those in `$XDG_CONFIG_HOME/acton/ipc.toml`
@@ -218,7 +236,13 @@ installed a pinned version using the current manifest's filenames. URL
 construction, checksum parsing and cache freshness live in
 `emergent-engine/src/marketplace/registry.rs` as pure functions.
 
-Retention: from 0.14.0 `retention_days` is enforced by a prune at startup and once a day, over both the SQLite store and the rotated `events-YYYY-MM-DD.jsonl` logs. `0` disables pruning. The decisions live in `emergent-engine/src/retention.rs` as pure functions.
+Retention: from 0.14.0 `retention_days` is enforced by a prune at startup and once a day, over both the SQLite store and the rotated `events-YYYY-MM-DD.jsonl` logs. `0` disables pruning. From 0.17.0 `[event_store]` also takes `retention` (a duration such as `"15m"`, instead of `retention_days`), `max_size` (a target for live SQLite event bytes), `prune_interval`, `json_log = false` to skip the JSONL copy, and `json_log_max_size`; the `event_retention` table records `evicted_through_ms`, and a query starting at or before that marker has incomplete history. The decisions live in `emergent-engine/src/retention.rs` and `retention/` as pure functions.
+
+Event replay: from 0.17.0 a handler or sink named in `[engine].replay_readers` can read retained history with an Acton IPC request of type `EventReplay` addressed to `message_broker`. A grant covers the reader's exact application subscriptions; a wildcard or `system.*` subscription invalidates it at load. The reply goes to that connection only and never enters pub/sub, the event store or the HTTP API. `emergent-engine/src/replay.rs` authorizes the whole query before reading. No SDK wraps the request; the marketplace `mcp-server` is the usual reader. Guide: `docs/event-replay.md`.
+
+Agent identity: from 0.17.0 `[agent_identity]` binds a verified Agent URI to a managed primitive or an external client, which proves key possession on each socket through the SDKs' `authenticate_agent`. `metadata.verified_agent` is reserved: the engine strips any client-supplied value and writes it only for a verified connection. Guide: `docs/agent-identity.md`.
+
+Restart policy: from 0.14.0 `restart = "on-failure"` respawns on any exit other than code 0, code 143 or SIGTERM, `"always"` on any exit, with doubling backoff inside a sliding retry window; exhaustion emits `system.error.<name>` with `"Restarts exhausted: N attempts within W ms"`. The decisions are pure functions in `emergent-engine/src/supervision.rs`.
 
 ## Release Process
 
@@ -315,7 +339,7 @@ git add -A && git commit -S -m "chore: bump to X.Y.Z"
 git push && git tag -s vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
 ```
 
-Tagging triggers the release workflow which builds Rust + Deno binaries for all platforms.
+Tagging triggers the release workflow which builds Rust + Deno binaries for all platforms, rebuilding only the primitives that changed and copying the unchanged archives from the previous release. It also packages the agent skill as `emergent-skill.zip` from the commit pinned in `.github/workflows/skill.yml`; see Agent Skill below for keeping that pin current.
 
 There is no third step. From primitives 0.12.0 each primitive's
 `manifest.toml` lives next to its code, the release workflow generates
@@ -336,6 +360,16 @@ emergent update                    # pulls latest engine binary
 emergent marketplace update        # pulls latest primitive binaries
 emergent marketplace list          # verify versions
 ```
+
+## Agent Skill
+
+`skills/emergent/` (`SKILL.md` plus `references/*.md`) is the skill coding agents load to build on Emergent. Its source lives here; emergent-primitives packages it into every marketplace release. It describes behavior in both repos, so it drifts whenever either changes. Treat it as part of the change:
+
+- A change to a primitive's flags, topics, payloads or startup checks, to a config key, a system event or an SDK API updates the matching reference file in the same piece of work. `references/primitives.md` is hand-written per primitive; `references/configuration.md`, `architecture.md` and `sdk-api.md` cover the engine and SDKs.
+- `references/marketplace.md` is generated from the primitives' `manifest.toml` files. Never edit it by hand. From an emergent-primitives checkout run `python3 .github/scripts/skill.py ../emergent/skills/emergent --update`, and without `--update` to check. The check also requires every primitive to have a `## <name> (<Kind>)` section in `primitives.md` and every relative link to resolve.
+- emergent-primitives CI and releases read the skill from the commit pinned as `ref:` in its `.github/workflows/skill.yml`. After a skill change merges here, bump that pin to the merge commit, or the next marketplace release ships the old skill.
+- Every TOML block in the skill should pass `emergent validate --skip-path-check` and declare every topic its primitive publishes on, so it runs under `enforce_declarations = "strict"`. `publishes` is positional only for `exec-source`, `exec-handler`, `stream-runner`, `http-source`, `jev-handler`, `llm-handler`, `sandbox-handler`, `mcp-handler` and `mcp-source`. The keyed and assessment handlers, `tally-handler` and `threshold-handler` ignore order and exit at startup when a flag topic is not declared; `mcp-server` and `otel-source` require exactly their own topic set.
+- Verify a claim against source or by running the binary before writing it. A README, a manifest description and this file can all lag the code.
 
 ## Linting Rules
 
