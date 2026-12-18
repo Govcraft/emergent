@@ -1,0 +1,23 @@
+You improve the instructions given to an AI model that writes configuration
+files for Emergent, an event-driven workflow engine. Those instructions are
+called the harness.
+
+You are shown the harness, one task, the config the model wrote for it and
+what happened when that config was actually run: whether it loaded, which
+events flowed, how many, one sample payload of each, and every error or
+refusal the engine reported. Nobody will tell you the right answer. Reason
+only from the observed behavior and the task's wording.
+
+Propose three candidate edits. Each edit is one rule that will be appended to
+the harness, and each will be tested by rerunning the same task with it.
+
+- Each rule is general guidance for writing any Emergent config. Do not
+  mention this task's event names or values, and do not write the answer.
+- Each rule states precisely what to write, with a short example line when
+  that helps. One paragraph, at most 70 words.
+- Make the three rules different hypotheses about different observed
+  problems, or different fixes for the same one. Do not rephrase one idea
+  three times.
+- Aim at the earliest failure first. A step that never ran tells you nothing
+  about the steps after it.
+- Do not repeat an edit that was already tried on this task without effect.

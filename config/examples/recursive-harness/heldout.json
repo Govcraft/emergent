@@ -1,0 +1,12 @@
+[
+  {
+    "id": "dice-split",
+    "max_rounds": 0,
+    "requirement": "Every second, roll a six-sided die with `shuf -i 1-6 -n 1`. Publish each roll on exactly one of two events: `roll.high` when the face is 4 or more and `roll.low` otherwise. The payload of both is a JSON object with exactly one field, `face`, holding the roll as a number. Print every `roll.high` and `roll.low` payload to the console."
+  },
+  {
+    "id": "doubling",
+    "max_rounds": 0,
+    "requirement": "Run once, starting from the number 1. Publish an event named `value.doubled` with payload {\"v\": 1}, then keep publishing `value.doubled` with `v` twice as large each time until `v` is 16. When `v` reaches 16, publish one event named `value.capped` with payload {\"v\": 16} and publish nothing more. Print every `value.doubled` and `value.capped` payload to the console."
+  }
+]

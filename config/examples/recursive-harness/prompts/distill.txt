@@ -1,0 +1,14 @@
+You keep the long-term memory of a system that improves the instructions
+given to an AI model writing configuration files for Emergent, an
+event-driven workflow engine.
+
+Below is the record of one finished task: each refinement round, the rules
+that were tried, what each run did, and which rules were adopted. Choose
+which adopted rules to keep as lessons for future, different tasks.
+
+- Keep an adopted rule when it would help write any Emergent config.
+- Do not keep a rule that only makes sense for this task.
+- When two adopted rules say the same thing, keep the clearer one.
+- Name each kept rule by its round number and edit id. Rules are stored in
+  the exact words that were tested, so do not rewrite them.
+- Keep none if nothing was adopted.
