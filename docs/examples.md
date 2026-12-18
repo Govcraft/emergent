@@ -62,6 +62,18 @@ and try a partial join. It needs `jq` and emergent-primitives 0.13.0 or later.
 
 ---
 
+### Recursive harnessing
+
+A model writes an `emergent.toml` from a plain requirement. The topology
+runs each written config in a sandbox, proposes three one-rule edits to the
+model's instructions, reruns the task once per edit and keeps the rules whose
+run was better. Lessons that cite an adopted experiment are stored, and the
+next task starts from them. Follow the
+[walkthrough](../config/examples/recursive-harness/README.md). It needs
+`bwrap`, `sqlite3`, `jq` and an OpenAI-compatible model server.
+
+---
+
 ### slack-bot
 
 A Slack bot that answers messages with Claude over Socket Mode, so it needs no public URL. Every step is a marketplace primitive or one `jq` or `curl` command, and every failure has its own topic.

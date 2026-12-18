@@ -1,0 +1,713 @@
+# Recursive agent harnessing. A model writes an emergent.toml from a plain
+# requirement. Its instructions (the harness) are refined from what the
+# written configs do when they run, and the lessons outlive the task.
+#
+# Task level:       harness.refined  re-enters request-baseline
+# Harnessing level: task.closed      releases the next task, which is
+#                                    assembled from the revised improvement file
+#
+# Start a model server first. See README.md.
+[engine]
+name = "recursive-harness"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+json_log_dir = "./logs"
+sqlite_path = "./events.db"
+
+# ---------------------------------------------------------------------------
+# Tasks, one at a time
+# ---------------------------------------------------------------------------
+
+# --correlate gives every event of this run one correlation ID: the run ID.
+[[sources]]
+name = "read-tasks"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+# TASKS names another task file, for example TASKS=heldout.json.
+args = ["--correlate", "--shell", "sh", "--command", 'cat "${TASKS:-tasks.json}"']
+# exec-source publishes stdout, stderr and the exit status, in this order.
+publishes = ["tasks.listed", "tasks.read-failed", "tasks.read-exited"]
+
+# One task in flight. The next is released only after the improvement file
+# was revised, so each task starts from what the previous one learned.
+[[handlers]]
+name = "next-task"
+path = "~/.local/share/emergent/primitives/bin/stream-runner"
+unwrap_stdout = true
+args = [
+  "--load-topic", "tasks.listed", "--publish-as", "task.opened",
+  "--ack-topic", "task.closed", "--end-topic", "tasks.finished",
+  "--rejected-topic", "tasks.rejected", "--timed-out-topic", "task.timed-out",
+  "--ack-key", "id", "--ack-timeout-ms", "900000", "--on-timeout", "end",
+]
+subscribes = ["tasks.listed", "task.closed"]
+publishes = ["task.opened", "tasks.finished", "tasks.rejected", "task.timed-out"]
+
+# The starting harness is the seed plus every lesson recorded so far.
+[[handlers]]
+name = "assemble-harness"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "task.opened", "--", "jq", "-c",
+  "--rawfile", "seed", "seed-harness.txt",
+  "--slurpfile", "improvement", "state/improvement.json", '''
+  $improvement[0] as $i
+  | {run: env.EMERGENT_CORRELATION_ID, task: .id, round: 0, max_rounds, requirement,
+     harness: {base: $seed, rules: [$i.lessons[] | {text, origin}]},
+     improvement: $i, history: [], stalled: 0}
+''']
+subscribes = ["task.opened"]
+publishes = ["harness.assembled", "task.failed.assemble-harness"]
+
+# ---------------------------------------------------------------------------
+# One execution: harness + requirement -> config -> observed behavior.
+# The same stages serve the baseline of every round and every probe.
+# ---------------------------------------------------------------------------
+
+# A refined harness comes back here. This is the task-level feedback edge.
+[[handlers]]
+name = "request-baseline"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "harness.assembled", "-s", "harness.refined", "--", "jq", "-c", '''
+  . + {exec: {id: "r\(.round)-baseline", role: "baseline", edit: null, harness}}
+''']
+subscribes = ["harness.assembled", "harness.refined"]
+publishes = ["execution.requested", "task.failed.request-baseline"]
+
+# Name the harness by the hash of its text, so every observed behavior can
+# be traced to the exact instructions that produced it.
+[[handlers]]
+name = "address-harness"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "execution.requested", "--", "bash", "-c", '''
+  p=$(cat)
+  t=$(jq -r '.exec.harness | .base + (if (.rules | length) > 0
+        then "\nRules learned from running earlier configs. Follow every one.\n"
+             + ([.rules[] | "- " + .text] | join("\n"))
+        else "" end)' <<< "$p") \
+    && h=$(sha256sum <<< "$t" | cut -c1-12) \
+    && jq -c --arg t "$t" --arg h "$h" '.exec.harness += {text: $t, id: $h}' <<< "$p"
+''']
+subscribes = ["execution.requested"]
+publishes = ["execution.addressed", "execution.failed.address"]
+
+[[handlers]]
+name = "prompt-executor"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "execution.addressed", "--", "jq", "-c", '''
+  {messages: [{role: "system", content: .exec.harness.text},
+              {role: "user", content: .requirement}],
+   sampling: {temperature: 0},
+   context: .}
+''']
+subscribes = ["execution.addressed"]
+publishes = ["candidate.requested", "execution.failed.prompt"]
+
+# The executor. Its weights never change. Only its instructions do.
+[[handlers]]
+name = "generate-candidate"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "candidate.requested", "--provider", "openai-compatible",
+        "--base-url", "http://127.0.0.1:18892/v1", "--model", "gemma4",
+        "--max-tokens", "3000", "--max-concurrent", "4"]
+subscribes = ["candidate.requested"]
+publishes = ["candidate.generated", "execution.failed.generate"]
+
+# Two subscribers read the same reply. Exactly one produces an event.
+[[handlers]]
+name = "extract-config"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.generated", "--", "jq", "-c", '''
+  ((.text // "") | split("```toml") | .[1] // "" | split("```") | .[0] // "" | ltrimstr("\n")) as $toml
+  | select($toml | length > 0)
+  | .context + {toml: $toml}
+''']
+subscribes = ["candidate.generated"]
+publishes = ["candidate.extracted", "execution.failed.extract"]
+
+[[handlers]]
+name = "reject-reply"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.generated", "--", "jq", "-c", '''
+  ((.text // "") | split("```toml") | .[1] // "" | split("```") | .[0] // "" | ltrimstr("\n")) as $toml
+  | select($toml | length == 0)
+  | .context + {reply: ((.text // "") | .[0:400])}
+''']
+subscribes = ["candidate.generated"]
+publishes = ["candidate.unparseable", "execution.failed.reject"]
+
+# The directory name comes from the run, the task file and this topology.
+# Nothing the model wrote reaches a path.
+[[handlers]]
+name = "write-candidate"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.extracted", "--", "bash", "-c", '''
+  p=$(cat); d="work/$(jq -r '"\(.run)/\(.task)/\(.exec.id)"' <<< "$p")"
+  mkdir -p "$d/run" && jq -rj .toml <<< "$p" > "$d/emergent.toml" \
+    && jq -c --arg d "$d" '. + {dir: $d}' <<< "$p"
+''']
+subscribes = ["candidate.extracted"]
+publishes = ["candidate.written", "execution.failed.write"]
+
+# An invalid config is a finding, not a failure, so the verdict is data.
+[[handlers]]
+name = "check-candidate"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.written", "--", "bash", "-c", '''
+  p=$(cat); v=$(emergent validate --json --config "$(jq -r .dir <<< "$p")/emergent.toml")
+  jq -ce --argjson v "$v" \
+    '. + {check: {ok: $v.ok, errors: [$v.errors[] | {code, path, message: .message[0:300]}]}}' <<< "$p"
+''']
+subscribes = ["candidate.written"]
+publishes = ["candidate.checked", "execution.failed.check"]
+
+[[handlers]]
+name = "route-valid"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.checked", "--", "jq", "-c", 'select(.check.ok == true)']
+subscribes = ["candidate.checked"]
+publishes = ["candidate.valid", "execution.failed.route-valid"]
+
+[[handlers]]
+name = "route-invalid"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.checked", "--", "jq", "-c", 'select(.check.ok != true)']
+subscribes = ["candidate.checked"]
+publishes = ["candidate.invalid", "execution.failed.route-invalid"]
+
+# Run the model's config for seven seconds in a sandbox: no network, the
+# home directory hidden apart from the installed primitives, and one writable
+# directory. Each trial has its own socket and event store. The engine's exit
+# status is data. 124 means it ran until it was stopped.
+[[handlers]]
+name = "run-trial"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "candidate.valid", "--max-concurrent", "3", "--", "bash", "-c", '''
+  p=$(cat); d=$(jq -r .dir <<< "$p"); prims="$HOME/.local/share/emergent/primitives"
+  bwrap --ro-bind / / --tmpfs "$HOME" --ro-bind "$prims" "$prims" \
+        --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --bind "$d" /tmp/w --chdir /tmp/w \
+        --unshare-net --unshare-pid --die-with-parent --clearenv \
+        --setenv PATH "$PATH" --setenv HOME "$HOME" --setenv XDG_RUNTIME_DIR /tmp/w/run \
+        --setenv XDG_DATA_HOME /tmp/w/data --setenv XDG_STATE_HOME /tmp/w/state \
+        timeout -s INT 7 emergent --config emergent.toml --log-stdout > "$d/stdout.log" 2>&1
+  jq -c --arg exit "$?" '. + {trial: {exit: ($exit | tonumber)}}' <<< "$p"
+''']
+subscribes = ["candidate.valid"]
+publishes = ["trial.finished", "execution.failed.trial"]
+
+# What the trial's engine reported, and what its sinks printed.
+[[handlers]]
+name = "read-trial-log"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "trial.finished", "--", "bash", "-c", '''
+  p=$(cat); jq -Rsc --argjson orig "$p" '
+    split("\n") as $lines
+    | $orig + {log: {
+        warnings: ([$lines[] | select(test("^\\S+Z\\s+(WARN|ERROR)\\s")) | sub("^\\S+\\s+"; "") | .[0:260]]
+                   | unique | .[0:8]),
+        console: ([$lines[] | select(length > 0 and (test("^\\d{4}-\\d\\d-\\d\\dT") | not)) | .[0:260]]
+                  | .[0:8])}}
+  ' "$(jq -r .dir <<< "$p")/stdout.log"
+''']
+subscribes = ["trial.finished"]
+publishes = ["trial.logged", "execution.failed.log"]
+
+# What the trial did: every event type in its store, how often, and the first
+# payload. A trial that left no store is a finding too.
+[[handlers]]
+name = "read-trial-events"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "trial.logged", "--", "bash", "-c", '''
+  set -o pipefail; p=$(cat)
+  sqlite3 -json "$(jq -r .dir <<< "$p")/events.db" \
+      'select message_type as type, count(*) as count, payload_json as sample, min(timestamp_ms) as first_ms
+       from events group by message_type order by first_ms' \
+    | jq -ce --argjson orig "$p" '$orig + {events: .}'
+''']
+subscribes = ["trial.logged"]
+publishes = ["trial.observed", "trial.unreadable"]
+
+# Every execution ends here exactly once, whatever stage it reached. A stage
+# that failed is reported as behavior, so a join never waits on it.
+[[handlers]]
+name = "summarize-execution"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "trial.observed", "-s", "trial.unreadable", "-s", "candidate.invalid",
+        "-s", "candidate.unparseable", "-s", "execution.failed.*", "--", "jq", "-c", '''
+  (.context // .) as $f
+  | env.EMERGENT_MESSAGE_TYPE as $outcome
+  | [.events[]? | select(.type | startswith("system.") | not)
+     | {type, count, sample: .sample[0:300]}] as $events
+  | [.events[]? | select(.type | startswith("system.error."))
+     | {type, count, reason: ((.sample | fromjson? | .reason) // .sample[0:200])}] as $errors
+  | ($f | {run, task, round, max_rounds, requirement, harness, improvement, history, stalled, baseline, edits, exec})
+    + {behavior: {
+        outcome: $outcome,
+        config: ($f.toml // null),
+        config_errors: (.check.errors // []),
+        engine_exit: (.trial.exit // null),
+        primitives_started: ([.events[]? | select(.type | startswith("system.started."))] | length),
+        events: $events,
+        errors: $errors,
+        engine_warnings: (.log.warnings // []),
+        console: (.log.console // []),
+        fault: (.error // null),
+        reply: (.reply // null),
+        digest: ("\($outcome)"
+          + " | events: " + ([$events[] | "\(.type) x\(.count)"] | join(", ") | if . == "" then "none" else . end)
+          + " | refusals and errors: \([$errors[].count] | add // 0)"
+          + " | config errors: \(.check.errors // [] | length)")}}
+''']
+subscribes = ["trial.observed", "trial.unreadable", "candidate.invalid",
+              "candidate.unparseable", "execution.failed.*"]
+publishes = ["execution.observed", "fault.summarize-execution"]
+
+[[handlers]]
+name = "route-baseline"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "execution.observed", "--", "jq", "-c", 'select(.exec.role == "baseline")']
+subscribes = ["execution.observed"]
+publishes = ["baseline.observed", "task.failed.route-baseline"]
+
+[[handlers]]
+name = "route-probe"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "execution.observed", "--", "jq", "-c", 'select(.exec.role == "probe")']
+subscribes = ["execution.observed"]
+publishes = ["probe.observed", "fault.route-probe"]
+
+# ---------------------------------------------------------------------------
+# Task level: propose, probe, compose
+# ---------------------------------------------------------------------------
+
+# The depth guard. Rounds remain, or the run just observed is the final one.
+[[handlers]]
+name = "round-open"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "baseline.observed", "--", "jq", "-c", '''
+  select(.round < .max_rounds)
+  | {run, task, round, max_rounds, requirement, harness, improvement, history, stalled,
+     baseline: {harness_id: .exec.harness.id, harness_text: .exec.harness.text, behavior}}
+''']
+subscribes = ["baseline.observed"]
+publishes = ["round.opened", "task.failed.round-open"]
+
+[[handlers]]
+name = "round-limit"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "baseline.observed", "--", "jq", "-c", '''
+  select(.round >= .max_rounds)
+  | {run, task, round, requirement, harness, improvement, history, settled_by: "round-limit",
+     final: {harness_id: .exec.harness.id, behavior}}
+''']
+subscribes = ["baseline.observed"]
+publishes = ["task.settled", "task.failed.round-limit"]
+
+# Propose. The proposer sees behavior, never a correct answer.
+[[handlers]]
+name = "prompt-proposer"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "round.opened", "--", "jq", "-c", "--rawfile", "instructions", "prompts/propose.txt", '''
+  [.harness.rules[].text] as $current
+  | {messages: [
+       {role: "system", content: $instructions},
+       {role: "user", content: (
+          "THE HARNESS\n" + .baseline.harness_text
+          + "\n\nTHE TASK\n" + .requirement
+          + "\n\nTHE CONFIG THE MODEL WROTE\n" + (.baseline.behavior.config // "(none)")
+          + "\n\nWHAT HAPPENED WHEN IT RAN\n" + (.baseline.behavior | del(.config, .digest) | tojson)
+          + "\n\nEDITS ALREADY TRIED ON THIS TASK\n"
+          + ([.history[].experiments[] | {rule, adopted, result: .digest}] | tojson)
+          + "\n\nRULES ADOPTED ON EARLIER TASKS, NOT IN THE HARNESS\n"
+          + ([.improvement.adopted[].rules[]] | unique | map(select(IN($current[]) | not)) | tojson))}],
+     tools: [{name: "propose_edits", description: "Record the three candidate edits.",
+       input_schema: {type: "object", required: ["edits"], additionalProperties: false,
+         properties: {edits: {type: "array", minItems: 3, maxItems: 3,
+           items: {type: "object", required: ["hypothesis", "rule"], additionalProperties: false,
+             properties: {
+               hypothesis: {type: "string", description: "The observed problem this rule addresses."},
+               rule: {type: "string", description: "The rule to append to the harness."}}}}}}}],
+     tool_choice: {tool: "propose_edits"},
+     sampling: {temperature: 0},
+     context: .}
+''']
+subscribes = ["round.opened"]
+publishes = ["edits.requested", "task.failed.prompt-proposer"]
+
+[[handlers]]
+name = "propose-edits"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "edits.requested", "--provider", "openai-compatible",
+        "--base-url", "http://127.0.0.1:18892/v1", "--model", "gemma4", "--max-tokens", "1500"]
+subscribes = ["edits.requested"]
+publishes = ["edits.drafted", "task.failed.propose"]
+
+# A proposal is data. The topology names the edits. The model does not.
+[[handlers]]
+name = "parse-edits"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "edits.drafted", "--", "jq", "-c", '''
+  ((.tool_calls[0].arguments.edits? // []) | if type == "array" then . else [] end) as $raw
+  | ([$raw[] | select(type == "object" and (.rule | type == "string" and length > 0))][0:3]
+     | to_entries
+     | map({id: "e\(.key + 1)", hypothesis: (.value.hypothesis // null), rule: .value.rule[0:600]})) as $edits
+  | select($edits | length > 0)
+  | .context + {edits: $edits, edit_ids: [$edits[].id]}
+''']
+subscribes = ["edits.drafted"]
+publishes = ["edits.proposed", "task.failed.parse-edits"]
+
+[[handlers]]
+name = "reject-edits"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "edits.drafted", "--", "jq", "-c", '''
+  ((.tool_calls[0].arguments.edits? // []) | if type == "array" then . else [] end) as $raw
+  | [$raw[] | select(type == "object" and (.rule | type == "string" and length > 0))] as $edits
+  | select($edits | length == 0)
+  | .context + {reply: {text, tool_calls}}
+''']
+subscribes = ["edits.drafted"]
+publishes = ["edits.malformed", "task.failed.reject-edits"]
+
+# Probe. Three subscribers each take one edit, so the three executions run
+# at once. Each probe harness is the round's harness plus one rule.
+[[handlers]]
+name = "request-probe-1"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "edits.proposed", "--", "jq", "-c", '''
+  .edits[0] as $e | select($e != null) | . as $f
+  | . + {exec: {id: "r\(.round)-\($e.id)", role: "probe", edit: $e.id,
+      harness: (.harness | .rules += [{text: $e.rule, origin: {task: $f.task, round: $f.round, edit: $e.id}}])}}
+''']
+subscribes = ["edits.proposed"]
+publishes = ["execution.requested", "fault.request-probe-1"]
+
+[[handlers]]
+name = "request-probe-2"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "edits.proposed", "--", "jq", "-c", '''
+  .edits[1] as $e | select($e != null) | . as $f
+  | . + {exec: {id: "r\(.round)-\($e.id)", role: "probe", edit: $e.id,
+      harness: (.harness | .rules += [{text: $e.rule, origin: {task: $f.task, round: $f.round, edit: $e.id}}])}}
+''']
+subscribes = ["edits.proposed"]
+publishes = ["execution.requested", "fault.request-probe-2"]
+
+[[handlers]]
+name = "request-probe-3"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "edits.proposed", "--", "jq", "-c", '''
+  .edits[2] as $e | select($e != null) | . as $f
+  | . + {exec: {id: "r\(.round)-\($e.id)", role: "probe", edit: $e.id,
+      harness: (.harness | .rules += [{text: $e.rule, origin: {task: $f.task, round: $f.round, edit: $e.id}}])}}
+''']
+subscribes = ["edits.proposed"]
+publishes = ["execution.requested", "fault.request-probe-3"]
+
+# Wait for exactly the probes this proposal named. A probe that fails still
+# reports, so a timeout means something outside the task broke.
+[[handlers]]
+name = "join-probes"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = [
+  "-s", "probe.observed", "--state", "./state/probes.db",
+  "--key", ".run", "--key", ".task", "--key", ".round", "--item-key", ".exec.edit",
+  "--arm-on", "edits.proposed", "--expect-items-field", ".edit_ids",
+  "--timeout-ms", "240000",
+  "--publish-as", "probes.closed", "--timeout-as", "probes.partial",
+  "--late-as", "probes.late", "--conflict-as", "probes.conflict",
+  "--error-as", "fault.join-probes",
+]
+subscribes = ["probe.observed", "edits.proposed"]
+publishes = ["probes.closed", "probes.partial", "probes.late", "probes.conflict", "fault.join-probes"]
+
+# Compose. A probe that never reported is shown as not observed, and
+# apply-composition refuses to adopt its rule.
+[[handlers]]
+name = "prompt-composer"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "probes.closed", "-s", "probes.partial", "--", "jq", "-c",
+  "--rawfile", "instructions", "prompts/compose.txt", '''
+  .join.results as $results
+  | [.edits[] | . as $e
+     | {edit: .id, rule, observed: ([$results[] | select(.exec.edit == $e.id) | .behavior] | .[0])}] as $experiments
+  | {run, task, round, max_rounds, requirement, harness, improvement, history, stalled, baseline,
+     experiments: $experiments}
+  | {messages: [
+       {role: "system", content: $instructions},
+       {role: "user", content: (
+          "THE TASK\n" + .requirement
+          + "\n\nBASELINE RUN\n" + (.baseline.behavior | del(.config) | tojson)
+          + ([.experiments[]
+              | "\n\nEXPERIMENT \(.edit)\nRule added: \(.rule)\nIts run: "
+                + (.observed | if . == null then "not observed" else (del(.config) | tojson) end)]
+             | join("")))}],
+     tools: [{name: "compose_harness", description: "Record a decision for every experiment.",
+       input_schema: {type: "object", required: ["decisions"], additionalProperties: false,
+         properties: {decisions: {type: "array",
+           items: {type: "object", required: ["edit", "adopt", "evidence"], additionalProperties: false,
+             properties: {
+               edit: {type: "string", description: "The experiment id, for example e1."},
+               adopt: {type: "boolean"},
+               evidence: {type: "string", description: "The observed difference from the baseline."}}}}}}}],
+     tool_choice: {tool: "compose_harness"},
+     sampling: {temperature: 0},
+     context: .}
+''']
+subscribes = ["probes.closed", "probes.partial"]
+publishes = ["composition.requested", "task.failed.prompt-composer"]
+
+[[handlers]]
+name = "compose-harness"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "composition.requested", "--provider", "openai-compatible",
+        "--base-url", "http://127.0.0.1:18892/v1", "--model", "gemma4", "--max-tokens", "1500"]
+subscribes = ["composition.requested"]
+publishes = ["composition.drafted", "task.failed.compose"]
+
+# Only a rule whose probe was observed can be adopted, and it is adopted in
+# the exact words that were run. The round is appended to the task's history,
+# which is the evidence lessons must cite.
+[[handlers]]
+name = "apply-composition"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "composition.drafted", "--", "jq", "-c", '''
+  .context as $c
+  | ((.tool_calls[0].arguments.decisions? // []) | if type == "array" then . else [] end
+     | map(select(type == "object"))) as $decisions
+  | select($decisions | length > 0)
+  | [$c.experiments[] | . as $x
+     | ([$decisions[] | select(.edit == $x.edit)] | .[0]) as $d
+     | {edit: $x.edit, rule: $x.rule,
+        digest: ($x.observed.digest // "not observed"),
+        adopted: ($d.adopt == true and $x.observed != null),
+        evidence: ($d.evidence // null)}] as $experiments
+  | $c | del(.experiments)
+  | . + {history: (.history + [{round, harness_id: .baseline.harness_id,
+                                baseline: .baseline.behavior.digest, experiments: $experiments}]),
+         next_harness: (.harness | .rules += [$experiments[] | select(.adopted)
+           | {text: .rule, origin: {task: $c.task, round: $c.round, edit: .edit}}])}
+''']
+subscribes = ["composition.drafted"]
+publishes = ["harness.composed", "task.failed.apply-composition"]
+
+[[handlers]]
+name = "reject-composition"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "composition.drafted", "--", "jq", "-c", '''
+  ((.tool_calls[0].arguments.decisions? // []) | if type == "array" then . else [] end
+   | map(select(type == "object"))) as $decisions
+  | select($decisions | length == 0)
+  | .context + {reply: {text, tool_calls}}
+''']
+subscribes = ["composition.drafted"]
+publishes = ["composition.malformed", "task.failed.reject-composition"]
+
+# Three subscribers read the composition. Exactly one produces an event.
+# A changed harness goes round again, starting with a fresh run.
+[[handlers]]
+name = "adopted-some"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "harness.composed", "--", "jq", "-c", '''
+  select(any(.history[-1].experiments[]; .adopted))
+  | {run, task, round: (.round + 1), max_rounds, requirement, harness: .next_harness, improvement, history,
+     stalled: 0}
+''']
+subscribes = ["harness.composed"]
+publishes = ["harness.refined", "task.failed.adopted-some"]
+
+# One round that changed nothing earns one more set of proposals against the
+# same run. The proposer is shown what was already tried.
+[[handlers]]
+name = "stalled-once"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "harness.composed", "--", "jq", "-c", '''
+  select(any(.history[-1].experiments[]; .adopted) | not)
+  | select(.stalled == 0 and .round + 1 < .max_rounds)
+  | {run, task, round: (.round + 1), max_rounds, requirement, harness, improvement, history, baseline,
+     stalled: 1}
+''']
+subscribes = ["harness.composed"]
+publishes = ["round.opened", "task.failed.stalled-once"]
+
+# Two rounds running without an adopted edit, or no rounds left: nothing more
+# to try. The run already observed is the final one.
+[[handlers]]
+name = "adopted-none"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "harness.composed", "--", "jq", "-c", '''
+  select(any(.history[-1].experiments[]; .adopted) | not)
+  | select((.stalled == 0 and .round + 1 < .max_rounds) | not)
+  | {run, task, round, requirement, harness, improvement, history, settled_by: "no-edit-adopted",
+     final: {harness_id: .baseline.harness_id, behavior: .baseline.behavior}}
+''']
+subscribes = ["harness.composed"]
+publishes = ["task.settled", "task.failed.adopted-none"]
+
+# ---------------------------------------------------------------------------
+# Harnessing level: what this task taught, kept for the next one
+# ---------------------------------------------------------------------------
+
+[[handlers]]
+name = "prompt-distiller"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "task.settled", "--", "jq", "-c", "--rawfile", "instructions", "prompts/distill.txt", '''
+  {messages: [
+     {role: "system", content: $instructions},
+     {role: "user", content: (
+        "THE TASK\n" + .requirement
+        + "\n\nREFINEMENT RECORD\n"
+        + ([.history[] | {round, baseline_run: .baseline,
+             experiments: [.experiments[] | {edit, rule, adopted, its_run: .digest, evidence}]}]
+           | tojson)
+        + "\n\nFINAL RUN\n" + .final.behavior.digest)}],
+   tools: [{name: "record_lessons", description: "Name the adopted rules to keep as lessons.",
+     input_schema: {type: "object", required: ["lessons"], additionalProperties: false,
+       properties: {lessons: {type: "array",
+         items: {type: "object", required: ["round", "edit", "reason"], additionalProperties: false,
+           properties: {
+             round: {type: "integer", description: "Round of the adopted experiment."},
+             edit: {type: "string", description: "Edit id of that experiment, for example e2."},
+             reason: {type: "string", description: "Why the rule applies beyond this task."}}}}}}}],
+   tool_choice: {tool: "record_lessons"},
+   sampling: {temperature: 0},
+   context: .}
+''']
+subscribes = ["task.settled"]
+publishes = ["lessons.requested", "task.failed.prompt-distiller"]
+
+[[handlers]]
+name = "distill-lessons"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s", "lessons.requested", "--provider", "openai-compatible",
+        "--base-url", "http://127.0.0.1:18892/v1", "--model", "gemma4", "--max-tokens", "1500"]
+subscribes = ["lessons.requested"]
+publishes = ["lessons.drafted", "task.failed.distill"]
+
+# A lesson is an adopted rule, word for word as it was run. The model only
+# chooses which ones to keep. A choice that names no adopted experiment of
+# this task is dropped. The contrast the experiment showed is stored with it.
+[[handlers]]
+name = "check-lessons"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "lessons.drafted", "--", "jq", "-c", '''
+  .context as $c
+  | [$c.history[] | . as $h | .experiments[] | select(.adopted)
+     | {round: $h.round, edit, rule, before: $h.baseline, after: .digest}] as $adopted
+  | ((.tool_calls[0].arguments.lessons? // []) | if type == "array" then . else [] end
+     | map(select(type == "object"))) as $drafted
+  | ([$drafted[] | ((.round | tonumber?) // -1) as $round | ((.edit // "") | tostring | ascii_downcase) as $edit
+      | ([$adopted[] | select(.round == $round and .edit == $edit)] | .[0]) as $support
+      | {origin: {task: $c.task, round: $round, edit: $edit}, reason: (.reason // null),
+         supported: ($support != null), text: ($support.rule // null),
+         evidence: ($support | if . == null then null else {before, after} end)}]
+     | unique_by(.origin) | sort_by([.origin.round, .origin.edit])) as $checked
+  | [$c.improvement.lessons[].text] as $known
+  | $c + {
+      lessons: $checked,
+      improvement_next: {
+        revision: ($c.improvement.revision + 1),
+        lessons: ($c.improvement.lessons
+          + [$checked[] | select(.supported and (.text | IN($known[]) | not)) | {text, origin, evidence}]),
+        adopted: ($c.improvement.adopted + [{
+          task: $c.task, run: $c.run, harness_id: $c.final.harness_id, settled_by: $c.settled_by,
+          rules: [$c.harness.rules[].text], final_run: $c.final.behavior.digest}])}}
+''']
+subscribes = ["lessons.drafted"]
+publishes = ["lessons.checked", "task.failed.check-lessons"]
+
+# The improvement file is the only state that outlives a run. It is replaced
+# whole, and every revision is announced.
+[[handlers]]
+name = "store-improvement"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "lessons.checked", "--", "bash", "-c", '''
+  p=$(cat)
+  jq .improvement_next <<< "$p" > state/improvement.json.new \
+    && mv state/improvement.json.new state/improvement.json \
+    && jq -c '{run, task, settled_by, final_run: .final.behavior.digest,
+               revision: .improvement_next.revision,
+               kept: [.improvement_next.lessons[].text],
+               harnesses: (.improvement_next.adopted | length)}' <<< "$p"
+''']
+subscribes = ["lessons.checked"]
+publishes = ["improvement.revised", "task.failed.store-improvement"]
+
+# ---------------------------------------------------------------------------
+# Closing a task, whichever way it ended
+# ---------------------------------------------------------------------------
+
+[[handlers]]
+name = "abandon-task"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "task.failed.*", "-s", "edits.malformed", "-s", "composition.malformed", "--", "jq", "-c", '''
+  (.context // .) as $f
+  | {run: $f.run, task: ($f.task // $f.id), round: $f.round,
+     abandoned_on: env.EMERGENT_MESSAGE_TYPE, error: (.error // null)}
+''']
+subscribes = ["task.failed.*", "edits.malformed", "composition.malformed"]
+publishes = ["task.abandoned", "fault.abandon-task"]
+
+# This is the harnessing-level feedback edge: the ack that releases the next
+# task carries nothing, but the file that task is assembled from has changed.
+[[handlers]]
+name = "close-task"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "improvement.revised", "-s", "task.abandoned", "--", "jq", "-c", '''
+  {id: .task, closed_by: env.EMERGENT_MESSAGE_TYPE}
+''']
+subscribes = ["improvement.revised", "task.abandoned"]
+publishes = ["task.closed", "fault.close-task"]
+
+# ---------------------------------------------------------------------------
+# What a person watches
+# ---------------------------------------------------------------------------
+
+[[sinks]]
+name = "narrate"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s", "task.opened", "-s", "harness.assembled", "-s", "baseline.observed",
+        "-s", "edits.proposed", "-s", "probe.observed", "-s", "harness.composed",
+        "-s", "harness.refined", "-s", "task.settled", "-s", "lessons.checked",
+        "-s", "improvement.revised", "-s", "task.abandoned", "-s", "tasks.finished",
+        "--", "jq", "-r", '''
+  {
+    "task.opened": "\n== task \(.id), up to \(.max_rounds) refinement round(s)",
+    "harness.assembled": "   start: seed + \(.harness.rules | length) lesson(s), improvement revision \(.improvement.revision)",
+    "baseline.observed": "   round \(.round) run     [\(.exec.harness.id)] \(.behavior.digest)",
+    "edits.proposed": ("   round \(.round) propose\n" + ([.edits[]? | "      \(.id): \(.rule)"] | join("\n"))),
+    "probe.observed": "   round \(.round) probe \(.exec.edit)  [\(.exec.harness.id)] \(.behavior.digest)",
+    "harness.composed": ("   round \(.round) compose\n" + ([.history[-1].experiments[]?
+        | "      \(.edit) \(if .adopted then "ADOPT " else "reject" end)  \(.evidence)"] | join("\n"))),
+    "harness.refined": "   harness refined: \(.harness.rules | length) rule(s), entering round \(.round)",
+    "task.settled": "   settled by \(.settled_by): \(.final.behavior.digest)",
+    "lessons.checked": ("   lessons\n" + ([.lessons[]?
+        | "      \(if .supported then "KEEP" else "DROP" end) (round \(.origin.round) \(.origin.edit)): \(.text // .reason)"] | join("\n"))),
+    "improvement.revised": "   improvement revision \(.revision): \(.kept | length) lesson(s), \(.harnesses) adopted harness(es)",
+    "task.abandoned": "   ABANDONED on \(.abandoned_on): \(.error)",
+    "tasks.finished": "\n== all tasks closed"
+  }[env.EMERGENT_MESSAGE_TYPE]
+''']
+subscribes = ["task.opened", "harness.assembled", "baseline.observed", "edits.proposed",
+              "probe.observed", "harness.composed", "harness.refined", "task.settled",
+              "lessons.checked", "improvement.revised", "task.abandoned", "tasks.finished"]
+
+# Every failure topic ends here at least. Nothing fails silently.
+[[sinks]]
+name = "log-problems"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s", "fault.*", "-s", "task.failed.*", "-s", "execution.failed.*",
+        "-s", "trial.unreadable", "-s", "candidate.unparseable",
+        "-s", "edits.malformed", "-s", "composition.malformed",
+        "-s", "probes.partial", "-s", "probes.late", "-s", "probes.conflict",
+        "-s", "tasks.read-failed", "-s", "tasks.rejected", "-s", "task.timed-out",
+        "--", "jq", "-c", '''
+  {problem: env.EMERGENT_MESSAGE_TYPE, task: ((.context // .).task // null),
+   exec: ((.context // .).exec.id // null), error: (.error // .reason // .join.missing // null)}
+''']
+subscribes = ["fault.*", "task.failed.*", "execution.failed.*",
+              "trial.unreadable", "candidate.unparseable",
+              "edits.malformed", "composition.malformed",
+              "probes.partial", "probes.late", "probes.conflict",
+              "tasks.read-failed", "tasks.rejected", "task.timed-out"]

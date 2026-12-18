@@ -41,6 +41,10 @@ emergent marketplace install exec-source exec-handler exec-sink join-handler tim
 emergent --config ./config/examples/durable-handlers/emergent.toml
 ```
 
+### [recursive-harness/](recursive-harness/)
+
+A model writes an `emergent.toml` from a plain requirement, and the topology improves the model's instructions from what each written config does when it runs in a sandbox. It proposes three one-rule edits, reruns the task once per edit, keeps the rules whose run was better, and stores lessons that later tasks start from. Needs `bwrap`, `sqlite3`, `jq` and an OpenAI-compatible model server. See the [walkthrough](recursive-harness/README.md).
+
 ### basic-pipeline.toml
 
 Runs `date` every 3 seconds, pipes through `jq` to add a field, pretty-prints the result. Includes the topology viewer on port 8009 for a live visualization of the dataflow.

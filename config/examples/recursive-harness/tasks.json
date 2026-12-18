@@ -1,0 +1,17 @@
+[
+  {
+    "id": "stamped-clock",
+    "max_rounds": 3,
+    "requirement": "Every second, read the current Unix time in whole seconds with `date +%s`. For each reading publish an event named `time.stamped` whose payload is a JSON object with exactly two fields: `epoch`, the reading as a number, and `parity`, the string \"even\" or \"odd\". Print every `time.stamped` payload to the console."
+  },
+  {
+    "id": "parity-router",
+    "max_rounds": 3,
+    "requirement": "Every second, read the current Unix time in whole seconds with `date +%s`. Publish each reading on exactly one of two events: `reading.even` when the number is even and `reading.odd` when it is odd. The payload of both is a JSON object with exactly one field, `value`, holding the reading as a number. Print every `reading.even` and `reading.odd` payload to the console."
+  },
+  {
+    "id": "countdown",
+    "max_rounds": 3,
+    "requirement": "Run once, starting from the number 3. Publish an event named `count.changed` with payload {\"n\": 3}, then keep publishing `count.changed` with `n` one lower each time until `n` is 0. When `n` reaches 0, publish one event named `count.finished` with payload {\"n\": 0} and publish nothing more. Print every `count.changed` and `count.finished` payload to the console."
+  }
+]
