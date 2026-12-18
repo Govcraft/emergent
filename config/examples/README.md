@@ -24,7 +24,7 @@ the MCP server with a local client and synthetic input.
 
 Run a local Python 3 tracker, subscribe to its MCP events and write an alert
 when two distinct issues arrive in one minute. Follow the
-[walkthrough](../../docs/primitives/mcp-events.md) to install the three primitives
+[walkthrough](../../docs/primitives/mcp-events.md) to install the four primitives
 and inspect the result.
 
 ### [calendar-agent/](calendar-agent/)

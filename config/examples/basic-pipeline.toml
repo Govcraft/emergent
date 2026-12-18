@@ -1,7 +1,9 @@
 # Basic Pipeline: exec-source → exec-handler → exec-sink
 #
-# Runs `date` every 3 seconds, pipes through jq to transform,
-# then pretty-prints the result with topology viewer.
+# Runs `date` every 3 seconds, adds a field with jq and pretty-prints the
+# result. The topology viewer shows the dataflow on port 8009. This is a
+# straight pipeline on purpose: it shows the three primitive kinds and
+# nothing else.
 #
 # Prerequisites:
 #   emergent marketplace install exec-source exec-handler exec-sink topology-viewer
@@ -12,25 +14,28 @@
 [engine]
 name = "basic-pipeline"
 socket_path = "auto"
+enforce_declarations = "strict"
 
+# exec-source publishes stdout, stderr and the exit status, in that order.
 [[sources]]
 name = "ticker"
 path = "~/.local/share/emergent/primitives/bin/exec-source"
 args = ["--command", "date", "--interval", "3000"]
-publishes = ["exec.output"]
+publishes = ["time.read", "time.stderr", "time.exited"]
 
 [[handlers]]
-name = "transform"
+name = "add-field"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s", "exec.output", "--publish-as", "data.transformed", "--", "jq", "-c", ". + {transformed: true}"]
-subscribes = ["exec.output"]
-publishes = ["data.transformed"]
+args = ["-s", "time.read", "--", "jq", "-c", ". + {transformed: true}"]
+subscribes = ["time.read"]
+publishes = ["data.transformed", "transform.failed"]
 
+# Print each result, and any failure, as indented JSON.
 [[sinks]]
 name = "printer"
 path = "~/.local/share/emergent/primitives/bin/exec-sink"
-args = ["-s", "data.transformed", "--", "jq", "."]
-subscribes = ["data.transformed"]
+args = ["-s", "data.transformed", "-s", "time.stderr", "-s", "transform.failed", "--", "jq", "."]
+subscribes = ["data.transformed", "time.stderr", "transform.failed"]
 
 [[sinks]]
 name = "topology"
