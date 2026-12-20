@@ -46,3 +46,10 @@ Thumbs.db
 !skills/
 !skills/**/*.md
 node_modules/
+
+# .NET SDK, tests and published file-based apps
+/sdks/csharp/**/bin/
+/sdks/csharp/**/obj/
+/sdks/csharp/**/TestResults/
+/sdks/csharp/artifacts/
+/config/examples/csharp/artifacts/
