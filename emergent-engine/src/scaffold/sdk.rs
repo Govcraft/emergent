@@ -5,16 +5,26 @@
 //! template lets it rot: the Rust templates asked for `emergent-client = "0.3"`
 //! long after the SDK reached 0.13, so every scaffolded crate failed to build.
 //!
-//! [`SDK_VERSION`] is therefore taken from the `emergent-client` crate the
-//! engine itself links against, and the templates render their requirement
-//! from it. The engine crate's own `CARGO_PKG_VERSION` is a different number
-//! and would be the wrong source. The Python, TypeScript and C# SDKs ship in
-//! lockstep with the Rust one, which `tests/scaffold_sdk_version.rs` checks.
+//! Rust, Python and TypeScript follow the linked `emergent-client` version.
+//! NuGet can ship a C# patch independently. `tests/scaffold_sdk_version.rs`
+//! checks each generated requirement against the corresponding SDK manifest.
 
 use crate::scaffold::messages::Language;
 
 /// The Emergent SDK version this engine was built against.
 pub const SDK_VERSION: &str = emergent_client::VERSION;
+
+/// NuGet version declared by `sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj`.
+pub const CSHARP_SDK_VERSION: &str = "0.18.1";
+
+/// Select the SDK release before formatting the dependency for its template.
+pub(super) fn scaffold_requirement(language: Language) -> String {
+    let version = match language {
+        Language::CSharp => CSHARP_SDK_VERSION,
+        Language::Rust | Language::Python | Language::TypeScript => SDK_VERSION,
+    };
+    sdk_requirement(language, version)
+}
 
 /// Splits a plain `MAJOR.MINOR.PATCH` release into its `MAJOR.MINOR` prefix.
 ///

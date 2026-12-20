@@ -5,9 +5,10 @@ when a primitive needs a .NET library, state between events or a persistent
 connection. The engine starts the program once. Your code handles events
 while Emergent controls routing and supervision.
 
-[Run the three-file example](../../config/examples/csharp/README.md) with
-the package from this checkout. It requires no published version of
-`Govcraft.Emergent` and no marketplace binaries.
+[Install the engine](../getting-started.md#1-install-the-engine), then
+[run the three-file example](../../config/examples/csharp/README.md) using
+[Govcraft.Emergent on NuGet](https://www.nuget.org/packages/Govcraft.Emergent).
+The example also shows how to test a local build.
 
 ## Set up on Linux, macOS or WSL 2
 
@@ -33,11 +34,12 @@ emergent scaffold -l csharp -t handler -n normalize_orders -S order.placed -p or
 
 The command generates `normalize_orders/main.cs` and prints the TOML for
 that file. The source and sink templates use `-t source` and `-t sink`.
-The inline `#:package` directive selects the SDK version that the engine was
-built with.
+The inline `#:package` directive selects the C# SDK version for this
+template. The NuGet package can take patch releases independently of
+the engine.
 
 To use a local SDK build, pack the checkout as shown in the
-[example instructions](../../config/examples/csharp/README.md). Run the
+[example instructions](../../config/examples/csharp/README.md#run-from-this-checkout). Run the
 scaffold command in that example directory to inherit its local package
 source, or point the build at your local feed. To test against a project
 in the same checkout, you can also replace the package directive with
@@ -73,7 +75,7 @@ and waits for the broker. For a continuous feed, honor the stop token when
 waiting for the next input.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 using System.Text.Json.Nodes;
@@ -96,7 +98,7 @@ into new publications and uses the input's ID as their `causation_id`.
 The example keeps the payload unchanged.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -112,7 +114,7 @@ when publishing native binaries.
 
 ```csharp
 #:property PublishAot=false
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -132,7 +134,7 @@ consumes the matching `system.shutdown` and ends the subscription. A
 `system.shutdown.requested` event can still reach the callback.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -146,7 +148,7 @@ await Sink.RunAsync((message, stop) =>
 ## Use a connection directly
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 

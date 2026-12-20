@@ -26,7 +26,7 @@ ID. The handler takes its subscriptions and its single output from the
 topology and carries the triggering message's trace into the result.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 using System.Text.Json.Serialization;

@@ -271,7 +271,9 @@ A release is not ready until the docs describe what it ships. Green CI and close
 # 1. SDK version: bump the workspace version in Cargo.toml (emergent-client
 #    inherits it), sdks/py/pyproject.toml, sdks/ts/deno.json and
 #    sdks/ts/package.json. Update <Version> in sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj
-#    and the #:package Govcraft.Emergent@ pins in C# examples, checks and docs.
+#    and CSHARP_SDK_VERSION in emergent-engine/src/scaffold/sdk.rs. Refresh
+#    the #:package Govcraft.Emergent@ pins in C# examples, checks and docs
+#    and the example download URL in config/examples/csharp/README.md.
 #    Two constants repeat it and each has a test that
 #    fails when it drifts: `Version` in sdks/go/emergent.go and `__version__`
 #    in sdks/py/emergent/__init__.py. Refresh sdks/py/uv.lock with `uv lock`.
@@ -327,7 +329,11 @@ For a Rust SDK retry, dispatch `release.yml` on `main` with the existing
 `sdk_tag` as above. The workflow checks out that tag and verifies its version.
 To retry the engine publication, rerun the failed job on the engine tag.
 The Python, TypeScript, Go and C# workflows accept a manual `workflow_dispatch` on their SDK tags.
-The engine and the SDKs each carry their own version field, and from 0.14.0 they share one number (the engine went from 0.10.10 straight to 0.14.0 to line up with the SDKs). A `v0.11.0` engine tag and GitHub release exist from March 2026 and belong to no release line; leave them alone.
+The engine and SDKs share a release line from 0.14.0. The C# package
+can take an independent patch. For a C# patch, update its version and
+the pins above, run the scaffold and C# tests, and push only its SDK tag.
+The engine went from 0.10.10 straight to 0.14.0. Leave the unrelated
+March 2026 `v0.11.0` tag and GitHub release alone.
 
 ### Step 2: Release emergent-primitives
 

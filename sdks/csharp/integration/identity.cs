@@ -1,4 +1,4 @@
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 #:package NSec.Cryptography@26.4.0
 
 using Govcraft.Emergent;
