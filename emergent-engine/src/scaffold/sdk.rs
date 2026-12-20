@@ -8,7 +8,7 @@
 //! [`SDK_VERSION`] is therefore taken from the `emergent-client` crate the
 //! engine itself links against, and the templates render their requirement
 //! from it. The engine crate's own `CARGO_PKG_VERSION` is a different number
-//! and would be the wrong source. The Python and TypeScript SDKs ship in
+//! and would be the wrong source. The Python, TypeScript and C# SDKs ship in
 //! lockstep with the Rust one, which `tests/scaffold_sdk_version.rs` checks.
 
 use crate::scaffold::messages::Language;
@@ -84,6 +84,8 @@ pub fn sdk_requirement(language: Language, version: &str) -> String {
         Language::Rust => cargo_requirement(version),
         Language::Python => python_requirement(version),
         Language::TypeScript => jsr_requirement(version),
+        // File-based apps use a NuGet version in the inline #:package directive.
+        Language::CSharp => version.to_string(),
     }
 }
 
@@ -132,6 +134,11 @@ mod tests {
         assert_eq!(sdk_requirement(Language::Rust, "0.13.1"), "0.13");
         assert_eq!(sdk_requirement(Language::Python, "0.13.1"), "~=0.13.1");
         assert_eq!(sdk_requirement(Language::TypeScript, "0.13.1"), "^0.13.1");
+        assert_eq!(sdk_requirement(Language::CSharp, "0.13.1"), "0.13.1");
+        assert_eq!(
+            sdk_requirement(Language::CSharp, "0.14.0-rc.1"),
+            "0.14.0-rc.1"
+        );
     }
 
     #[test]

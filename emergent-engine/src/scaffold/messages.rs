@@ -16,6 +16,8 @@ pub enum Language {
     Rust,
     TypeScript,
     Python,
+    /// A C# file-based app for the .NET 10 SDK or later.
+    CSharp,
 }
 
 impl Language {
@@ -26,6 +28,7 @@ impl Language {
             Self::Rust => "rust",
             Self::TypeScript => "typescript",
             Self::Python => "python",
+            Self::CSharp => "csharp",
         }
     }
 }
@@ -44,8 +47,9 @@ impl std::str::FromStr for Language {
             "rust" | "rs" => Ok(Self::Rust),
             "typescript" | "ts" => Ok(Self::TypeScript),
             "python" | "py" => Ok(Self::Python),
+            "csharp" | "cs" | "c#" => Ok(Self::CSharp),
             _ => Err(format!(
-                "Unknown language: {s}. Valid options: rust, typescript, python"
+                "Unknown language: {s}. Valid options: rust, typescript, python, csharp"
             )),
         }
     }

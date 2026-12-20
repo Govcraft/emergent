@@ -152,6 +152,10 @@ mod tests {
         assert_eq!("ts".parse::<Language>().ok(), Some(Language::TypeScript));
         assert_eq!("python".parse::<Language>().ok(), Some(Language::Python));
         assert_eq!("py".parse::<Language>().ok(), Some(Language::Python));
+        for spelling in ["csharp", "cs", "C#"] {
+            assert_eq!(spelling.parse::<Language>().ok(), Some(Language::CSharp));
+        }
+        assert_eq!(Language::CSharp.as_str(), "csharp");
         assert!("invalid".parse::<Language>().is_err());
     }
 

@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::scaffold::handler::{AllTemplatesRendered, TemplateRenderedMessage};
 use crate::scaffold::messages::{Language, PrimitiveType, ScaffoldComplete};
 use crate::scaffold::outcome::{TemplateFailure, scaffold_error};
+use crate::scaffold::templates::CSHARP_FILE;
 
 /// State for the file writer sink actor.
 #[derive(Default, Clone, Debug)]
@@ -175,7 +176,9 @@ pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
                 );
                 println!("\nNext steps:");
                 println!("  1. Build your primitive:");
-                println!("     cd {}", output_dir.display());
+                if language != Language::CSharp {
+                    println!("     cd {}", output_dir.display());
+                }
                 match language {
                     Language::Rust => println!("     cargo build --release"),
                     Language::Python => {
@@ -185,6 +188,13 @@ pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
                         println!(
                             "     deno install    # pre-resolve dependencies and generate lockfile"
                         );
+                    }
+                    Language::CSharp => {
+                        // Build from the same directory the TOML snippet runs
+                        // in. Restore can take longer than the startup deadline.
+                        let app = output_dir.join(CSHARP_FILE);
+                        let quoted = app.display().to_string().replace('\'', "'\\''");
+                        println!("     dotnet build '{quoted}'  # rebuild after editing the file");
                     }
                 }
 
@@ -287,23 +297,34 @@ fn format_config_snippet(
                 "[\"run\", \"--allow-env\", \"--allow-read\", \"--allow-write\", \"--allow-net=unix\", \"{output_dir_str}/main.ts\"]"
             ),
         ),
+        Language::CSharp => {
+            // --file selects the app even when a .csproj exists in the cwd.
+            let app = output_dir.join(CSHARP_FILE);
+            let args =
+                toml::Value::from(vec!["run", "--file", &app.to_string_lossy(), "--no-build"]);
+            (resolve_interpreter_path("dotnet"), args.to_string())
+        }
     };
 
     let mut lines = Vec::new();
     lines.push(format!("[[{section}]]"));
     lines.push(format!("name = \"{name}\""));
-    lines.push(format!("path = \"{path}\""));
+    lines.push(format!("path = {}", toml::Value::String(path)));
     lines.push(format!("args = {args}"));
     lines.push(String::from("enabled = true"));
 
     if !subscribes.is_empty() {
-        let subs: Vec<String> = subscribes.iter().map(|s| format!("\"{s}\"")).collect();
-        lines.push(format!("subscribes = [{}]", subs.join(", ")));
+        lines.push(format!(
+            "subscribes = {}",
+            toml::Value::from(subscribes.to_vec())
+        ));
     }
 
     if !publishes.is_empty() {
-        let pubs: Vec<String> = publishes.iter().map(|p| format!("\"{p}\"")).collect();
-        lines.push(format!("publishes = [{}]", pubs.join(", ")));
+        lines.push(format!(
+            "publishes = {}",
+            toml::Value::from(publishes.to_vec())
+        ));
     }
 
     lines.join("\n")

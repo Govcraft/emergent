@@ -1,0 +1,10 @@
+#:package Govcraft.Emergent@{{ sdk_requirement }}
+
+using Govcraft.Emergent;
+
+// {{ description }}
+await Sink.RunAsync((message, cancellationToken) =>
+{
+    Console.WriteLine(message.Payload.GetRawText());
+    return Task.CompletedTask;
+});

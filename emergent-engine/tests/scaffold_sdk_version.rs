@@ -171,7 +171,27 @@ fn the_typescript_manifest_requires_the_typescript_sdk_in_this_tree() {
 }
 
 #[test]
-fn the_three_sdks_ship_the_same_version() {
+fn the_csharp_file_based_apps_reference_the_sdk_in_this_tree() {
+    let project = read_repo_file("sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj");
+    let version = format!("<Version>{RUST_SDK_VERSION}</Version>");
+    assert!(
+        project.contains(&version),
+        "the C# SDK project should declare {version}"
+    );
+    let directive = format!("#:package Govcraft.Emergent@{RUST_SDK_VERSION}");
+
+    for primitive_type in PRIMITIVES {
+        let files = render(Language::CSharp, primitive_type);
+        assert_eq!(files.len(), 1, "a C# {primitive_type} is one file");
+        let app = file(&files, "main.cs");
+        assert_eq!(app.lines().next(), Some(directive.as_str()));
+        assert!(app.contains("using Govcraft.Emergent;"));
+        assert!(!app.contains("{{"));
+    }
+}
+
+#[test]
+fn the_python_and_typescript_sdks_ship_the_rust_version() {
     // The scaffold renders every language's requirement from the Rust SDK
     // version, which only stays honest while the SDKs are released together.
     let python = toml_version(&read_repo_file("sdks/py/pyproject.toml"), "project");
