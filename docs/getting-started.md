@@ -296,7 +296,7 @@ Every component fits one of three roles:
 
 During an orderly shutdown, sources stop first, handlers drain pending work and sinks flush remaining output. A process or connection failure can still interrupt delivery.
 
-These patterns are identical across Rust, TypeScript, Python, and Go. Once you learn the model, you know it in all four languages.
+Rust, TypeScript, Python, Go and C# use the same three roles.
 
 ---
 
@@ -319,9 +319,16 @@ emergent scaffold
 
 # Or script it
 emergent scaffold -t handler -n my_filter -l python -S timer.tick -p timer.filtered
+
+# Generate a C# file with an inline NuGet dependency
+emergent scaffold -t sink -n tick_log -l csharp -S timer.tick
 ```
 
 ### Install an SDK
+
+For C#, [build and run the single-file example](../config/examples/csharp/)
+with the Linux or macOS .NET 10 SDK. On Windows, install the Linux SDK
+in the same WSL 2 distribution as Emergent.
 
 ```bash
 # TypeScript (Deno)
@@ -373,7 +380,7 @@ await runSink("my_sink", ["analysis.result"], async (msg) => {
 
 The SDK helpers (`run_source`, `run_handler`, `run_sink`) handle connection, signal handling, and graceful shutdown. You write only the business logic.
 
-See the full [SDK documentation](sdks/) for API references in all four languages.
+See the full [SDK documentation](sdks/) for API references in all five languages.
 
 ---
 
@@ -398,6 +405,6 @@ publish counters and rate limits.
 **Reference:**
 - [Configuration](configuration.md) -- All TOML options, secrets management, multi-language paths
 - [Primitives](primitives/) -- Source, Handler, and Sink reference
-- [SDKs](sdks/) -- Rust, TypeScript, Python, Go
+- [SDKs](sdks/) for Rust, TypeScript, Python, Go and C#
 
 **Start building:** identify your Sources (where does data come from?), Handlers (what processing is needed?), and Sinks (where does output go?). Start with exec primitives. Reach for custom SDK primitives only when you need persistent state, custom protocols, or high-performance processing.

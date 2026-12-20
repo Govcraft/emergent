@@ -1,7 +1,7 @@
 //! Template registry for scaffold code generation.
 //!
 //! Templates are embedded at compile time via `include_str!` and organized by:
-//! - Language (rust, typescript, python)
+//! - Language (rust, typescript, python, csharp)
 //! - Primitive type (source, handler, sink)
 //! - Filename (Cargo.toml, main.rs, etc.)
 
@@ -48,6 +48,12 @@ const PY_HANDLER_MAIN_PY: &str = include_str!("../../templates/python/handler/ma
 /// Embedded Python sink templates.
 const PY_SINK_PYPROJECT_TOML: &str = include_str!("../../templates/python/sink/pyproject.toml.j2");
 const PY_SINK_MAIN_PY: &str = include_str!("../../templates/python/sink/main.py.j2");
+
+/// C# file-based apps keep their package reference in the source file.
+pub(super) const CSHARP_FILE: &str = "main.cs";
+const CSHARP_SOURCE: &str = include_str!("../../templates/csharp/source/main.cs.j2");
+const CSHARP_HANDLER: &str = include_str!("../../templates/csharp/handler/main.cs.j2");
+const CSHARP_SINK: &str = include_str!("../../templates/csharp/sink/main.cs.j2");
 
 /// Template key combining language, primitive type, and filename.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -219,6 +225,15 @@ impl TemplateRegistry {
             vec!["pyproject.toml", "main.py"],
         );
 
+        for (kind, body) in [
+            (PrimitiveType::Source, CSHARP_SOURCE),
+            (PrimitiveType::Handler, CSHARP_HANDLER),
+            (PrimitiveType::Sink, CSHARP_SINK),
+        ] {
+            templates.insert(TemplateKey::new(Language::CSharp, kind, CSHARP_FILE), body);
+            files_by_type.insert((Language::CSharp, kind), vec![CSHARP_FILE]);
+        }
+
         Self {
             templates,
             files_by_type,
@@ -332,12 +347,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_registry_has_rust_templates() {
+    fn test_registry_has_all_languages() {
         let registry = TemplateRegistry::new();
 
         assert!(registry.has_language(Language::Rust));
         assert!(registry.has_language(Language::TypeScript));
         assert!(registry.has_language(Language::Python));
+        assert!(registry.has_language(Language::CSharp));
     }
 
     #[test]

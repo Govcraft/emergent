@@ -275,6 +275,29 @@ subscribes = ["monitor.metric", "normalize.failed"]
 
 Use these when you need **persistent state**, **complex computation**, or **custom protocols**.
 
+### C# stateful handler
+
+Use a direct SDK primitive for an accumulator. Declare the input topic in
+`subscribes` and one output such as `sample.counted` in `publishes`. This
+counter lasts for one process lifetime.
+
+```csharp
+#:package Govcraft.Emergent@0.18.0
+
+using Govcraft.Emergent;
+using System.Text.Json.Nodes;
+
+long count = 0;
+await Handler.RunAsync((message, handler, stop) =>
+    handler.PublishAsync(new JsonObject { ["count"] = ++count }, stop));
+```
+
+Save the file as `counter.cs`. Build once using `dotnet build counter.cs`.
+On Linux, WSL 2 and macOS the engine launches the file with
+`path = "dotnet"` and `args = ["run", "--file", "counter.cs", "--no-build"]`.
+To distribute a native executable use `dotnet publish counter.cs -c Release`.
+See [C# file-based apps](sdk-api.md#c-file-based-apps) for typed payloads.
+
 ### Rust: Stateful Handler
 
 This uses the low-level loop rather than `run_handler`, because the loop owns

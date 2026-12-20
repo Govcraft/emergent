@@ -1,0 +1,24 @@
+# Run dotnet build on each .cs file first. Launch from this directory.
+[engine]
+name = "csharp-orders"
+api_port = 0
+enforce_declarations = "strict"
+
+[[sources]]
+name = "orders"
+path = "dotnet"
+args = ["run", "--file", "orders.cs", "--no-build"]
+publishes = ["order.placed"]
+
+[[handlers]]
+name = "calculate-tax"
+path = "dotnet"
+args = ["run", "--file", "calculate-tax.cs", "--no-build"]
+subscribes = ["order.placed"]
+publishes = ["order.tax-calculated"]
+
+[[sinks]]
+name = "receipt"
+path = "dotnet"
+args = ["run", "--file", "receipt.cs", "--no-build"]
+subscribes = ["order.tax-calculated"]

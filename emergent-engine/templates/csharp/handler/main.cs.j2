@@ -1,0 +1,7 @@
+#:package Govcraft.Emergent@{{ sdk_requirement }}
+
+using Govcraft.Emergent;
+
+// {{ description }}
+await Handler.RunAsync((message, handler, cancellationToken) =>
+    handler.PublishAsync({% if publishes | length > 1 %}"{{ publishes[0] }}", {% endif %}message.Payload, cancellationToken));

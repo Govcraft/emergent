@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use dialoguer::{Input, Select, theme::ColorfulTheme};
-use emergent_client::types::PrimitiveName;
+use emergent_client::types::{MessageType, PrimitiveName};
 use heck::{ToSnakeCase, ToUpperCamelCase};
 
 use crate::scaffold::messages::{Language, PrimitiveType, ScaffoldRequest, TemplateContext};
@@ -33,11 +33,14 @@ Examples:
   # Scaffold a TypeScript sink
   emergent scaffold -t sink -n my_console -l typescript -S timer.tick
 
+  # Scaffold a C# file-based app (.NET 10 or later)
+  emergent scaffold -t handler -n my_filter -l csharp -S timer.tick -p timer.filtered
+
   # Preview without writing files
   emergent scaffold -t source -n my_source --dry-run
 ")]
 pub struct ScaffoldArgs {
-    /// Language for code generation [default: rust] [values: rust, typescript, python; aliases: rs, ts, py]
+    /// Language for code generation [default: rust] [values: rust, typescript, python, csharp] [aliases: rs, ts, py, cs, c#]
     #[arg(short, long, value_name = "LANG")]
     pub language: Option<String>,
 
@@ -181,7 +184,7 @@ pub fn run_wizard(args: &ScaffoldArgs) -> Result<ScaffoldRequest, ScaffoldError>
             .parse::<Language>()
             .map_err(ScaffoldError::InvalidInput)?
     } else {
-        let languages = ["Rust", "TypeScript (Deno)", "Python"];
+        let languages = ["Rust", "TypeScript (Deno)", "Python", "C# (.NET 10+)"];
         let selection = Select::with_theme(&theme)
             .with_prompt("Select language")
             .items(&languages)
@@ -192,6 +195,7 @@ pub fn run_wizard(args: &ScaffoldArgs) -> Result<ScaffoldRequest, ScaffoldError>
             0 => Language::Rust,
             1 => Language::TypeScript,
             2 => Language::Python,
+            3 => Language::CSharp,
             _ => Language::Rust,
         }
     };
@@ -299,7 +303,7 @@ pub fn run_wizard(args: &ScaffoldArgs) -> Result<ScaffoldRequest, ScaffoldError>
             .map(PathBuf::from)?
     };
 
-    Ok(ScaffoldRequest {
+    finish_request(ScaffoldRequest {
         language,
         name,
         primitive_type,
@@ -364,7 +368,7 @@ pub fn build_from_args(args: &ScaffoldArgs) -> Result<ScaffoldRequest, ScaffoldE
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("./{name}")));
 
-    Ok(ScaffoldRequest {
+    finish_request(ScaffoldRequest {
         language,
         name,
         primitive_type,
@@ -375,6 +379,47 @@ pub fn build_from_args(args: &ScaffoldArgs) -> Result<ScaffoldRequest, ScaffoldE
         dry_run: args.dry_run,
         json_output: args.json,
     })
+}
+
+/// The C# runners take topics from TOML. Supply the wizard's defaults when
+/// flags are omitted so the printed snippet also works in scripted mode.
+fn finish_request(mut request: ScaffoldRequest) -> Result<ScaffoldRequest, ScaffoldError> {
+    if request.language != Language::CSharp {
+        return Ok(request);
+    }
+
+    if request.primitive_type == PrimitiveType::Source && !request.subscribes.is_empty() {
+        return Err(ScaffoldError::InvalidInput(
+            "a source cannot use --subscribes".to_string(),
+        ));
+    }
+    if request.primitive_type == PrimitiveType::Sink && !request.publishes.is_empty() {
+        return Err(ScaffoldError::InvalidInput(
+            "a sink cannot use --publishes".to_string(),
+        ));
+    }
+    if request.primitive_type != PrimitiveType::Source && request.subscribes.is_empty() {
+        request.subscribes.push("timer.tick".to_string());
+    }
+    for topic in &request.subscribes {
+        emergent_client::classify_topic(topic)
+            .map_err(|e| ScaffoldError::InvalidInput(e.to_string()))?;
+    }
+    if let Some(first) = request.publishes.first() {
+        // With multiple outputs the template embeds the first topic in C#
+        // source. It must be a concrete event type, never a selector.
+        MessageType::new(first.as_str()).map_err(|e| ScaffoldError::InvalidInput(e.to_string()))?;
+    } else if request.primitive_type != PrimitiveType::Sink {
+        request.publishes.push(format!("{}.output", request.name));
+    }
+    // A description belongs to a single // comment, even if supplied over
+    // multiple lines from a script.
+    request.description = request
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(request)
 }
 
 /// Build template context from a scaffold request.

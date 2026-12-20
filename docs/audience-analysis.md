@@ -64,11 +64,11 @@ People who think in Unix pipes and want lifecycle management on top.
 
 People who outgrow exec primitives and need stateful handlers, custom protocols, or high-performance processing.
 
-**Who they are:** Backend and systems developers who need more than exec primitives can provide — persistent state across messages, custom binary protocols, parallel computation, or tight performance budgets. They pick the SDK for their language (Rust, Python, TypeScript, Go) and write a proper primitive.
+Backend and systems developers can use Rust, Python, TypeScript, Go or C# to keep state across messages, use custom binary protocols, run work in parallel or meet tight performance budgets.
 
 **What Emergent gives them:**
 
-- SDKs in four languages with identical mental models
+- SDKs in five languages with the same source, handler and sink roles
 - Scaffold command generates boilerplate
 - The same lifecycle management and message routing as exec primitives
 - Freedom to use language-native libraries (Pydantic in Python, rayon in Rust, channels in Go)

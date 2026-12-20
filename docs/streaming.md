@@ -4,7 +4,7 @@ Use a push stream when one operation produces useful output before it finishes.
 A test runner can show each test result immediately, then report the exit status.
 A report generator can publish rows while it is still computing the next page.
 
-The publisher and subscriber helpers are available in all four SDKs from 0.16.0.
+Rust, Python, TypeScript and Go support these helpers from 0.16.0. The C# SDK includes them in its first release.
 
 [Watch Starfield](https://starfield.govcraft.ai/) to see streams in a browser.
 The [Bluesky example](../config/advanced-examples/bluesky-live/) uses
@@ -136,3 +136,4 @@ that frame or replay events from the gap.
 - [Python](sdks/python.md#publish-one-result-in-chunks)
 - [TypeScript](sdks/typescript.md#publish-one-result-in-chunks)
 - [Go](sdks/go.md#publish-one-result-in-chunks)
+- [C#](sdks/csharp.md#publish-one-result-in-chunks)

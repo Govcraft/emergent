@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Govcraft.Emergent/Govcraft.Emergent.csproj" />
+  <Project Path="Govcraft.Emergent.Tests/Govcraft.Emergent.Tests.csproj" />
+</Solution>

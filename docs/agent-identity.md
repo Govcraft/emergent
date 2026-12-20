@@ -131,6 +131,7 @@ Agent identity disables the fallback to self-reported process names on platforms
 | [Python](../sdks/py/README.md#authenticate-an-agent) | `await client.authenticate_agent(audience, token, sign)` | `message.verified_agent` |
 | [TypeScript](../sdks/ts/README.md#authenticate-an-agent) | `await client.authenticateAgent(audience, token, sign)` | `message.verifiedAgent` |
 | [Go](../sdks/go/README.md#authenticate-an-agent) | `client.AuthenticateAgent(ctx, audience, token, sign)` | `message.VerifiedAgent()` |
+| [C#](sdks/csharp.md#authenticate-an-agent) | `await client.AuthenticateAgentAsync(audience, token, sign)` | `message.VerifiedAgent` |
 
 The engine sets `EMERGENT_SOCKET` for managed processes. External agents should pass the socket path when connecting or set `EMERGENT_SOCKET` to the trusted socket path before using the SDK examples.
 

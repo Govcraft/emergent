@@ -19,7 +19,7 @@ The [marketplace catalog](https://github.com/Govcraft/emergent-primitives#availa
 lists the prebuilt primitives. See the [command flags](../skills/emergent/references/marketplace.md)
 and [event payloads](../skills/emergent/references/primitives.md) when connecting them.
 To write a custom primitive, choose [Rust](sdks/rust.md), [Python](sdks/python.md),
-[TypeScript](sdks/typescript.md) or [Go](sdks/go.md).
+[TypeScript](sdks/typescript.md), [Go](sdks/go.md) or [C#](sdks/csharp.md).
 
 ## Connect models and agents
 

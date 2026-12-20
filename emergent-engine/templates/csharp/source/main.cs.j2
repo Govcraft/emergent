@@ -1,0 +1,16 @@
+#:package Govcraft.Emergent@{{ sdk_requirement }}
+
+using System.Text.Json.Nodes;
+using Govcraft.Emergent;
+
+// {{ description }}
+await Source.RunAsync(async (source, cancellationToken) =>
+{
+    using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+    long sequence = 0;
+    while (await timer.WaitForNextTickAsync(cancellationToken))
+    {
+        var payload = new JsonObject { ["sequence"] = ++sequence };
+        await source.PublishAsync({% if publishes | length > 1 %}"{{ publishes[0] }}", {% endif %}payload, cancellationToken);
+    }
+});

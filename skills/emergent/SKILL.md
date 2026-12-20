@@ -612,7 +612,7 @@ Consult these as needed rather than reading them all up front.
 | [references/worked-example.md](./references/worked-example.md) | Wanting the full monolith-to-topology conversion in complete TOML |
 | [references/configuration.md](./references/configuration.md) | Writing emergent.toml: fields, paths, secrets, event store |
 | [references/architecture.md](./references/architecture.md) | Needing engine internals, IPC, startup and shutdown ordering |
-| [references/sdk-api.md](./references/sdk-api.md) | Writing a custom primitive in Rust, Python, TypeScript, or Go |
+| [references/sdk-api.md](./references/sdk-api.md) | Writing a custom primitive in Rust, Python, TypeScript, Go, or C# |
 | [references/templates.md](./references/templates.md) | Wanting copy-paste primitive implementations |
 | [references/error-handling.md](./references/error-handling.md) | Writing Rust primitives, where clippy denies unwrap and expect |
 

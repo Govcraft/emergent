@@ -242,4 +242,4 @@ for event in rx {
 | `disconnect()` | Graceful disconnection |
 | `name()` | Get this source's name |
 
-See also: [Handlers](handlers.md), [Sinks](sinks.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md)
+See also: [Handlers](handlers.md), [Sinks](sinks.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md), [C# SDK](../sdks/csharp.md)

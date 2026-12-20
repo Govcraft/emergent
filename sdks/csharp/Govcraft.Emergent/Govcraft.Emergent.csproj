@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <Version>0.18.0</Version>
+    <Authors>Govcraft</Authors>
+    <Description>Build event-driven sources, handlers and sinks for Emergent in C#.</Description>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/Govcraft/emergent/tree/main/sdks/csharp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Govcraft/emergent</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>emergent;workflow;ipc;events;agents</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Govcraft.Emergent.Tests" />
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="MessagePack" Version="4.1.1" />
+  </ItemGroup>
+</Project>

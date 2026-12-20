@@ -127,3 +127,27 @@ jobs:
           for dir in examples/sources/timer-go examples/handlers/filter-go examples/sinks/console-go; do
             (cd "$dir" && go build ./... && go vet ./...)
           done
+
+  csharp:
+    name: C# SDK and file-based apps
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v5
+      - run: dotnet restore sdks/csharp
+      - run: dotnet format sdks/csharp/Emergent.slnx --no-restore --verify-no-changes
+      - run: dotnet test sdks/csharp --no-restore --configuration Release
+      - run: cargo build --locked -p emergent-engine
+      - name: Run the NuGet package and scaffolded files against the engine
+        run: >-
+          uv run --frozen --project sdks/py --no-dev
+          python sdks/csharp/integration/check.py --aot --python

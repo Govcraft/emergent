@@ -342,4 +342,4 @@ let stream = handler.subscribe(topics).await?;
 | `disconnect()` | Graceful disconnection |
 | `subscribed_types()` | Get current subscriptions |
 
-See also: [Sources](sources.md), [Sinks](sinks.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md)
+See also: [Sources](sources.md), [Sinks](sinks.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md), [C# SDK](../sdks/csharp.md)

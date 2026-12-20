@@ -396,6 +396,7 @@ publishes = ["timer.tick"]
 - [Rust SDK](rust.md) - crates.io: [emergent-client](https://crates.io/crates/emergent-client)
 - [TypeScript SDK](typescript.md) - JSR: [@govcraft/emergent](https://jsr.io/@govcraft/emergent)
 - [Python SDK](python.md) - PyPI: [emergent-client](https://pypi.org/project/emergent-client/)
+- [C# SDK](csharp.md) for .NET file-based apps
 - [Sources](../primitives/sources.md) - Building data ingress
 - [Handlers](../primitives/handlers.md) - Building transformations
 - [Sinks](../primitives/sinks.md) - Building data egress
