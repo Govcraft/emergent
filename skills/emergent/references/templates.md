@@ -282,7 +282,7 @@ Use a direct SDK primitive for an accumulator. Declare the input topic in
 counter lasts for one process lifetime.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 using System.Text.Json.Nodes;

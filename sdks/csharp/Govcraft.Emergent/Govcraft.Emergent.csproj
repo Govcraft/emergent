@@ -7,15 +7,16 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AnalysisLevel>10.0-recommended</AnalysisLevel>
-    <Version>0.18.0</Version>
+    <Version>0.18.1</Version>
     <Authors>Govcraft</Authors>
-    <Description>Build event-driven sources, handlers and sinks for Emergent in C#.</Description>
+    <Description>Emergent is a local workflow engine that starts programs and routes events between them. Use this .NET 10 SDK to connect a single C# file to Python scripts, command-line tools or AI agents. https://github.com/Govcraft/emergent</Description>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://github.com/Govcraft/emergent/tree/main/sdks/csharp</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/Govcraft/emergent/blob/main/docs/releases/$(Version).md</PackageReleaseNotes>
+    <PackageProjectUrl>https://github.com/Govcraft/emergent</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Govcraft/emergent</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>emergent;workflow;ipc;events;agents</PackageTags>
+    <PackageTags>emergent;workflow;workflow-engine;event-driven;automation;ai-agents;ipc;wsl</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Govcraft.Emergent.Tests" />

@@ -1,4 +1,4 @@
-#:package Govcraft.Emergent@0.18.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 using System.Text.Json.Serialization;

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use emergent_client::VERSION as RUST_SDK_VERSION;
 use emergent_engine::scaffold::cli::build_template_context;
 use emergent_engine::scaffold::messages::{Language, PrimitiveType, ScaffoldRequest};
+use emergent_engine::scaffold::sdk::CSHARP_SDK_VERSION;
 use emergent_engine::scaffold::templates::render_primitive_files;
 use semver::{Version, VersionReq};
 
@@ -173,12 +174,18 @@ fn the_typescript_manifest_requires_the_typescript_sdk_in_this_tree() {
 #[test]
 fn the_csharp_file_based_apps_reference_the_sdk_in_this_tree() {
     let project = read_repo_file("sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj");
-    let version = format!("<Version>{RUST_SDK_VERSION}</Version>");
-    assert!(
-        project.contains(&version),
-        "the C# SDK project should declare {version}"
+    let Some(version) = project.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("<Version>")?
+            .strip_suffix("</Version>")
+    }) else {
+        panic!("the C# SDK project must declare its NuGet version");
+    };
+    assert_eq!(
+        CSHARP_SDK_VERSION, version,
+        "update CSHARP_SDK_VERSION to match the C# SDK project"
     );
-    let directive = format!("#:package Govcraft.Emergent@{RUST_SDK_VERSION}");
+    let directive = format!("#:package Govcraft.Emergent@{version}");
 
     for primitive_type in PRIMITIVES {
         let files = render(Language::CSharp, primitive_type);
@@ -192,8 +199,7 @@ fn the_csharp_file_based_apps_reference_the_sdk_in_this_tree() {
 
 #[test]
 fn the_python_and_typescript_sdks_ship_the_rust_version() {
-    // The scaffold renders every language's requirement from the Rust SDK
-    // version, which only stays honest while the SDKs are released together.
+    // Only Python and TypeScript share the Rust SDK's version source.
     let python = toml_version(&read_repo_file("sdks/py/pyproject.toml"), "project");
     let typescript: serde_json::Value =
         match serde_json::from_str(&read_repo_file("sdks/ts/deno.json")) {
