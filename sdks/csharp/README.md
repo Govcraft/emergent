@@ -1,8 +1,23 @@
 # Govcraft.Emergent
 
-Write a long-running Emergent source, handler or sink in one C# file. The
-engine supplies the primitive name, socket and topics. Run the Linux .NET 10
-SDK in the same WSL 2 distribution as Emergent, or use Linux or macOS directly.
+[Emergent](https://github.com/Govcraft/emergent) is a local workflow engine.
+You describe which events each program sends and receives in one TOML file.
+Emergent starts the programs, routes their events and records what happened
+in SQLite.
+
+This SDK lets you write a workflow step in a single C# file. For example,
+a Python script can publish `order.placed`. The C# handler below calculates
+the tax and publishes `order.tax-calculated`. A receipt service can listen
+for the result without calling either program.
+
+[Engine repository](https://github.com/Govcraft/emergent) ·
+[Install the engine](https://github.com/Govcraft/emergent/blob/main/docs/getting-started.md#1-install-the-engine) ·
+[Run the order example](https://github.com/Govcraft/emergent/tree/main/config/examples/csharp) ·
+[C# SDK guide](https://github.com/Govcraft/emergent/blob/main/docs/sdks/csharp.md)
+
+Install the engine separately from this NuGet package. Use the .NET 10 SDK
+on Linux or macOS. On Windows, run the Linux SDK and the engine in the
+same WSL 2 distribution.
 
 ## One file, one transformation
 
@@ -32,10 +47,6 @@ Use `dotnet build calculate-tax.cs` once, then launch
 `dotnet run --file calculate-tax.cs --no-build` from the topology. For a
 self-contained native executable, run `dotnet publish calculate-tax.cs -c Release`
 on the target platform. The generated JSON contracts work with Native AOT.
-
-See the [complete example](https://github.com/Govcraft/emergent/tree/main/config/examples/csharp)
-and the [SDK guide](https://github.com/Govcraft/emergent/blob/main/docs/sdks/csharp.md)
-for the local package feed, declarations, direct connections, streaming and recovery.
 
 ## Use a local build
 
