@@ -1,20 +1,21 @@
 # Emergent SDK API Reference
 
-SDKs are available for **Rust**, **Python**, **TypeScript/Deno**, and **Go**.
+SDKs are available for **Rust**, **Python**, **TypeScript/Deno**, **Go** and [**C#**](#c-file-based-apps).
 
 ## Agent identity
 
 When the engine binds a verified agent, use an explicit connection. Call
 `authenticate_agent(audience, token, sign)` in Rust or Python,
 `authenticateAgent(audience, token, sign)` in TypeScript or
-`AuthenticateAgent(ctx, audience, token, sign)` in Go before subscribing
+`AuthenticateAgent(ctx, audience, token, sign)` in Go, or
+`await client.AuthenticateAgentAsync(audience, token, sign)` in C# before subscribing
 or publishing. Sign the supplied bytes with the agent's Ed25519 key.
 Reauthenticate on every fresh socket. Reconnecting handlers and sinks
 subscribe before the callback, so use direct clients for verified sessions.
 
 Read the immediate publisher's record from `message.verified_agent()` in
 Rust, `message.verified_agent` in Python, `message.verifiedAgent` in
-TypeScript or `message.VerifiedAgent()` in Go. Trust these fields only on
+TypeScript, `message.VerifiedAgent()` in Go or `message.VerifiedAgent` in C#. Trust these fields only on
 messages from a trusted, identity-aware engine. The payload is untrusted.
 
 ## Recovering a connection
@@ -29,6 +30,7 @@ Choose one runner for the primitive's role.
 | Rust or Python | `run_reconnecting_source` | `run_reconnecting_handler` | `run_reconnecting_sink` |
 | TypeScript | `runReconnectingSource` | `runReconnectingHandler` | `runReconnectingSink` |
 | Go | `RunReconnectingSource` | `RunReconnectingHandler` | `RunReconnectingSink` |
+| C# with `ClientOptions.Reconnect` | `Source.RunAsync` | `Handler.RunAsync` | `Sink.RunAsync` |
 
 Start with `ReconnectPolicy` defaults, using `DefaultReconnectPolicy()` in Go.
 The first attempt is immediate. Three additional attempts are shared over
@@ -39,7 +41,7 @@ callback error ends the run. Leave engine supervision configured.
 
 Keep application state outside the callback. A source should observe its
 session stop signal, release resources and return success on disconnect.
-A handler or sink needs `resubscribe = true` (`Resubscribe` in Go) to restore
+A handler or sink needs `resubscribe = true` (`Resubscribe` in Go and C#) to restore
 its exact and wildcard topics after a drop. The callback receives future
 messages. Events can be missed during a gap. The SDK never resends a publish
 whose result is unknown. Start a new stream on a new session. Cancellation,
@@ -267,7 +269,7 @@ handler.disconnect().await?;
 | `subscribed_types` | `fn subscribed_types(&self) -> &[String]` | Types passed to the last `subscribe` call |
 | `disconnect` | `async fn disconnect(&self) -> Result<()>` | Gracefully disconnect |
 
-The Rust SDK has no `unsubscribe` (Python, TypeScript, and Go do). To stop
+The Rust SDK has no `unsubscribe` (Python, TypeScript, Go and C# do). To stop
 receiving, call `stream.close()` or drop the stream.
 
 #### EmergentSink
@@ -371,10 +373,10 @@ handler.subscribe(vec!["timer.tick".to_string()]).await?;      // Vec<String>
 Overlapping topics deliver one copy: subscribing to both `"timer.tick"` and
 `"timer.*"` yields a single `timer.tick` message, not two.
 
-**One stream per client, in all four SDKs.** Pass every topic to one `subscribe`
+**One stream per client, in every SDK.** Pass every topic to one `subscribe`
 call. What a second call on the same Handler or Sink does differs:
 
-- **Python, TypeScript, Go:** the second call ends the earlier stream, so an
+- In **Python, TypeScript, Go and C#**, the second call ends the earlier stream, so an
   `async for`, `for await` or channel range over it stops, and returns a new
   stream. The engine keeps the earlier subscriptions, so the new stream receives
   the earlier topics as well as the new ones. The earlier stream ends when the
@@ -413,6 +415,7 @@ A Sink or Handler adapts a single subscription with `StreamSubscriber`.
 | Python | `async with await client.open_stream(topic, parent) as out:` | `StreamSubscriber(messages, idle_timeout=30)` |
 | TypeScript | `await using out = await client.openStream(topic, parent)` | `new StreamSubscriber(messages, 30_000)` |
 | Go | `out, err := client.OpenStream(topic, parent)` | `events, err := emergent.NewStreamSubscriber(messages, 30*time.Second)` |
+| C# | `await using var output = await client.OpenStreamAsync(topic, parent)` | `StreamSubscriber.ReadAsync(messages, TimeSpan.FromSeconds(30))` |
 
 Send each part with `chunk(payload)`. Call `close()` for success or
 `interrupt(reason)` for failure. Go capitalizes these methods. Await async
@@ -427,7 +430,7 @@ See `[limits].push_buffer_size` in Acton's selected `ipc.toml`.
 
 ### Streaming Publish (Batch)
 
-Available on `EmergentSource` and `EmergentHandler` in all four SDKs.
+Available to sources and handlers in every SDK.
 
 ```rust
 // Publish every message from an iterator; returns count published.
@@ -441,9 +444,13 @@ use tokio_stream::wrappers::ReceiverStream;
 let count = source.publish_stream(ReceiverStream::new(rx)).await?;
 ```
 
-Naming per SDK: Rust/Python `publish_all` / `publish_stream`, TypeScript `publishAll` / `publishStream`, Go `PublishAll` / `PublishStream(ctx, ch)`.
+Naming per SDK: Rust/Python `publish_all` / `publish_stream`, TypeScript `publishAll` / `publishStream`, Go `PublishAll` / `PublishStream(ctx, ch)`, C# `PublishAllAsync` / `PublishStreamAsync`.
 
 ### Publish guarantees
+
+In C#, `PublishAsync` waits for the broker, equivalent to `publish_ack` below.
+`PublishUnconfirmedAsync` returns after the write. Check `PublishStats` for
+the asynchronous outcomes.
 
 `publish` and `publish_ack` promise different things, and the difference
 matters as soon as a primitive emits more than a trickle.
@@ -498,7 +505,7 @@ let received = handler.stream_consume(
 ).await?;
 ```
 
-Naming per SDK: Rust/Python `stream_offer` / `stream_consume`, TypeScript `streamOffer` / `streamConsume`, Go `StreamOffer` / `StreamConsume`. For a zero-code equivalent, use the `stream-runner` marketplace primitive (ack-based flow control).
+Naming per SDK: Rust/Python `stream_offer` / `stream_consume`, TypeScript `streamOffer` / `streamConsume`, Go `StreamOffer` / `StreamConsume`, C# `StreamOfferAsync` / `StreamConsumeAsync`. For a zero-code equivalent, use the `stream-runner` marketplace primitive (ack-based flow control).
 
 ### Common Imports
 
@@ -544,20 +551,25 @@ run a primitive by hand or wonder where its logs went.
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `EMERGENT_SOCKET` | all four SDKs | Engine socket path. Rust falls back to the XDG default path when it is unset; Python, TypeScript, and Go fail to connect with an error naming the variable |
-| `EMERGENT_NAME` | the `run_*` helpers in all four SDKs | The primitive's name when the helper is given none (`None`, `undefined`, `""`). The low-level `connect(name)` does not read it |
-| `EMERGENT_LOG` | all four SDKs | `stderr` sends SDK logs to stderr. Otherwise they go to `~/.local/share/emergent/<name>/primitive.log`, which is why a managed primitive looks silent. Any other value is a log level (Rust takes a full tracing filter such as `emergent_client=trace`); TypeScript and Go also accept `off` |
-| `EMERGENT_UNWRAP_STDOUT` | all four SDKs | `true` replaces an exec-source `{command, stdout, exit_code}` payload with its parsed `stdout` before your code sees it. The engine sets it to `true` only when the config has `unwrap_stdout = true`. By hand: all four SDKs trim the value, ignore letter case, take `true` or `1`, and treat anything else, including `false`, as off. On SDK release 0.13.1 and earlier the SDKs disagreed: Rust and Go needed exactly `true` or `1` (so `TRUE` was off), TypeScript needed exactly `true`, and Python treated any non-empty value (including `false`) as on (Govcraft/emergent#75) |
+| `EMERGENT_SOCKET` | all SDKs | Engine socket path. Rust falls back to the XDG default path when it is unset. Python, TypeScript, Go and C# fail to connect with an error naming the variable |
+| `EMERGENT_NAME` | the `run_*` helpers and C# clients | The primitive's name when the helper is given none (`None`, `undefined`, `""`). C# `ConnectAsync` also reads it when `ClientOptions.Name` is unset |
+| `EMERGENT_LOG` | Rust, Python, TypeScript and Go | `stderr` sends SDK logs to stderr. Otherwise they go to `~/.local/share/emergent/<name>/primitive.log`, which is why a managed primitive looks silent. Any other value is a log level (Rust takes a full tracing filter such as `emergent_client=trace`). TypeScript and Go also accept `off` |
+| `EMERGENT_SUBSCRIBES`, `EMERGENT_PUBLISHES` | C# | Default subscription list and declared output topics. Automatic publication requires exactly one output. |
+| `EMERGENT_UNWRAP_STDOUT` | all SDKs | `true` replaces an exec-source `{command, stdout, exit_code}` payload with its parsed `stdout` before your code sees it. The engine sets it to `true` only when the config has `unwrap_stdout = true`. By hand: all SDKs trim the value, ignore letter case, take `true` or `1`, and treat anything else, including `false`, as off. On SDK release 0.13.1 and earlier the SDKs disagreed: Rust and Go needed exactly `true` or `1` (so `TRUE` was off), TypeScript needed exactly `true`, and Python treated any non-empty value (including `false`) as on (Govcraft/emergent#75) |
 
 **Signals differ by SDK.** The Rust `run_source`, `run_handler` and `run_sink`
 helpers trap SIGTERM only, so Ctrl-C on a hand-run Rust primitive kills it
 without the graceful disconnect. The Rust `run_reconnecting_*` runners, and
-every Python, TypeScript and Go helper, trap both SIGTERM and SIGINT. Under the engine this
+every Python, TypeScript, Go and C# helper, trap both SIGTERM and SIGINT. Under the engine this
 does not matter: shutdown arrives as `system.shutdown` and then SIGTERM. A
 Source's shutdown signal also fires when the engine closes the connection, in
-all four SDKs (see `run_source` above).
+all SDKs (see `run_source` above).
 
 ### Errors an engine rejection raises
+
+In C#, catch `BrokerException` and inspect `ErrorCode`. Disconnects use
+`IOException`, caller cancellation uses `OperationCanceledException`, and
+request deadlines use `TimeoutException`.
 
 When the engine rejects a request, each SDK reports it under a name that says
 which request failed.
@@ -633,7 +645,7 @@ subscriber with an empty `ID`. A header that cannot be trusted (an oversized
 length, a wrong protocol version) still drops the buffer, because nothing says
 where the next frame starts.
 
-An envelope field an SDK does not know is not malformed. All four SDKs ignore
+An envelope field an SDK does not know is not malformed. All SDKs ignore
 it and deliver the message. Python is the late one: on SDK release 0.13.1 and
 earlier its wire model forbade unknown fields, so a message with one was
 refused (Govcraft/emergent#74).
@@ -833,3 +845,42 @@ Only `RunSource`'s callback takes a `context.Context`. The handler and sink
 callbacks do not, and an unused `"context"` import is a compile error in Go. On
 a message, `ID` and `Payload` are struct fields, and `PayloadAs` fills a pointer
 and returns an `error`.
+
+## C# file-based apps
+
+When a user wants C# for a custom primitive, generate one .NET 10 or later
+file-based app per role. Keep routing, authorization, retries and downstream
+effects in the topology. A file with an SDK callback is a long-running
+primitive. Do not put a fresh `dotnet run` behind an exec-handler for each
+message. On WSL 2, run the Linux SDK and the engine in the same distribution.
+
+```sh
+emergent scaffold -l csharp -t handler -n calculate_tax -S order.placed -p order.tax-calculated
+dotnet build calculate_tax/main.cs
+```
+
+The generated file pins `#:package Govcraft.Emergent@<version>`. Use the
+checkout's local package source for unreleased versions. Build before startup
+and use the command printed by the scaffold. The engine passes input and
+output topics through the environment. With exactly one output, omit its
+name from `PublishAsync`. With multiple outputs, specify one explicitly.
+
+| Role | Entry point | Callback |
+|---|---|---|
+| Source | `Source.RunAsync` | `(source, stop)` once per session |
+| Handler | `Handler.RunAsync` | `(message, handler, stop)` once per event |
+| Sink | `Sink.RunAsync` | `(message, stop)` once per event |
+
+`stop` is a cancellation token. The handler provided to each callback
+inherits its message's correlation and causation. For direct connections,
+use `await using var handler = await Handler.ConnectAsync();`, then
+`var messages = await handler.SubscribeAsync();` and
+`await foreach (var message in messages)`. Attach the triggering event with
+`EmergentMessage.Create(topic, payload).CausedBy(message)`.
+
+Prefer `JsonElement`, `JsonObject` or source-generated JSON contracts for Native
+AOT. The typed overload takes `Contracts.Default.Input`,
+`Contracts.Default.Output` and a transform. Anonymous outputs require
+`#:property PublishAot=false` and the untrimmed runtime. The
+[example and local feed](https://github.com/Govcraft/emergent/tree/main/config/examples/csharp)
+include the three roles.

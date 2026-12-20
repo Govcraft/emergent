@@ -17,8 +17,8 @@ outside the agent's permissions. With a run ID you can count what the
 agent tried in each conversation.
 
 Agents are one kind of step. Command-line tools, services and programs in
-Rust, Python, TypeScript or Go connect the same way: each one names the
-events it publishes and the events it listens for in a single TOML file.
+Rust, Python, TypeScript, Go or C# connect the same way. A single TOML file
+names the events each program publishes and listens for.
 It all runs on one Linux or macOS machine with no broker or database server
 to set up.
 
@@ -136,8 +136,10 @@ or [stream results to a browser](docs/streaming.md).
 
 For a custom protocol or a process that keeps state between events, write
 a primitive in [Rust](docs/sdks/rust.md), [Python](docs/sdks/python.md),
-[TypeScript](docs/sdks/typescript.md) or [Go](docs/sdks/go.md). You can
-mix languages in the same workflow.
+[TypeScript](docs/sdks/typescript.md), [Go](docs/sdks/go.md) or
+[C#](docs/sdks/csharp.md). You can mix languages in the same workflow.
+[Try three single-file C# apps](config/examples/csharp/) on Linux, WSL 2
+or macOS with the .NET 10 SDK.
 
 [More examples](docs/examples.md) · [Configuration](docs/configuration.md) · [Agent skill](skills/emergent/SKILL.md) · [Release notes](https://github.com/Govcraft/emergent/releases)
 

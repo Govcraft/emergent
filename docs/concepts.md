@@ -56,7 +56,7 @@ Some steps decide rather than transform: is this unwanted, which category fits, 
 
 ### Custom Primitives: The Escape Hatch
 
-When exec primitives are not enough -- persistent state across messages, custom protocols, high-performance processing -- write a custom primitive using the SDK in Rust, TypeScript, Python, or Go. The SDKs expose identical patterns. See the [SDK documentation](sdks/) for details.
+For persistent state across messages, custom protocols or high-throughput processing, write a custom primitive in Rust, TypeScript, Python, Go or [C#](sdks/csharp.md). All five [SDKs](sdks/) use the same source, handler and sink roles.
 
 ---
 

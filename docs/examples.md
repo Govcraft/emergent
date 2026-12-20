@@ -8,7 +8,8 @@ Emergent ships with two sets of examples: **zero-code pipelines** built entirely
 [Follow a burst through the pipeline](../config/advanced-examples/bluesky-live/#follow-one-burst-through-the-topology)
 to see how Emergent measures what happens in the next ten seconds.
 
-For a first SDK example, [watch a test run in progress](streaming.md).
+For a first SDK example, [watch a test run in progress](streaming.md) or
+[run a source, handler and sink as single C# files](../config/examples/csharp/).
 The [connection recovery guide](sdks/reconnect.md) shows a source, handler and sink in each SDK.
 [Validate the topology](configuration.md#validation) before startup.
 [Release notes](releases/0.16.0.md) explain how to monitor publish outcomes,

@@ -351,4 +351,4 @@ let mut stream = EmergentSink::messages("console", Vec::<String>::new()).await?;
 | `discover()` | List the engine's IPC type names and IPC-exposed actors. These are not topics or primitives: the sink's topology call or `GET /api/topology` lists those |
 | `disconnect()` | Graceful disconnection |
 
-See also: [Sources](sources.md), [Handlers](handlers.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md)
+See also: [Sources](sources.md), [Handlers](handlers.md), [Rust SDK](../sdks/rust.md), [TypeScript SDK](../sdks/typescript.md), [Python SDK](../sdks/python.md), [Go SDK](../sdks/go.md), [C# SDK](../sdks/csharp.md)

@@ -14,7 +14,7 @@ before subscribing.
 
 ## Choose a runner
 
-Each SDK README shows a source, a handler and a sink in separate functions.
+The SDK guides show the runner for each role.
 Run one function per primitive. Keep caches, counters and input cursors outside
 the callback and use the client supplied for the current session.
 
@@ -24,6 +24,10 @@ the callback and use the client supplied for the current session.
 | [Python](../../sdks/py/README.md#recovering-a-connection) | `run_reconnecting_source` | `run_reconnecting_handler` | `run_reconnecting_sink` |
 | [TypeScript](../../sdks/ts/README.md#recovering-a-connection) | `runReconnectingSource` | `runReconnectingHandler` | `runReconnectingSink` |
 | [Go](../../sdks/go/README.md#recovering-a-connection) | `RunReconnectingSource` | `RunReconnectingHandler` | `RunReconnectingSink` |
+| [C#](csharp.md#recover-a-connection) | `Source.RunAsync` | `Handler.RunAsync` | `Sink.RunAsync` |
+
+In C#, set `ClientOptions.Reconnect` to a `ReconnectPolicy` to enable recovery.
+Pass `TimeSpan` values for durations and set `ClientOptions.SocketPath` to override the socket.
 
 - **Sources** check admission with discovery on the new socket before running
   any application code. On connection loss the SDK signals the current callback
@@ -42,7 +46,7 @@ count continues doubling the delay up to the two-second cap. One capacity refusa
 followed by two connection losses spends all three retries. A successful session
 never resets the budget. Set the count to zero to make only the first attempt.
 
-| Setting | Rust | Python | TypeScript | Go |
+| Setting | Rust | Python | TypeScript | Go and C# |
 | --- | --- | --- | --- | --- |
 | Retry count | `max_retries` | `max_retries` | `maxRetries` | `MaxRetries` |
 | First delay | `initial_backoff` | `initial_backoff` | `initialBackoffMs` | `InitialBackoff` |
@@ -50,7 +54,7 @@ never resets the budget. Set the count to zero to make only the first attempt.
 | Admission deadline | `attempt_timeout` | `attempt_timeout` | `attemptTimeoutMs` | `AttemptTimeout` |
 | Restore subscriptions | `resubscribe` | `resubscribe` | `resubscribe` | `Resubscribe` |
 | Override `EMERGENT_SOCKET` | `socket_path` | `socket_path` | `socketPath` | `SocketPath` |
-| Time units | `Duration` | seconds | milliseconds | `time.Duration` |
+| Time units | `Duration` | seconds | milliseconds | `time.Duration` in Go, `TimeSpan` in C# |
 
 The default admission deadline is 30 seconds per attempt, covering the dial
 and handshake together. Existing request timeouts also apply. Callback work

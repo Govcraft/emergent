@@ -99,6 +99,7 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - **sdks/ts**: TypeScript/Deno SDK
 - **sdks/py**: Python SDK (uses `uv` for package management)
 - **sdks/go**: Go SDK
+- **sdks/csharp**: Govcraft.Emergent on .NET 10. `dotnet test sdks/csharp -c Release` tests the SDK. After building the debug engine, `python3 sdks/csharp/integration/check.py --aot` tests the NuGet package, scaffold and native example.
 - **examples/sources/**: timer (Rust), timer-go (Go), webhook (Python), topology-api (TypeScript)
 - **examples/handlers/**: filter (Rust), filter-go (Go), exec (Rust)
 - **examples/sinks/**: console (Rust), console-go (Go), log (Rust), console_color (TypeScript), webhook_console (Python), topology-viewer (TypeScript)
@@ -126,7 +127,7 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - `retention.rs`, `retention/`: bounded SQLite and JSONL maintenance by age and size
 - `topology.rs`: topology response types and the pure mapping from process-manager state
 - `event_store/` — JSON append-only logs + SQLite structured storage
-- `scaffold/` — Code generation for new primitives (Rust, Python, TypeScript templates under `emergent-engine/templates/`)
+- `scaffold/` generates Rust, Python, TypeScript and C# primitives from `emergent-engine/templates/`.
 - `update.rs`: the `emergent update` self-update command
 - `marketplace/` — Registry client for discovering and installing community primitives
 - `init/` — Interactive `emergent init` to create emergent.toml
@@ -269,7 +270,9 @@ A release is not ready until the docs describe what it ships. Green CI and close
 ```bash
 # 1. SDK version: bump the workspace version in Cargo.toml (emergent-client
 #    inherits it), sdks/py/pyproject.toml, sdks/ts/deno.json and
-#    sdks/ts/package.json. Two constants repeat it and each has a test that
+#    sdks/ts/package.json. Update <Version> in sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj
+#    and the #:package Govcraft.Emergent@ pins in C# examples, checks and docs.
+#    Two constants repeat it and each has a test that
 #    fails when it drifts: `Version` in sdks/go/emergent.go and `__version__`
 #    in sdks/py/emergent/__init__.py. Refresh sdks/py/uv.lock with `uv lock`.
 # 2. Engine version: bump emergent-engine/Cargo.toml, and its emergent-client
@@ -285,10 +288,10 @@ git push
 
 # 5. Tag the SDKs. Each tag publishes one SDK (table below). Push the tags one
 #    at a time: GitHub creates no push event when more than three tags arrive
-#    in one push, so pushing all four together publishes nothing. If that
+#    in one push, so pushing all SDK tags together publishes nothing. If that
 #    happens, start each workflow at its tag instead:
 #    gh workflow run release.yml --ref main -f sdk_tag=sdks/rust/vA.B.C
-for sdk in rust py ts go; do
+for sdk in rust py ts go csharp; do
   git tag -s "sdks/$sdk/vA.B.C" -m "sdks/$sdk/vA.B.C"
   git push origin "sdks/$sdk/vA.B.C"
 done
@@ -297,7 +300,7 @@ done
 git tag -s vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
 ```
 
-The `vX.Y.Z` tag triggers the release workflow. It first runs `ci.yml` (the Rust, Python, TypeScript and Go gates) as its quality gate; the engine builds for Linux and macOS, the GitHub release, the `emergent-engine` crates.io publish and the AUR update all wait for it.
+The `vX.Y.Z` tag triggers the release workflow. It first runs the Rust, Python, TypeScript, Go and C# checks in `ci.yml`. The engine builds for Linux and macOS, the GitHub release, the `emergent-engine` crates.io publish and the AUR update all wait for those checks.
 
 Each SDK publishes from its own tag, not from the engine tag:
 
@@ -307,6 +310,15 @@ Each SDK publishes from its own tag, not from the engine tag:
 | `sdks/py/vX.Y.Z` | `workflow-pypi.yml` | Python SDK to PyPI |
 | `sdks/ts/vX.Y.Z` | `workflow-jsr.yml` | `@govcraft/emergent` to JSR |
 | `sdks/go/vX.Y.Z` | `workflow-go-proxy.yml` | Go module to the Go proxy |
+| `sdks/csharp/vX.Y.Z` | `workflow-nuget.yml` | `Govcraft.Emergent` to NuGet |
+
+Configure NuGet trusted publishing for `Govcraft/emergent`, workflow
+`workflow-nuget.yml`, environment `nuget`. Limit the policy to pushing
+`Govcraft.Emergent` and the environment to tags matching `sdks/csharp/v*`.
+Set the environment secret `NUGET_USER` to the individual NuGet profile
+name of the policy creator, even when the organization owns the package.
+The workflow checks that the tagged commit is on `main` and matches the
+package version. Only the publish job requests a short-lived key through OIDC.
 
 Both Rust crates use crates.io trusted publishing. Configure each crate with
 GitHub owner `Govcraft`, repository `emergent`, workflow `release.yml` and
@@ -314,7 +326,7 @@ environment `crates-io`. Only the publishing jobs request an OIDC token.
 For a Rust SDK retry, dispatch `release.yml` on `main` with the existing
 `sdk_tag` as above. The workflow checks out that tag and verifies its version.
 To retry the engine publication, rerun the failed job on the engine tag.
-The Python, TypeScript and Go workflows accept a manual `workflow_dispatch` on their SDK tags.
+The Python, TypeScript, Go and C# workflows accept a manual `workflow_dispatch` on their SDK tags.
 The engine and the SDKs each carry their own version field, and from 0.14.0 they share one number (the engine went from 0.10.10 straight to 0.14.0 to line up with the SDKs). A `v0.11.0` engine tag and GitHub release exist from March 2026 and belong to no release line; leave them alone.
 
 ### Step 2: Release emergent-primitives

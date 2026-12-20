@@ -154,6 +154,7 @@ See the complete SDK README for the full API reference, advanced patterns, error
 - [Rust SDK](rust.md) - crates.io: [emergent-client](https://crates.io/crates/emergent-client)
 - [TypeScript SDK](typescript.md) - JSR: [@govcraft/emergent](https://jsr.io/@govcraft/emergent)
 - [Go SDK](go.md) - `go get github.com/govcraft/emergent/sdks/go`
+- [C# SDK](csharp.md) for .NET file-based apps
 - [Sources](../primitives/sources.md) - Building data ingress
 - [Handlers](../primitives/handlers.md) - Building transformations
 - [Sinks](../primitives/sinks.md) - Building data egress
