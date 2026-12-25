@@ -253,6 +253,22 @@ pub struct StopPrimitive;
 #[acton_message]
 pub struct EngineShuttingDown;
 
+/// Asks an actor to answer once it has handled everything sent to it before.
+///
+/// Shutdown asks each primitive's actor and then the topology actor. A spawn
+/// that was under way when the shutdown was announced has then been reported,
+/// and the report is in the published topology.
+#[acton_message]
+pub struct Settle;
+
+/// The answer to [`Settle`].
+#[acton_message]
+pub struct Settled;
+
+impl Request for Settle {
+    type Response = Settled;
+}
+
 /// A primitive's live information, reported to the process manager after
 /// every change.
 ///
@@ -658,6 +674,10 @@ pub fn build_primitive_actor(
             actor.model.shutting_down = true;
             actor.model.cancel_backoff();
             Reply::ready()
+        })
+        .mutate_on::<Settle>(|_actor, envelope| {
+            let reply = envelope.reply_envelope();
+            Reply::pending(async move { reply.send(Settled).await })
         })
         .mutate_on::<StopPrimitive>(move |actor, _envelope| {
             // A stop request is always engine-initiated, so the child exiting

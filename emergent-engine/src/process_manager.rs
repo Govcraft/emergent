@@ -27,8 +27,8 @@
 use crate::config::{EngineConfig, HandlerConfig, RestartConfig, SinkConfig, SourceConfig};
 use crate::ipc_identity::{ChildExitObserver, ChildTable, SpawnedChildren};
 use crate::primitive_actor::{
-    EngineShuttingDown, PrimitiveActorConfig, StatusChanged, StopPrimitive, build_primitive_actor,
-    create_shutdown_event, sigkill_process_group,
+    EngineShuttingDown, PrimitiveActorConfig, Settle, Settled, StatusChanged, StopPrimitive,
+    build_primitive_actor, create_shutdown_event, sigkill_process_group,
 };
 use crate::primitives::{PrimitiveInfo, PrimitiveKind, PrimitiveState};
 use crate::readiness::{
@@ -48,6 +48,12 @@ use tracing::{debug, error, info, warn};
 /// SIGKILL is not catchable, so this only covers the kernel delivering the
 /// signal and the actor observing the exit.
 const REAP_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long an announced shutdown waits for actors that are mid-handler.
+///
+/// Forking a child takes about a millisecond, so this is only reached when an
+/// actor is stuck, and shutdown must not be held by one.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Time budgets for the shutdown sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +374,10 @@ impl ProcessManager {
                     None => warn!("Status report from unregistered primitive {}", info.name),
                 }
                 Reply::ready()
+            })
+            .mutate_on::<Settle>(|_actor, envelope| {
+                let reply = envelope.reply_envelope();
+                Reply::pending(async move { reply.send(Settled).await })
             });
 
         Self {
@@ -721,11 +731,39 @@ impl ProcessManager {
         info!("All primitives stopped.");
     }
 
-    /// Tell every actor that the engine is shutting down.
+    /// Tell every actor that the engine is shutting down, and wait until the
+    /// published topology holds every child they have spawned.
+    ///
+    /// An actor may be forking its child when the shutdown arrives. The phases
+    /// decide whom to wait for and whom to kill from the topology snapshot, so
+    /// a child reported after they read it would be missed. An actor that has
+    /// handled [`EngineShuttingDown`] spawns nothing more, and its report was
+    /// sent before it answers [`Settle`]; the topology actor answers its own
+    /// once those reports are published.
     async fn announce_shutdown(&self) {
         let view = self.view();
         for member in &view.members {
             member.handle.send(EngineShuttingDown).await;
+        }
+        let settled = async {
+            for member in &view.members {
+                if let Err(e) = member.handle.ask(Settle).await {
+                    debug!("{} did not settle: {}", member.info.name, e);
+                }
+            }
+            if let Err(e) = self.topology.ask(Settle).await {
+                warn!("The topology did not settle before shutdown: {e}");
+            }
+        };
+        if runtime::time::timeout(SETTLE_TIMEOUT, settled)
+            .await
+            .is_err()
+        {
+            warn!(
+                "Primitives were still busy {} ms after the shutdown was announced; \
+                 continuing without them",
+                SETTLE_TIMEOUT.as_millis()
+            );
         }
     }
 
@@ -1495,6 +1533,34 @@ mod tests {
                 manager.live_child_pids().is_empty(),
                 "the cancelled restart did not spawn a child"
             );
+        });
+    }
+
+    /// A shutdown that starts while children are still being forked has to see
+    /// every one of them. A child missing from the snapshot is never waited
+    /// for or escalated against, and its tier is reported drained around it.
+    #[test]
+    fn an_announced_shutdown_sees_children_that_were_still_spawning() {
+        engine_test(async {
+            let mut runtime = ActonApp::launch_async().await;
+            let manager = ProcessManager::start(
+                &mut runtime,
+                PathBuf::from("/tmp/emergent-announce-barrier-test.sock"),
+                0,
+            )
+            .await;
+            for n in 0..8 {
+                let source = source_config(&format!("fresh_{n}"), "/bin/sleep", &["30"]);
+                assert!(manager.register_source(&mut runtime, &source).await.is_ok());
+            }
+
+            manager.announce_shutdown().await;
+            let announced = manager.live_child_pids();
+            runtime::time::sleep(Duration::from_millis(200)).await;
+            let settled = manager.live_child_pids();
+
+            shut_down(&manager, &runtime).await;
+            assert_eq!(announced, settled, "a child appeared after the barrier");
         });
     }
 }
