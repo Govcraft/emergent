@@ -137,13 +137,12 @@
 pub use crate::connection::reconnect::{
     ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
 };
-use crate::connection::{EmergentHandler, EmergentSink, EmergentSource};
+use crate::connection::{EmergentHandler, EmergentSink, EmergentSource, PushReceiver};
 use crate::message::EmergentMessage;
-use acton_reactive::ipc::IpcPushNotification;
 use std::future::Future;
 use thiserror::Error;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tracing::{debug, warn};
 
 /// Errors that can occur when running helper functions.
@@ -215,10 +214,7 @@ enum SourceStopReason {
 /// only the channel closing carries meaning. Given no channel (one was already
 /// taken elsewhere) this waits on the signal alone, which is the behaviour
 /// Sources had before EOF was observable.
-async fn source_stop_reason<S>(
-    signal: S,
-    engine_push: Option<mpsc::Receiver<IpcPushNotification>>,
-) -> SourceStopReason
+async fn source_stop_reason<S>(signal: S, engine_push: Option<PushReceiver>) -> SourceStopReason
 where
     S: Future<Output = ()>,
 {
@@ -556,6 +552,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acton_reactive::ipc::IpcPushNotification;
 
     #[test]
     fn resolve_name_with_explicit_name() {
@@ -613,7 +610,7 @@ mod tests {
     /// push channel closing is the only notice it gets.
     #[tokio::test]
     async fn engine_eof_stops_a_source() {
-        let (tx, rx) = mpsc::channel(4);
+        let (tx, rx) = acton_reactive::runtime::mpsc::channel(4);
         drop(tx);
 
         let reason = source_stop_reason(std::future::pending::<()>(), Some(rx)).await;
@@ -624,7 +621,7 @@ mod tests {
     /// SIGTERM still wins while the engine connection is healthy.
     #[tokio::test]
     async fn sigterm_stops_a_source_with_a_live_engine() {
-        let (tx, rx) = mpsc::channel(4);
+        let (tx, rx) = acton_reactive::runtime::mpsc::channel(4);
 
         let reason = source_stop_reason(std::future::ready(()), Some(rx)).await;
 
@@ -636,7 +633,7 @@ mod tests {
     /// must not be mistaken for the engine going away.
     #[tokio::test]
     async fn a_delivered_push_does_not_stop_a_source() {
-        let (tx, rx) = mpsc::channel(4);
+        let (tx, rx) = acton_reactive::runtime::mpsc::channel(4);
         tx.send(push("timer.tick")).await.ok();
         tx.send(push("system.started.timer")).await.ok();
 

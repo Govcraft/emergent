@@ -50,7 +50,7 @@ pub struct CliSourceState;
 /// 1. Receives a `StartScaffold` message with CLI args
 /// 2. Either uses args directly or runs interactive wizard
 /// 3. Emits a `ScaffoldRequestMessage` for the handler
-pub fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
+pub async fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
     let mut actor = runtime.new_actor_with_name::<CliSourceState>("scaffold_source".to_string());
 
     actor.act_on::<StartScaffold>(|actor, envelope| {
@@ -94,7 +94,5 @@ pub fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         })
     });
 
-    // Start actor and return handle
-    // We use block_on here because we need the handle synchronously
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(actor.start()))
+    actor.start().await
 }

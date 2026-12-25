@@ -1,26 +1,34 @@
 //! Actor-based primitive lifecycle management.
 //!
 //! Each primitive (Source, Handler, Sink) is managed by a PrimitiveActor that:
-//! - Spawns the child process in `after_start` (after message loop is active)
+//! - Spawns the child process once its message loop is running
 //! - Publishes `system.started.*` events after successful spawn
 //! - Applies the configured restart policy when the child exits, publishing
 //!   `system.restarted.*` on a successful respawn
 //! - Terminates the child process in `before_stop`
 //! - Publishes `system.stopped.*` events after graceful shutdown
 //!
-//! This eliminates the race condition where events were published before
-//! subscribers had connected.
+//! # Who owns what
 //!
-//! # Design Pattern
+//! The actor owns the primitive's live state and makes every decision about
+//! it. Spawning happens inside a handler, so the pid is in the actor's state
+//! in the same turn the child comes to exist.
 //!
-//! Since `tokio::process::Child` doesn't implement `Clone` (required by acton messages),
-//! we use a PID-based pattern:
-//! - Store only the **PID** (u32) in actor state
-//! - Keep the Child alive in a **background tokio::spawn task** that monitors it
-//! - Use **self-messaging** to update state when child spawns/exits
-//! - Use stored **PID for cleanup** (SIGTERM) in `before_stop`
+//! Waiting on a child borrows its handle for as long as the child runs, which
+//! a handler cannot do without stalling its mailbox. So the handle moves into
+//! a task tracked on the actor ([`ActorHandleInterface::tracker`]), which
+//! waits and then sends [`ChildExited`]. Stopping the actor waits for that
+//! task. The task reports the exit and nothing else: clearing the pid,
+//! revoking connections, broadcasting the event and deciding on a restart all
+//! happen in the actor's `ChildExited` handler, in that order.
+//!
+//! A restart backoff is a [`ScheduledSend`], not a sleep inside a handler, so
+//! the mailbox stays free and a stop request cancels it.
 
-use crate::lifecycle::{LifecycleEvent, PrimitiveStatus, exit_error_message, next_status};
+use crate::ipc_identity::ChildExitObserver;
+use crate::lifecycle::{
+    LifecycleEvent, PrimitiveStatus, exit_error_message, is_clean_exit_code, next_status,
+};
 use crate::messages::EmergentMessage;
 use crate::primitives::PrimitiveInfo;
 use crate::supervision::{
@@ -36,8 +44,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::process::{Child, Command};
 use tracing::{debug, error, info, warn};
 
 /// Payload for system lifecycle events.
@@ -128,70 +135,6 @@ impl SystemEventPayload {
     }
 }
 
-/// Single-writer view of a primitive's live child PID.
-///
-/// The actor writes to it (`Some(pid)` on spawn, `None` on exit); the process
-/// manager reads and awaits it. This is what lets shutdown wait on the actual
-/// child instead of sleeping a fixed interval, and it gives the manager the
-/// PID it needs to escalate to SIGKILL.
-#[derive(Clone, Debug)]
-pub struct ChildPidWatch {
-    tx: Arc<watch::Sender<Option<u32>>>,
-}
-
-impl Default for ChildPidWatch {
-    fn default() -> Self {
-        Self::new().0
-    }
-}
-
-impl ChildPidWatch {
-    /// Create a writer and its paired reader.
-    #[must_use]
-    pub fn new() -> (Self, watch::Receiver<Option<u32>>) {
-        let (tx, rx) = watch::channel(None);
-        (Self { tx: Arc::new(tx) }, rx)
-    }
-
-    /// Record that a child with this PID is now running.
-    pub fn set(&self, pid: u32) {
-        let _ = self.tx.send(Some(pid));
-    }
-
-    /// Record that no child is running.
-    pub fn clear(&self) {
-        let _ = self.tx.send(None);
-    }
-}
-
-/// Report whether every watched child has exited, within a time budget.
-///
-/// Returns the primitives still running when the budget expired, with the PID
-/// to escalate against. An empty result means the phase drained on its own and
-/// the caller can move on immediately.
-pub async fn wait_for_children_exit(
-    watched: &mut [(String, watch::Receiver<Option<u32>>)],
-    budget: std::time::Duration,
-) -> Vec<(String, u32)> {
-    let deadline = tokio::time::Instant::now() + budget;
-
-    for (_, rx) in watched.iter_mut() {
-        while rx.borrow_and_update().is_some() {
-            match tokio::time::timeout_at(deadline, rx.changed()).await {
-                // Value changed: loop round and re-read it.
-                Ok(Ok(())) => {}
-                // Sender gone (actor dropped) or deadline reached.
-                Ok(Err(_)) | Err(_) => break,
-            }
-        }
-    }
-
-    watched
-        .iter()
-        .filter_map(|(name, rx)| rx.borrow().map(|pid| (name.clone(), pid)))
-        .collect()
-}
-
 /// Send SIGKILL to a child's process group, falling back to the process itself.
 ///
 /// Children are spawned with `process_group(0)`, so each child leads its own
@@ -236,14 +179,14 @@ pub fn sigkill_process_group(pid: u32) {
 /// # Which death arms the signal
 ///
 /// `PR_SET_PDEATHSIG` fires when the parent *thread* that forked this child
-/// exits, not when the parent process exits. The engine forks from a tokio
-/// multi-threaded runtime worker: `tokio::process::Command::spawn` calls
-/// `std::process::Command::spawn` inline on the polling thread, and a worker
-/// thread runs `worker::run` for the lifetime of the runtime, which the engine
-/// holds open in `block_on` until `main` returns. No engine code on the run
-/// path calls `block_in_place`, the one tokio API that can retire a worker
-/// thread early, so a worker thread dying while the engine lives is not a case
-/// that arises and the signal is not delivered spuriously.
+/// exits, not when the parent process exits. The engine forks from an Acton
+/// worker thread: the `SpawnChild` handler calls `Command::spawn`, which forks
+/// inline on the thread polling the actor, and actors are polled only by the
+/// pool's workers. `Builder::build` starts a fixed set of them and each runs
+/// until the runtime is dropped, which [`crate::runtime::EngineRuntime`] does
+/// only as `main` returns. The pool never retires or replaces a worker, so a
+/// worker thread dying while the engine lives is not a case that arises and
+/// the signal is not delivered spuriously.
 ///
 /// # The fork/prctl race
 ///
@@ -274,53 +217,34 @@ fn arm_parent_death_signal(engine_pid: nix::unistd::Pid) -> std::io::Result<()> 
     Ok(())
 }
 
-/// Message sent just before the actor spawns its child process.
-#[acton_message]
-pub struct ChildSpawning;
-
-/// Message sent when a child process has been spawned successfully.
+/// Tells the actor to spawn its child process.
 ///
-/// This message carries the PID only. The Child handle is NOT included
-/// (doesn't implement Clone), and the primitive's info is already owned by
-/// the actor.
+/// The actor sends itself the first one from `after_start`, and the restart
+/// policy schedules every later one with `send_after`, so a backoff never
+/// occupies the mailbox: a stop request that arrives while one is running is
+/// handled at once.
 #[acton_message]
-pub struct ChildSpawned {
-    /// Process ID of the spawned child.
-    pub pid: u32,
-}
-
-/// Message sent when the child process could not be spawned at all.
-#[acton_message]
-pub struct ChildSpawnFailed {
-    /// Why the spawn failed.
-    pub error: String,
+pub struct SpawnChild {
+    /// `None` for the first start, `Some(n)` for restart number `n`.
+    pub attempt: Option<u32>,
 }
 
 /// Message sent when a child process has exited.
 ///
-/// Sent by the background monitoring task when `child.wait()` completes.
+/// Sent by the task that waits on the child, which the actor tracks so that
+/// stopping the actor waits for it.
 #[acton_message]
 pub struct ChildExited {
     /// Process ID of the exited child.
     pub pid: u32,
-    /// Exit status code (-1 if unknown).
+    /// Exit code, using 128 + signal for a signalled exit and -1 when the
+    /// operating system could not say.
     pub status: i32,
 }
-
-/// Message to trigger a health check.
-#[acton_message]
-pub struct HealthCheck;
 
 /// Message to request graceful stop.
 #[acton_message]
 pub struct StopPrimitive;
-
-/// Message asking the actor to respawn its child after a backoff.
-#[acton_message]
-pub struct RestartChild {
-    /// 1-based restart attempt this respawn represents.
-    pub attempt: u32,
-}
 
 /// Message telling the actor the engine is tearing the topology down.
 ///
@@ -329,32 +253,37 @@ pub struct RestartChild {
 #[acton_message]
 pub struct EngineShuttingDown;
 
+/// A primitive's live information, reported to the process manager after
+/// every change.
+///
+/// The actor owns the information and is its only writer. The process manager
+/// keeps the last report per primitive and publishes the set as one snapshot,
+/// which is what topology queries, startup readiness, admission and shutdown
+/// read.
+#[acton_message]
+pub struct StatusChanged {
+    /// The primitive's information as its actor now holds it.
+    pub info: PrimitiveInfo,
+}
+
 /// State for a primitive actor managing a child process.
 ///
-/// Note: We store only the PID, not the Child handle. The Child lives
-/// in a background tokio::spawn task that monitors it and sends
-/// `ChildExited` messages when it terminates.
-///
-/// Configuration values (path, args, env, socket_path) are NOT stored
-/// in state - they are captured by the lifecycle hook closures.
+/// The child handle itself lives in the task that waits on it, because
+/// waiting borrows it for as long as the child runs. Everything decided about
+/// the child is decided here.
 #[derive(Default, Debug)]
 pub struct PrimitiveActorState {
     /// Information about the primitive (name, kind, state, etc.).
     ///
     /// The actor is the only writer of the live parts of this value: `state`,
-    /// `pid` and `error`.
+    /// `pid` and `error`. `pid` is `Some` exactly while a child is running.
     pub info: PrimitiveInfo,
-    /// Process ID of the child (if running).
-    pub child_pid: Option<u32>,
     /// Whether the engine is shutting down, which suppresses restarts.
     pub shutting_down: bool,
     /// Unix-millisecond timestamps of restarts inside the current window.
     pub restart_attempts: Vec<u64>,
-    /// Publishes the live info to whoever reads the topology.
-    ///
-    /// The process manager holds the matching receiver, so it reports what the
-    /// actor last published instead of a registration-time copy.
-    pub status_tx: Option<watch::Sender<PrimitiveInfo>>,
+    /// The restart backoff currently armed, so a stop can cancel it.
+    backoff: Option<ScheduledSend>,
 }
 
 impl PrimitiveActorState {
@@ -367,21 +296,28 @@ impl PrimitiveActorState {
         }
     }
 
-    /// Apply a lifecycle event and publish the resulting status.
+    /// Apply a lifecycle event to the live info.
     ///
     /// Every transition goes through the pure [`next_status`] function, so the
-    /// state, the pid and the error can never disagree, and the published copy
-    /// is written here and nowhere else.
+    /// state, the pid and the error can never disagree.
     fn apply(&mut self, event: &LifecycleEvent) {
         let next = next_status(&self.status(), event);
         self.info.state = next.state;
         self.info.pid = next.pid;
         self.info.error = next.error;
-        self.child_pid = next.pid;
+    }
 
-        if let Some(tx) = &self.status_tx {
-            // An error here only means nothing is watching any more.
-            let _ = tx.send(self.info.clone());
+    /// The report that tells the process manager what `info` now says.
+    fn report(&self) -> StatusChanged {
+        StatusChanged {
+            info: self.info.clone(),
+        }
+    }
+
+    /// Stop a restart that is waiting out its backoff.
+    fn cancel_backoff(&mut self) {
+        if let Some(backoff) = self.backoff.take() {
+            backoff.cancel();
         }
     }
 }
@@ -401,33 +337,23 @@ pub struct PrimitiveActorConfig {
     pub socket_path: PathBuf,
     /// HTTP API port for topology queries.
     pub api_port: u16,
-    /// Writer for the live child PID, read by the process manager.
-    pub pid_watch: ChildPidWatch,
+    /// Where the actor reports its live info, normally the process manager.
+    pub status_reports: ActorHandle,
+    /// Told the moment the child is known to have exited, before any restart
+    /// is scheduled.
+    pub child_exits: Option<Arc<dyn ChildExitObserver>>,
     /// What to do when the child exits.
     pub restart: RestartPolicy,
     /// How restarts are paced and capped.
     pub restart_limits: RestartLimits,
 }
 
-/// Spawn the child process for a primitive and start monitoring it.
+/// Fork and exec the child process for a primitive.
 ///
-/// Used both for the initial spawn and for every restart. `attempt` is `None`
-/// for the first spawn and `Some(n)` for restart number `n`, which selects
-/// between the `system.started.<name>` and `system.restarted.<name>` events.
-async fn spawn_primitive_child(
-    config: &PrimitiveActorConfig,
-    self_handle: ActorHandle,
-    broker: ActorHandle,
-    attempt: Option<u32>,
-) {
-    let spawn_info = config.info.clone();
-    let name = spawn_info.name.clone();
-    let pid_watch = config.pid_watch.clone();
-
-    // Record the spawn attempt before it happens, so a slow or failing spawn
-    // is visible as `starting` rather than `configured`.
-    self_handle.send(ChildSpawning).await;
-
+/// This is a blocking `fork`/`exec`, as it is under any runtime. It runs
+/// inside the actor's handler, so the pid is in the actor's state before the
+/// handler returns and nothing can observe a child the actor does not know.
+fn spawn_child(config: &PrimitiveActorConfig) -> std::io::Result<(Child, u32)> {
     let mut cmd = Command::new(&config.path);
     cmd.args(&config.args);
 
@@ -439,10 +365,10 @@ async fn spawn_primitive_child(
         "EMERGENT_SOCKET",
         config.socket_path.to_string_lossy().as_ref(),
     );
-    cmd.env("EMERGENT_NAME", &name);
+    cmd.env("EMERGENT_NAME", &config.info.name);
     cmd.env("EMERGENT_API_PORT", config.api_port.to_string());
-    cmd.env("EMERGENT_PUBLISHES", spawn_info.publishes.join(","));
-    cmd.env("EMERGENT_SUBSCRIBES", spawn_info.subscribes.join(","));
+    cmd.env("EMERGENT_PUBLISHES", config.info.publishes.join(","));
+    cmd.env("EMERGENT_SUBSCRIBES", config.info.subscribes.join(","));
 
     // Isolate child from terminal SIGINT - only engine handles Ctrl+C.
     // Children get their own process group so Ctrl+C only affects the engine,
@@ -468,207 +394,186 @@ async fn spawn_primitive_child(
         }
     }
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let child = cmd.spawn()?;
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("Spawned child reported no PID"))?;
+    Ok((child, pid))
+}
+
+/// Wait for the child to exit and tell the actor.
+///
+/// The child handle lives here because waiting borrows it until the child is
+/// gone. The task reports the outcome and decides nothing: what an exit means
+/// is the actor's call.
+async fn report_child_exit(mut child: Child, pid: u32, name: String, actor: ActorHandle) {
+    let status = match child.wait().await {
+        Ok(status) => exit_code_from_status(&status),
         Err(e) => {
-            pid_watch.clear();
-            error!("Failed to spawn {}: {}", name, e);
-            self_handle
-                .send(ChildSpawnFailed {
-                    error: e.to_string(),
-                })
-                .await;
-            let event = create_system_event("system.error", &spawn_info, None, Some(e.to_string()));
-            broadcast_lifecycle_event(&broker, &name, "system.error", event).await;
-            return;
+            error!("Error waiting for {}: {}", name, e);
+            -1
         }
     };
+    actor.send(ChildExited { pid, status }).await;
+}
 
-    let Some(pid) = child.id() else {
-        pid_watch.clear();
-        error!("Failed to get PID for {}", name);
-        self_handle
-            .send(ChildSpawnFailed {
-                error: "Spawned child reported no PID".to_string(),
-            })
-            .await;
+/// Send SIGTERM to a child, logging a failure.
+#[cfg(unix)]
+fn sigterm(name: &str, pid: u32) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let Ok(raw) = i32::try_from(pid) else {
+        warn!("Cannot SIGTERM {} (pid: {}): out of range", name, pid);
         return;
     };
-
-    match attempt {
-        None => info!("Started {} (pid: {})", name, pid),
-        Some(n) => info!("Restarted {} (pid: {}, attempt: {})", name, pid, n),
+    match kill(Pid::from_raw(raw), Signal::SIGTERM) {
+        Ok(()) => info!("Sent SIGTERM to {} (pid: {})", name, pid),
+        Err(e) => warn!("Failed to send SIGTERM to {} (pid: {}): {}", name, pid, e),
     }
+}
 
-    // Publish the PID before anything else so the process manager can wait on
-    // (and if need be signal) this child.
-    pid_watch.set(pid);
-
-    // Store the PID via self-message; the actor owns the live state.
-    self_handle.send(ChildSpawned { pid }).await;
-
-    let (event_type, event) = match attempt {
-        None => (
-            "system.started",
-            create_system_event("system.started", &spawn_info, Some(pid), None),
-        ),
-        Some(n) => (
-            "system.restarted",
-            create_restarted_event(&spawn_info, pid, n),
-        ),
-    };
-    broadcast_lifecycle_event(&broker, &name, event_type, event).await;
-
-    // Monitor the child in a BACKGROUND TASK. The Child handle lives HERE,
-    // not in actor state, because it is not Clone.
-    let monitor_handle = self_handle.clone();
-    let monitor_info = spawn_info;
-    let monitor_broker = broker;
-    tokio::spawn(async move {
-        match child.wait().await {
-            Ok(status) => {
-                // Clear the watch first: the process manager may be waiting on
-                // exactly this signal.
-                pid_watch.clear();
-                let exit_code = exit_code_from_status(&status);
-                let clean = is_clean_exit(&status);
-                if clean {
-                    debug!(
-                        "{} exited with status {} (pid: {})",
-                        monitor_info.name, exit_code, pid
-                    );
-                } else {
-                    warn!(
-                        "{} exited with status {} (pid: {})",
-                        monitor_info.name, exit_code, pid
-                    );
-                }
-
-                monitor_handle
-                    .send(ChildExited {
-                        pid,
-                        status: exit_code,
-                    })
-                    .await;
-
-                let event_type = if clean {
-                    "system.stopped"
-                } else {
-                    "system.error"
-                };
-                let error_msg = if clean {
-                    None
-                } else {
-                    Some(exit_error_message(exit_code))
-                };
-                let event = create_system_event(event_type, &monitor_info, Some(pid), error_msg);
-                broadcast_lifecycle_event(&monitor_broker, &monitor_info.name, event_type, event)
-                    .await;
-            }
-            Err(e) => {
-                pid_watch.clear();
-                error!("Error waiting for {}: {}", monitor_info.name, e);
-            }
-        }
-    });
+/// SIGTERM is not available on this platform.
+#[cfg(not(unix))]
+fn sigterm(name: &str, _pid: u32) {
+    warn!("SIGTERM not supported on this platform for {}", name);
 }
 
 /// Build and configure a primitive actor.
 ///
 /// The actor will:
-/// - Spawn the child process in `after_start`
-/// - Broadcast `system.started.<name>` after successful spawn
-/// - Handle `ChildSpawned` messages to track the PID
-/// - Handle `ChildExited` messages when the child terminates, applying the
+/// - Send itself [`SpawnChild`] in `after_start`, and spawn the child when it
+///   handles it
+/// - Broadcast `system.started.<name>` after a successful spawn
+/// - Handle [`ChildExited`] when the child terminates: tell the exit observer,
+///   broadcast `system.stopped.<name>` or `system.error.<name>`, and apply the
 ///   configured restart policy
 /// - Broadcast `system.restarted.<name>` after a successful respawn
 /// - Terminate the child via SIGTERM in `before_stop`
-/// - Broadcast `system.stopped.<name>` after shutdown
-///
-/// Returns the actor together with a receiver for its live [`PrimitiveInfo`].
-/// The actor owns that info and publishes every change to the receiver, which
-/// is what the process manager reports for topology queries.
+/// - Report its live [`PrimitiveInfo`] to `config.status_reports` after every
+///   change
 pub fn build_primitive_actor(
     runtime: &mut ActorRuntime,
     config: PrimitiveActorConfig,
-) -> (
-    ManagedActor<Idle, PrimitiveActorState>,
-    watch::Receiver<PrimitiveInfo>,
-) {
+) -> ManagedActor<Idle, PrimitiveActorState> {
     let name = config.info.name.clone();
 
     let mut actor = runtime.new_actor_with_name::<PrimitiveActorState>(name);
 
     // The actor owns the live info from the start, so a primitive that has not
     // spawned yet still reports its own name, kind and wiring.
-    let (status_tx, status_rx) = watch::channel(config.info.clone());
     actor.model.info = config.info.clone();
-    actor.model.status_tx = Some(status_tx);
 
-    let start_config = config.clone();
-    let restart_config = config.clone();
-    let exit_policy = config.restart;
-    let exit_limits = config.restart_limits;
+    let config = Arc::new(config);
+    let spawn_config = Arc::clone(&config);
+    let exit_config = Arc::clone(&config);
+    let stop_config = config;
 
     actor
-        .after_start(move |actor| {
-            let config = start_config.clone();
-            let self_handle = actor.handle().clone();
-            let broker = actor.broker().clone();
-
-            async move {
-                spawn_primitive_child(&config, self_handle, broker, None).await;
-            }
+        .after_start(|actor| {
+            let me = actor.handle().clone();
+            async move { me.send(SpawnChild { attempt: None }).await }
         })
-        .before_stop(move |actor| {
+        .before_stop(|actor| {
             let name = actor.model.info.name.clone();
-            let pid = actor.model.child_pid;
+            let pid = actor.model.info.pid;
 
             async move {
                 info!("Stopping {}", name);
-
-                // Use stored PID to send SIGTERM - no Mutex needed!
-                // The monitor task will broadcast system.stopped when child exits
+                // Stopping the actor waits for the task that is waiting on the
+                // child, so a child still running here has to be told to go.
                 if let Some(pid) = pid {
-                    #[cfg(unix)]
-                    {
-                        use nix::sys::signal::{Signal, kill};
-                        use nix::unistd::Pid;
-
-                        if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-                            warn!("Failed to send SIGTERM to {} (pid: {}): {}", name, pid, e);
-                        } else {
-                            info!("Sent SIGTERM to {} (pid: {})", name, pid);
-                        }
-                    }
-
-                    #[cfg(not(unix))]
-                    {
-                        warn!("SIGTERM not supported on this platform for {}", name);
-                    }
+                    sigterm(&name, pid);
                 }
             }
         })
-        .mutate_on::<ChildSpawning>(|actor, _envelope| {
+        .mutate_on::<SpawnChild>(move |actor, envelope| {
+            let attempt = envelope.message().attempt;
+            let config = Arc::clone(&spawn_config);
+            let name = &config.info.name;
+            actor.model.backoff = None;
+
+            // Shutdown may have started while the backoff was running, or the
+            // child may already be back: either way there is nothing to do.
+            if actor.model.shutting_down || actor.model.info.pid.is_some() {
+                return Reply::ready();
+            }
+
             actor.model.apply(&LifecycleEvent::SpawnRequested);
-            Reply::ready()
-        })
-        .mutate_on::<ChildSpawned>(|actor, envelope| {
-            let pid = envelope.message().pid;
-            actor.model.apply(&LifecycleEvent::Spawned { pid });
-            Reply::ready()
-        })
-        .mutate_on::<ChildSpawnFailed>(|actor, envelope| {
-            let error = envelope.message().error.clone();
-            actor.model.apply(&LifecycleEvent::SpawnFailed { error });
-            Reply::ready()
+            let (event_type, event) = match spawn_child(&config) {
+                Ok((child, pid)) => {
+                    match attempt {
+                        None => info!("Started {} (pid: {})", name, pid),
+                        Some(n) => info!("Restarted {} (pid: {}, attempt: {})", name, pid, n),
+                    }
+                    actor.model.apply(&LifecycleEvent::Spawned { pid });
+                    let me = actor.handle().clone();
+                    actor
+                        .handle()
+                        .tracker()
+                        .spawn(report_child_exit(child, pid, name.clone(), me));
+                    match attempt {
+                        None => (
+                            "system.started",
+                            create_system_event("system.started", &config.info, Some(pid), None),
+                        ),
+                        Some(n) => (
+                            "system.restarted",
+                            create_restarted_event(&config.info, pid, n),
+                        ),
+                    }
+                }
+                Err(e) => {
+                    error!("Failed to spawn {}: {}", name, e);
+                    let error = e.to_string();
+                    actor.model.apply(&LifecycleEvent::SpawnFailed {
+                        error: error.clone(),
+                    });
+                    (
+                        "system.error",
+                        create_system_event("system.error", &config.info, None, Some(error)),
+                    )
+                }
+            };
+
+            let report = actor.model.report();
+            let broker = actor.broker().clone();
+            Reply::pending(async move {
+                // The pid is reported before the event is broadcast, so the
+                // process manager names this child before anything reacts to
+                // `system.started`.
+                config.status_reports.send(report).await;
+                broadcast_lifecycle_event(&broker, &config.info.name, event_type, event).await;
+            })
         })
         .mutate_on::<ChildExited>(move |actor, envelope| {
             let msg = envelope.message();
+            let config = Arc::clone(&exit_config);
+            let name = &config.info.name;
 
             // A stale notice from a PID we have already replaced: ignore it.
-            if actor.model.child_pid != Some(msg.pid) {
+            if actor.model.info.pid != Some(msg.pid) {
                 return Reply::ready();
+            }
+
+            // Before anything else, and before any restart can be scheduled:
+            // whatever the engine vouched for under this child's name goes
+            // with the child.
+            if let Some(observer) = &config.child_exits {
+                observer.on_child_exit(name, msg.pid);
+            }
+
+            let clean = is_clean_exit_code(msg.status);
+            if clean {
+                debug!(
+                    "{} exited with status {} (pid: {})",
+                    name, msg.status, msg.pid
+                );
+            } else {
+                warn!(
+                    "{} exited with status {} (pid: {})",
+                    name, msg.status, msg.pid
+                );
             }
 
             actor.model.apply(&LifecycleEvent::Exited {
@@ -676,41 +581,50 @@ pub fn build_primitive_actor(
                 code: msg.status,
             });
 
+            let (event_type, error) = if clean {
+                ("system.stopped", None)
+            } else {
+                ("system.error", Some(exit_error_message(msg.status)))
+            };
+            let mut events = vec![(
+                event_type,
+                create_system_event(event_type, &config.info, Some(msg.pid), error),
+            )];
+
             let now_ms = Timestamp::now().as_millis();
+            let limits = config.restart_limits;
             actor.model.restart_attempts =
-                prune_attempts(&actor.model.restart_attempts, now_ms, exit_limits.window_ms);
+                prune_attempts(&actor.model.restart_attempts, now_ms, limits.window_ms);
 
             let decision = decide_restart(
-                exit_policy,
+                config.restart,
                 outcome_from_exit_code(msg.status),
                 &actor.model.restart_attempts,
-                &exit_limits,
+                &limits,
                 now_ms,
                 actor.model.shutting_down,
             );
 
-            let name = actor.model.info.name.clone();
             match decision {
-                RestartDecision::NoRestart | RestartDecision::SuppressedByShutdown => {
-                    Reply::ready()
-                }
+                RestartDecision::NoRestart | RestartDecision::SuppressedByShutdown => {}
                 RestartDecision::Restart { delay, attempt } => {
                     actor.model.restart_attempts.push(now_ms);
                     // The backoff is part of the respawn, so the primitive
                     // reads as `starting` while it waits.
                     actor.model.apply(&LifecycleEvent::SpawnRequested);
-                    let self_handle = actor.handle().clone();
                     info!(
                         "Restarting {} in {} ms (attempt {} of {})",
                         name,
                         delay.as_millis(),
                         attempt,
-                        exit_limits.max_retries
+                        limits.max_retries
                     );
-                    Reply::pending(async move {
-                        tokio::time::sleep(delay).await;
-                        self_handle.send(RestartChild { attempt }).await;
-                    })
+                    actor.model.backoff = Some(actor.handle().send_after(
+                        SpawnChild {
+                            attempt: Some(attempt),
+                        },
+                        delay,
+                    ));
                 }
                 RestartDecision::Exhausted {
                     attempts,
@@ -724,109 +638,45 @@ pub fn build_primitive_actor(
                     actor.model.apply(&LifecycleEvent::RestartsExhausted {
                         reason: reason.clone(),
                     });
-                    let info = actor.model.info.clone();
-                    let broker = actor.broker().clone();
-                    Reply::pending(async move {
-                        let event = create_system_event("system.error", &info, None, Some(reason));
-                        broadcast_lifecycle_event(&broker, &info.name, "system.error", event).await;
-                    })
+                    events.push((
+                        "system.error",
+                        create_system_event("system.error", &config.info, None, Some(reason)),
+                    ));
                 }
             }
-        })
-        .mutate_on::<RestartChild>(move |actor, envelope| {
-            let attempt = envelope.message().attempt;
 
-            // Shutdown may have started while the backoff was running, or the
-            // child may already be back: either way there is nothing to do.
-            if actor.model.shutting_down || actor.model.child_pid.is_some() {
-                return Reply::ready();
-            }
-
-            let config = restart_config.clone();
-            let self_handle = actor.handle().clone();
+            let report = actor.model.report();
             let broker = actor.broker().clone();
             Reply::pending(async move {
-                spawn_primitive_child(&config, self_handle, broker, Some(attempt)).await;
+                config.status_reports.send(report).await;
+                for (event_type, event) in events {
+                    broadcast_lifecycle_event(&broker, &config.info.name, event_type, event).await;
+                }
             })
-        })
-        .act_on::<HealthCheck>(|actor, _envelope| {
-            // Health check is now passive - we're notified via ChildExited
-            // This handler can be used for explicit status queries
-            info!(
-                "Health check for {}: state={:?}, pid={:?}",
-                actor.model.info.name, actor.model.info.state, actor.model.child_pid
-            );
-            Reply::ready()
         })
         .mutate_on::<EngineShuttingDown>(|actor, _envelope| {
             actor.model.shutting_down = true;
+            actor.model.cancel_backoff();
             Reply::ready()
         })
-        .mutate_on::<StopPrimitive>(|actor, _envelope| {
-            let name = actor.model.info.name.clone();
+        .mutate_on::<StopPrimitive>(move |actor, _envelope| {
             // A stop request is always engine-initiated, so the child exiting
             // from here on is expected rather than a failure to recover from.
             actor.model.shutting_down = true;
+            actor.model.cancel_backoff();
 
-            let child_pid = actor.model.child_pid;
+            let Some(pid) = actor.model.info.pid else {
+                return Reply::ready();
+            };
             actor.model.apply(&LifecycleEvent::StopRequested);
+            sigterm(&actor.model.info.name, pid);
 
-            if let Some(pid) = child_pid {
-                // Send SIGTERM on Unix
-                #[cfg(unix)]
-                {
-                    use nix::sys::signal::{Signal, kill};
-                    use nix::unistd::Pid;
-
-                    let nix_pid = Pid::from_raw(pid as i32);
-                    if let Err(e) = kill(nix_pid, Signal::SIGTERM) {
-                        warn!("Failed to send SIGTERM to {}: {}", name, e);
-                    }
-                }
-
-                // On Windows, we'd need a different approach
-                #[cfg(not(unix))]
-                {
-                    warn!("SIGTERM not supported on this platform for {}", name);
-                }
-            }
-
-            Reply::ready()
+            let report = actor.model.report();
+            let config = Arc::clone(&stop_config);
+            Reply::pending(async move { config.status_reports.send(report).await })
         });
 
-    (actor, status_rx)
-}
-
-/// Check whether an exit status represents a clean shutdown.
-///
-/// Returns `true` for:
-/// - Exit code 0 (normal success)
-/// - Exit code 143 (process caught SIGTERM and exited with 128+15)
-/// - Killed by signal 15/SIGTERM (process did not catch the signal)
-///
-/// This prevents SIGTERM-killed processes from being logged as errors
-/// during engine-initiated graceful shutdown.
-#[must_use]
-fn is_clean_exit(status: &ExitStatus) -> bool {
-    if status.success() {
-        return true;
-    }
-
-    // Process caught SIGTERM and exited with conventional status 128+15=143
-    if status.code() == Some(143) {
-        return true;
-    }
-
-    // On Unix, process was killed directly by SIGTERM (didn't catch the signal)
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if status.signal() == Some(15) {
-            return true;
-        }
-    }
-
-    false
+    actor
 }
 
 /// Determine the exit code to report from an `ExitStatus`.
@@ -1127,95 +977,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn wait_returns_immediately_when_nothing_is_running() {
-        let (_w1, rx1) = ChildPidWatch::new();
-        let (_w2, rx2) = ChildPidWatch::new();
-        let mut watched = vec![("a".to_string(), rx1), ("b".to_string(), rx2)];
-
-        let start = tokio::time::Instant::now();
-        let alive = wait_for_children_exit(&mut watched, std::time::Duration::from_secs(5)).await;
-
-        assert!(alive.is_empty());
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(250),
-            "should not have waited: {:?}",
-            start.elapsed()
-        );
-    }
-
-    #[tokio::test]
-    async fn wait_returns_as_soon_as_the_last_child_exits() {
-        let (writer, rx) = ChildPidWatch::new();
-        writer.set(4242);
-        let mut watched = vec![("late".to_string(), rx)];
-
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            writer.clear();
-        });
-
-        let start = tokio::time::Instant::now();
-        let alive = wait_for_children_exit(&mut watched, std::time::Duration::from_secs(5)).await;
-
-        assert!(alive.is_empty());
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(1_000),
-            "should have returned on exit, not on the budget: {:?}",
-            start.elapsed()
-        );
-    }
-
-    #[tokio::test]
-    async fn wait_reports_survivors_with_their_pids_at_the_deadline() {
-        let (stubborn, stubborn_rx) = ChildPidWatch::new();
-        stubborn.set(1234);
-        let (quick, quick_rx) = ChildPidWatch::new();
-        quick.set(5678);
-        quick.clear();
-
-        let mut watched = vec![
-            ("quick".to_string(), quick_rx),
-            ("stubborn".to_string(), stubborn_rx),
-        ];
-
-        let alive =
-            wait_for_children_exit(&mut watched, std::time::Duration::from_millis(50)).await;
-
-        assert_eq!(alive, vec![("stubborn".to_string(), 1234)]);
-    }
-
-    #[tokio::test]
-    async fn wait_shares_one_deadline_across_every_child() {
-        let (a, a_rx) = ChildPidWatch::new();
-        a.set(1);
-        let (b, b_rx) = ChildPidWatch::new();
-        b.set(2);
-        let mut watched = vec![("a".to_string(), a_rx), ("b".to_string(), b_rx)];
-
-        let start = tokio::time::Instant::now();
-        let alive =
-            wait_for_children_exit(&mut watched, std::time::Duration::from_millis(100)).await;
-
-        assert_eq!(alive.len(), 2);
-        // Two children must not cost two budgets.
-        assert!(
-            start.elapsed() < std::time::Duration::from_millis(180),
-            "budget should be shared, not per child: {:?}",
-            start.elapsed()
-        );
-    }
-
-    #[tokio::test]
-    async fn wait_treats_a_zero_budget_as_a_liveness_snapshot() {
-        let (w, rx) = ChildPidWatch::new();
-        w.set(99);
-        let mut watched = vec![("x".to_string(), rx)];
-
-        let alive = wait_for_children_exit(&mut watched, std::time::Duration::ZERO).await;
-        assert_eq!(alive, vec![("x".to_string(), 99)]);
-    }
-
     #[cfg(unix)]
     mod unix_exit_status_tests {
         use super::*;
@@ -1224,7 +985,7 @@ mod tests {
         #[test]
         fn test_is_clean_exit_success() {
             let status = ExitStatus::from_raw(0);
-            assert!(is_clean_exit(&status));
+            assert!(is_clean_exit_code(exit_code_from_status(&status)));
         }
 
         #[test]
@@ -1232,7 +993,7 @@ mod tests {
             // Process killed by SIGTERM (signal 15), raw wait status = signal << 0
             // On Unix, raw status for signal N is just N (no high byte set)
             let status = ExitStatus::from_raw(15);
-            assert!(is_clean_exit(&status));
+            assert!(is_clean_exit_code(exit_code_from_status(&status)));
         }
 
         #[test]
@@ -1240,21 +1001,21 @@ mod tests {
             // Process caught SIGTERM and exited with 143 (128+15)
             // On Unix, raw status for exit code N is N << 8
             let status = ExitStatus::from_raw(143 << 8);
-            assert!(is_clean_exit(&status));
+            assert!(is_clean_exit_code(exit_code_from_status(&status)));
         }
 
         #[test]
         fn test_is_clean_exit_sigkill_is_error() {
             // SIGKILL (signal 9) is not a clean exit
             let status = ExitStatus::from_raw(9);
-            assert!(!is_clean_exit(&status));
+            assert!(!is_clean_exit_code(exit_code_from_status(&status)));
         }
 
         #[test]
         fn test_is_clean_exit_nonzero_code_is_error() {
             // Exit code 1 is not clean
             let status = ExitStatus::from_raw(1 << 8);
-            assert!(!is_clean_exit(&status));
+            assert!(!is_clean_exit_code(exit_code_from_status(&status)));
         }
 
         #[test]

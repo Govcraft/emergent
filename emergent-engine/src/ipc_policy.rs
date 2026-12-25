@@ -197,7 +197,7 @@ pub struct EnginePolicy {
     /// `authorize` runs on acton's connection task and must not block, and the
     /// subscription manager it would need does not exist until the listener has
     /// started, so the policy hands the report over and returns.
-    rejections: Option<tokio::sync::mpsc::UnboundedSender<RejectionReport>>,
+    rejections: Option<acton_reactive::runtime::mpsc::UnboundedSender<RejectionReport>>,
     /// Whether an unmanaged connection may be held to the name it claims.
     unmanaged_names: UnmanagedNames,
 }
@@ -249,7 +249,7 @@ impl EnginePolicy {
     #[must_use]
     pub fn reporting_to(
         mut self,
-        rejections: tokio::sync::mpsc::UnboundedSender<RejectionReport>,
+        rejections: acton_reactive::runtime::mpsc::UnboundedSender<RejectionReport>,
     ) -> Self {
         self.rejections = Some(rejections);
         self
@@ -984,7 +984,7 @@ mod tests {
             EnforcementMode::Warn,
             EnforcementMode::Strict,
         ] {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut rx) = acton_reactive::runtime::mpsc::unbounded_channel();
             let policy = policy(mode).0.reporting_to(tx);
             let result = policy.authorize_request(&managed("timer"), &frame, None);
             if mode == EnforcementMode::Strict {
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn an_unmanaged_name_is_a_claim_even_when_declarations_use_it() -> anyhow::Result<()> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = acton_reactive::runtime::mpsc::unbounded_channel();
         let policy = policy(EnforcementMode::Strict)
             .0
             .naming_unmanaged(UnmanagedNames::Claimed)
@@ -1043,7 +1043,7 @@ mod tests {
 
     #[test]
     fn a_valid_exact_topic_keeps_its_name_beyond_the_wildcard_limit() -> anyhow::Result<()> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = acton_reactive::runtime::mpsc::unbounded_channel();
         let policy = policy(EnforcementMode::Strict).0.reporting_to(tx);
         let topic = format!("timer.{}", "x".repeat(MAX_PATTERN_LEN));
         let request = publish("timer", &topic);
@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn a_rejection_that_names_nobody_is_logged_and_not_reported_as_an_event() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = acton_reactive::runtime::mpsc::unbounded_channel();
         let policy = EnginePolicy::new(
             declarations(EnforcementMode::Strict),
             Arc::new(NoResolver),

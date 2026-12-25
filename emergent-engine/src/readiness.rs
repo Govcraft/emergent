@@ -60,12 +60,12 @@
 //! controls what happens next and can usefully hold it.
 //!
 //! [`evaluate_tier`], [`classify`], [`attribute`], [`absorb`] and
-//! [`is_primitive_subscription`] are pure. [`StartupObserver`] and the polling
-//! loop in [`crate::process_manager`] gather the observations; these decide.
+//! [`is_primitive_subscription`] are pure. [`StartupObserver`] and the wait in
+//! [`crate::process_manager`] gather the observations; these decide.
 
 use std::collections::{BTreeSet, HashMap};
 
-use tokio::sync::{Mutex, mpsc};
+use acton_reactive::runtime::mpsc;
 
 use crate::ipc_identity::ConnectionIdentity;
 use crate::ipc_policy::PolicyObserver;
@@ -257,10 +257,13 @@ pub struct StartupObserver {
     tx: mpsc::UnboundedSender<ObservedSubscriber>,
 }
 
-/// The receiving half, drained by the startup wait.
+/// The receiving half, read by the startup wait.
+///
+/// It has one reader, the startup sequence, which holds it exclusively, so it
+/// needs no lock.
 #[derive(Debug)]
 pub struct SubscribeSignals {
-    rx: Mutex<mpsc::UnboundedReceiver<ObservedSubscriber>>,
+    rx: mpsc::UnboundedReceiver<ObservedSubscriber>,
 }
 
 impl StartupObserver {
@@ -268,7 +271,7 @@ impl StartupObserver {
     #[must_use]
     pub fn channel() -> (Self, SubscribeSignals) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { tx }, SubscribeSignals { rx: Mutex::new(rx) })
+        (Self { tx }, SubscribeSignals { rx })
     }
 
     /// Record an authorized subscribe. Called from the policy; must not block.
@@ -287,14 +290,19 @@ impl StartupObserver {
 }
 
 impl SubscribeSignals {
-    /// Take everything observed since the last drain.
-    pub async fn drain(&self) -> Vec<ObservedSubscriber> {
-        let mut rx = self.rx.lock().await;
+    /// Take everything observed since the last read, without waiting.
+    pub fn drain(&mut self) -> Vec<ObservedSubscriber> {
         let mut observed = Vec::new();
-        while let Ok(subscriber) = rx.try_recv() {
+        while let Ok(subscriber) = self.rx.try_recv() {
             observed.push(subscriber);
         }
         observed
+    }
+
+    /// Wait for the next observed subscribe. `None` once every observer is
+    /// gone, after which nothing can arrive.
+    pub async fn next(&mut self) -> Option<ObservedSubscriber> {
+        self.rx.recv().await
     }
 }
 
@@ -321,6 +329,7 @@ impl PolicyObserver for StartupObserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acton_test::prelude::acton_test;
 
     fn member(name: &str, declares_subscriptions: bool, evidence: Evidence) -> TierMember {
         TierMember {
@@ -632,36 +641,51 @@ mod tests {
         assert_eq!(ledger.unattributed.len(), UNATTRIBUTED_CAP);
     }
 
-    #[tokio::test]
-    async fn an_authorized_subscribe_reaches_the_startup_wait() {
-        let (observer, signals) = StartupObserver::channel();
+    #[test]
+    fn an_authorized_subscribe_reaches_the_startup_wait() {
+        let (observer, mut signals) = StartupObserver::channel();
         observer.note_subscribe(
             ObservedSubscriber::Pid(41),
             &["timer.tick".to_string(), "system.shutdown".to_string()],
         );
-        assert_eq!(signals.drain().await, vec![ObservedSubscriber::Pid(41)]);
+        assert_eq!(signals.drain(), vec![ObservedSubscriber::Pid(41)]);
         assert!(
-            signals.drain().await.is_empty(),
+            signals.drain().is_empty(),
             "a drained signal is not delivered twice"
         );
     }
 
-    #[tokio::test]
-    async fn a_discovery_only_subscribe_is_not_signalled() {
-        let (observer, signals) = StartupObserver::channel();
+    #[test]
+    fn a_discovery_only_subscribe_is_not_signalled() {
+        let (observer, mut signals) = StartupObserver::channel();
         observer.note_subscribe(
             ObservedSubscriber::Pid(41),
             &[DISCOVERY_RESPONSE_TOPIC.to_string()],
         );
         observer.note_subscribe(ObservedSubscriber::Pid(41), &[]);
         assert!(
-            signals.drain().await.is_empty(),
+            signals.drain().is_empty(),
             "asking what to subscribe to is not subscribing"
         );
     }
 
-    #[tokio::test]
-    async fn an_observer_outliving_the_startup_wait_does_not_panic() {
+    #[acton_test]
+    async fn the_startup_wait_is_woken_by_the_next_subscribe() {
+        let (observer, mut signals) = StartupObserver::channel();
+        let reported = acton_reactive::runtime::spawn(async move {
+            observer.note_subscribe(ObservedSubscriber::Pid(41), &["timer.tick".to_string()]);
+        });
+        assert_eq!(signals.next().await, Some(ObservedSubscriber::Pid(41)));
+        assert!(reported.await.is_ok());
+        assert_eq!(
+            signals.next().await,
+            None,
+            "once every observer is gone there is nothing left to wait for"
+        );
+    }
+
+    #[test]
+    fn an_observer_outliving_the_startup_wait_does_not_panic() {
         let (observer, signals) = StartupObserver::channel();
         drop(signals);
         observer.note_subscribe(ObservedSubscriber::Pid(41), &["timer.tick".to_string()]);

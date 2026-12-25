@@ -67,7 +67,7 @@ pub struct TemplateHandlerState;
 /// 2. Renders each template file using MiniJinja
 /// 3. Emits `TemplateRenderedMessage` for each file
 /// 4. Emits `AllTemplatesRendered` when done
-pub fn build_template_handler_actor(runtime: &mut ActorRuntime) -> ActorHandle {
+pub async fn build_template_handler_actor(runtime: &mut ActorRuntime) -> ActorHandle {
     let mut actor =
         runtime.new_actor_with_name::<TemplateHandlerState>("scaffold_handler".to_string());
 
@@ -149,12 +149,7 @@ pub fn build_template_handler_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         })
     });
 
-    // Subscribe to scaffold request messages
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(async {
-            let handle = actor.start().await;
-            handle.subscribe::<ScaffoldRequestMessage>().await;
-            handle
-        })
-    })
+    // Subscribed before it starts, so no request can be broadcast in between.
+    actor.handle().subscribe::<ScaffoldRequestMessage>().await;
+    actor.start().await
 }

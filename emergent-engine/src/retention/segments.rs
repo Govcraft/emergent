@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Default)]
+#[derive(Default, Debug, Clone)]
 pub(super) struct Inventory {
     scanned: Option<(PathBuf, NaiveDate)>,
     files: BTreeMap<(i64, PathBuf), u64>,

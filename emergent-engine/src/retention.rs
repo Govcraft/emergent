@@ -190,7 +190,7 @@ pub fn prune(
 }
 
 /// State shared across successive passes for one event store.
-#[derive(Default)]
+#[derive(Default, Debug, Clone)]
 pub struct Maintenance {
     segments: segments::Inventory,
 }

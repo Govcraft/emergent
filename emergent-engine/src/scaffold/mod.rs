@@ -40,12 +40,19 @@ pub mod sink;
 pub mod source;
 pub mod templates;
 
+use std::time::Duration;
+
 use acton_reactive::prelude::*;
+use acton_reactive::runtime::mpsc;
+use acton_reactive::runtime::time::timeout;
 
 use cli::ScaffoldArgs;
 use handler::build_template_handler_actor;
 use sink::{ScaffoldCompleteMessage, build_file_writer_actor};
 use source::{ScaffoldAborted, StartScaffold, build_cli_source_actor};
+
+/// How long the whole workflow may take before the command gives up.
+const WORKFLOW_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Run the scaffold command with the given arguments.
 ///
@@ -66,69 +73,61 @@ pub async fn run_scaffold(args: ScaffoldArgs) -> anyhow::Result<()> {
     let mut runtime = ActonApp::launch_async().await;
 
     // Build the actor pipeline
-    let source_handle = build_cli_source_actor(&mut runtime);
-    let _handler_handle = build_template_handler_actor(&mut runtime);
-    let _sink_handle = build_file_writer_actor(&mut runtime);
+    let source_handle = build_cli_source_actor(&mut runtime).await;
+    let _handler_handle = build_template_handler_actor(&mut runtime).await;
+    let _sink_handle = build_file_writer_actor(&mut runtime).await;
 
     // Create a completion listener
     let mut completion_actor = runtime.new_actor_with_name::<()>("scaffold_completion".to_string());
 
-    // The outcome of the run: `Err` carries the message the command fails with.
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    let tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
+    // The outcome of the run: `Err` carries the message the command fails
+    // with. One slot, so the first outcome reported is the one that counts.
+    let (tx, mut rx) = mpsc::channel::<Result<(), String>>(1);
 
-    let tx_clone = tx.clone();
+    let outcomes = tx.clone();
     completion_actor.act_on::<ScaffoldCompleteMessage>(move |_actor, envelope| {
-        let tx = tx_clone.clone();
         let outcome = envelope.message().result.error.clone().map_or(Ok(()), Err);
-        Reply::pending(async move {
-            if let Some(tx) = tx.lock().await.take() {
-                let _ = tx.send(outcome);
-            }
-        })
+        let _ = outcomes.try_send(outcome);
+        Reply::ready()
     });
 
-    let tx_clone = tx.clone();
     completion_actor.act_on::<ScaffoldAborted>(move |_actor, envelope| {
-        let tx = tx_clone.clone();
         let msg = envelope.message();
         let outcome = if msg.cancelled {
             Ok(())
         } else {
             Err(msg.reason.clone())
         };
-        Reply::pending(async move {
-            if let Some(tx) = tx.lock().await.take() {
-                let _ = tx.send(outcome);
-            }
-        })
+        let _ = tx.try_send(outcome);
+        Reply::ready()
     });
 
-    let completion_handle = completion_actor.start().await;
-    completion_handle
+    // Subscribed before it starts, and before the workflow is triggered.
+    completion_actor
+        .handle()
         .subscribe::<ScaffoldCompleteMessage>()
         .await;
-    completion_handle.subscribe::<ScaffoldAborted>().await;
+    completion_actor
+        .handle()
+        .subscribe::<ScaffoldAborted>()
+        .await;
+    completion_actor.start().await;
 
     // Trigger the workflow
     source_handle.send(StartScaffold { args }).await;
 
-    // Wait for the outcome with a timeout
-    let timeout = tokio::time::Duration::from_secs(30);
-    let outcome = match tokio::time::timeout(timeout, rx).await {
-        Ok(Ok(outcome)) => {
-            // Let the actors finish their current work before shutdown.
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-            outcome
-        }
-        Ok(Err(_)) => Err("the scaffold workflow ended before reporting a result".to_string()),
+    // Wait for the outcome with a timeout. The interactive wizard runs inside
+    // the workflow, so this also bounds how long it waits on the terminal.
+    let outcome = match timeout(WORKFLOW_TIMEOUT, rx.recv()).await {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => Err("the scaffold workflow ended before reporting a result".to_string()),
         Err(_) => Err(format!(
             "the scaffold workflow timed out after {} seconds",
-            timeout.as_secs()
+            WORKFLOW_TIMEOUT.as_secs()
         )),
     };
 
-    // Shutdown the runtime
+    // Stopping the actors waits for whatever each is still handling.
     runtime.shutdown_all().await?;
 
     match outcome {

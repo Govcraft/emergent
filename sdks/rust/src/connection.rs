@@ -33,6 +33,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// The channel an `IpcClient` delivers the engine's pushes on.
+///
+/// Acton owns this channel, so it is Acton's own `mpsc` rather than Tokio's.
+/// It is waker-based and can be awaited from any executor.
+pub(crate) type PushReceiver = acton_reactive::runtime::mpsc::Receiver<IpcPushNotification>;
+
 /// IPC wrapper message for `EmergentMessage`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct IpcEmergentMessage {
@@ -262,7 +268,7 @@ enum StreamEnd {
 /// This replaces the duplicated ~100-line read loops that were previously
 /// copy-pasted between Handler and Sink.
 async fn push_to_message_stream(
-    mut push_rx: mpsc::Receiver<IpcPushNotification>,
+    mut push_rx: PushReceiver,
     tx: mpsc::Sender<EmergentMessage>,
     name: String,
     shutdown_kind: &str,
@@ -939,7 +945,7 @@ impl EmergentSource {
     /// already get the same signal through their subscription stream.
     ///
     /// Returns `None` if the receiver was already taken.
-    pub(crate) fn take_engine_push_channel(&self) -> Option<mpsc::Receiver<IpcPushNotification>> {
+    pub(crate) fn take_engine_push_channel(&self) -> Option<PushReceiver> {
         self.client.take_push_receiver()
     }
 }
@@ -1886,7 +1892,7 @@ mod tests {
 
     #[tokio::test]
     async fn matching_shutdown_ends_the_message_stream() {
-        let (push_tx, push_rx) = mpsc::channel(8);
+        let (push_tx, push_rx) = acton_reactive::runtime::mpsc::channel(8);
         let (tx, rx) = mpsc::channel(8);
         let mut stream = MessageStream::new(rx);
 
@@ -1923,7 +1929,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_for_another_kind_leaves_the_stream_open() {
-        let (push_tx, push_rx) = mpsc::channel(8);
+        let (push_tx, push_rx) = acton_reactive::runtime::mpsc::channel(8);
         let (tx, rx) = mpsc::channel(8);
         let mut stream = MessageStream::new(rx);
 

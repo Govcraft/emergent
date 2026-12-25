@@ -65,9 +65,11 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acton_reactive::ipc::{IpcAccessDenied, IpcListenerHandle, PeerCredentials};
+use acton_reactive::runtime::sync::watch;
+use acton_reactive::runtime::time::timeout_at;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -375,22 +377,28 @@ pub trait IdentityResolver: Send + Sync + std::panic::RefUnwindSafe + 'static {
     ) -> Result<ConnectionIdentity, IpcAccessDenied>;
 }
 
+/// The children the engine holds as running, by pid, at one moment.
+///
+/// A snapshot. Whoever owns the table publishes a new one when a pid appears
+/// or goes; nothing mutates one that has been published.
+pub type ChildTable = Arc<HashMap<u32, String>>;
+
 /// A live view of the children the engine has spawned, by pid.
 ///
 /// Admission is the only asynchronous hook acton offers, which is why the
 /// identity is resolved once there and then carried on the connection for its
-/// lifetime. The process manager implements this over the same watch channels
-/// startup readiness joins against, so there is one table and not two.
-#[async_trait::async_trait]
+/// lifetime. The process manager implements this over the table its topology
+/// actor publishes, the same one startup readiness joins against, so there is
+/// one table and not two.
 pub trait SpawnedChildren: Send + Sync + 'static {
-    /// The pid of every primitive the engine currently holds as running.
-    async fn child_names_by_pid(&self) -> HashMap<u32, String>;
+    /// A receiver for the table: read it for the current children, await it
+    /// for the next change.
+    fn children(&self) -> watch::Receiver<ChildTable>;
 }
 
-/// How many times admission re-reads the child table before giving up.
-const DEFAULT_ADMISSION_ATTEMPTS: u32 = 5;
-/// How long admission waits between those reads.
-const DEFAULT_ADMISSION_BACKOFF: Duration = Duration::from_millis(40);
+/// How long admission waits for the child table to name a peer that is inside
+/// the engine's process tree.
+const DEFAULT_ADMISSION_PATIENCE: Duration = Duration::from_millis(200);
 
 /// Names a peer by walking its process ancestry to a child the engine spawned.
 pub struct AncestryResolver {
@@ -398,8 +406,7 @@ pub struct AncestryResolver {
     mode: AuthenticationMode,
     engine_pid: u32,
     engine_uid: u32,
-    attempts: u32,
-    backoff: Duration,
+    patience: Duration,
 }
 
 // The resolver's own state is fixed once it is built and `resolve` takes
@@ -417,8 +424,7 @@ impl AncestryResolver {
             mode,
             engine_pid: std::process::id(),
             engine_uid: nix::unistd::Uid::effective().as_raw(),
-            attempts: DEFAULT_ADMISSION_ATTEMPTS,
-            backoff: DEFAULT_ADMISSION_BACKOFF,
+            patience: DEFAULT_ADMISSION_PATIENCE,
         }
     }
 
@@ -430,40 +436,46 @@ impl AncestryResolver {
         self
     }
 
-    /// Override the retry budget.
+    /// Override how long admission waits for an unrecorded child to be named.
     #[must_use]
-    pub const fn with_admission_retry(mut self, attempts: u32, backoff: Duration) -> Self {
-        self.attempts = attempts;
-        self.backoff = backoff;
+    pub const fn with_admission_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
         self
     }
 
     /// Walk the peer's ancestry, waiting briefly for a pid the engine has
     /// spawned but not yet recorded.
     ///
-    /// The engine records a child's pid on its own task, so a fast primitive
-    /// can connect before the table names it. Only a peer inside the engine's
+    /// A primitive's actor learns its child's pid in the turn it forks, and
+    /// the child table is told a message later, so a very fast primitive can
+    /// connect before the table names it. Only a peer inside the engine's
     /// process tree can be in that position, which is exactly
     /// [`Resolution::UnrecordedChild`]; anything else is answered on the first
-    /// look, so a CLI query pays nothing for the retry.
+    /// look, so a CLI query pays nothing for the wait. The wait is for the
+    /// table's next change, not for a timer, so the peer is admitted the
+    /// moment it is named.
     async fn walk(&self, peer_pid: Option<u32>) -> Resolution {
-        for attempt in 1..=self.attempts {
-            let children = self.children.child_names_by_pid().await;
-            let resolution =
-                resolve_ancestry(peer_pid, self.engine_pid, &children, &proc_parent_of);
-            if resolution != Resolution::UnrecordedChild || attempt == self.attempts {
-                if attempt > 1 {
+        let mut children = self.children.children();
+        let deadline = Instant::now() + self.patience;
+        let mut waited = false;
+        loop {
+            let table = Arc::clone(&children.borrow_and_update());
+            let resolution = resolve_ancestry(peer_pid, self.engine_pid, &table, &proc_parent_of);
+            if resolution != Resolution::UnrecordedChild {
+                if waited {
                     debug!(
-                        attempt,
                         peer.pid = ?peer_pid,
                         "Resolved a peer the child table did not name at first look"
                     );
                 }
                 return resolution;
             }
-            tokio::time::sleep(self.backoff).await;
+            // Out of patience, or the table's owner is gone: the answer stands.
+            if !matches!(timeout_at(deadline, children.changed()).await, Ok(Ok(()))) {
+                return resolution;
+            }
+            waited = true;
         }
-        Resolution::Foreign
     }
 }
 
@@ -529,9 +541,9 @@ impl ConnectionRevoker for IpcListenerHandle {
 
 /// Told when a primitive's child process has exited.
 ///
-/// The process manager drives this off the same pid watch shutdown waits on,
-/// so it fires the moment the monitor task clears the pid, before any restart
-/// backoff has elapsed.
+/// Each primitive's actor calls this from the handler that learns of the exit,
+/// before it clears the pid or schedules a restart, so nothing the engine
+/// vouched for under the old child's name survives into the next one.
 pub trait ChildExitObserver: Send + Sync + 'static {
     /// The named primitive's child, which had this pid, is gone.
     fn on_child_exit(&self, name: &str, pid: u32);
@@ -700,6 +712,9 @@ impl ChildExitObserver for ConnectionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acton_reactive::runtime::spawn;
+    use acton_reactive::runtime::time::sleep;
+    use acton_test::prelude::acton_test;
 
     /// The engine's pid in every ancestry case below.
     const ENGINE: u32 = 1000;
@@ -1041,32 +1056,27 @@ mod tests {
     // ========================================================================
 
     /// A child table the test controls, standing in for the process manager.
-    struct Table(Mutex<HashMap<u32, String>>);
+    struct Table(watch::Sender<ChildTable>);
 
     impl Table {
         fn new(pairs: &[(u32, &str)]) -> Arc<Self> {
-            Arc::new(Self(Mutex::new(children(pairs))))
+            Arc::new(Self(watch::Sender::new(Arc::new(children(pairs)))))
         }
 
         fn insert(&self, pid: u32, name: &str) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(pid, name.to_owned());
+            self.0.send_modify(|table| {
+                Arc::make_mut(table).insert(pid, name.to_owned());
+            });
         }
     }
 
-    #[async_trait::async_trait]
     impl SpawnedChildren for Table {
-        async fn child_names_by_pid(&self) -> HashMap<u32, String> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+        fn children(&self) -> watch::Receiver<ChildTable> {
+            self.0.subscribe()
         }
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn the_resolver_names_a_child_the_table_already_holds() {
         let resolver =
             AncestryResolver::new(Table::new(&[(2000, "timer")]), AuthenticationMode::Off)
@@ -1077,7 +1087,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn the_resolver_waits_for_a_child_the_table_does_not_name_yet() {
         // The startup race. The walk is driven with this process's own pid and
         // this process is told it is the engine, so the first look answers
@@ -1086,29 +1096,51 @@ mod tests {
         let pid = std::process::id();
         let resolver = AncestryResolver::new(table.clone(), AuthenticationMode::Off)
             .with_process_facts(pid, 1000)
-            .with_admission_retry(40, Duration::from_millis(5));
+            .with_admission_patience(Duration::from_secs(30));
 
+        // The walk is waiting on the table by the time this task runs or it
+        // sees the entry on its first look; either way the answer is the name,
+        // and it arrives without spending the patience.
         let filler = table.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let filled = spawn(async move {
+            sleep(Duration::from_millis(20)).await;
             filler.insert(pid, "late");
         });
 
+        let started = Instant::now();
         assert_eq!(
             resolver.walk(Some(pid)).await,
             Resolution::Primitive("late".to_string()),
-            "a pid recorded during the retry window is still named"
+            "a pid recorded during the wait is still named"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the peer is named when the table changes, not when the patience runs out"
+        );
+        assert!(filled.await.is_ok());
+    }
+
+    #[acton_test]
+    async fn the_resolver_gives_up_on_a_child_the_table_never_names() {
+        let pid = std::process::id();
+        let resolver = AncestryResolver::new(Table::new(&[]), AuthenticationMode::Off)
+            .with_process_facts(pid, 1000)
+            .with_admission_patience(Duration::from_millis(30));
+        assert_eq!(
+            resolver.walk(Some(pid)).await,
+            Resolution::UnrecordedChild,
+            "an unrecorded child is answered once the patience is spent"
         );
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn the_resolver_does_not_wait_on_a_peer_outside_the_engines_tree() {
-        // Retrying a foreign peer would put the whole backoff in front of
+        // Waiting on a foreign peer would put the whole patience in front of
         // every CLI query. pid 1 is outside any engine's tree.
         let resolver = AncestryResolver::new(Table::new(&[]), AuthenticationMode::Off)
             .with_process_facts(ENGINE, 1000)
-            .with_admission_retry(5, Duration::from_secs(30));
-        let started = std::time::Instant::now();
+            .with_admission_patience(Duration::from_secs(30));
+        let started = Instant::now();
         assert_eq!(resolver.walk(Some(1)).await, Resolution::Foreign);
         assert!(
             started.elapsed() < Duration::from_secs(1),

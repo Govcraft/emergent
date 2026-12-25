@@ -1,7 +1,7 @@
 //! Real socket regressions for publish after transport failure.
 use super::*;
 use acton_reactive::ipc::protocol::read_frame;
-use tokio::net::{UnixListener, UnixStream};
+use acton_reactive::ipc::transport::{UnixListener, UnixStream};
 use tokio::time::{Duration, timeout};
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -96,7 +96,7 @@ async fn ack_deadline_includes_waiting_for_earlier_publishes() -> TestResult {
     assert_ack_times_out(&source.watcher).await?;
     // Timing out must not let the second frame overtake the first.
     assert!(matches!(
-        server.try_read(&mut [0u8]),
+        std::io::Read::read(&mut server.get_ref(), &mut [0u8]),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
     ));
     drop(server);

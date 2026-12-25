@@ -9,6 +9,9 @@
 
 use acton_reactive::ipc::{IpcPushNotification, SubscriptionManager};
 use acton_reactive::prelude::*;
+use acton_reactive::runtime::mpsc;
+use acton_reactive::runtime::sync::oneshot;
+use acton_reactive::runtime::task::spawn_blocking;
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::get};
 use clap::{Parser, Subcommand};
@@ -164,6 +167,7 @@ use emergent_engine::publish_reply::should_reply;
 use emergent_engine::readiness::StartupObserver;
 use emergent_engine::replay::{EventReplay, ReplayReply};
 use emergent_engine::retention;
+use emergent_engine::runtime::EngineRuntime;
 use emergent_engine::topology::build_topology_payload;
 
 // ============================================================================
@@ -365,22 +369,6 @@ fn init_event_stores(config: &EmergentConfig) -> Result<EventStoreWrapper> {
     Ok(EventStoreWrapper { json_log, sqlite })
 }
 
-/// The periodic task never overlaps a previous pass. An orderly shutdown
-/// cancels its timer and lets a transaction already in flight finish.
-struct RetentionTask {
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl RetentionTask {
-    async fn stop(self) {
-        let _ = self.stop.send(());
-        if let Err(error) = self.task.await {
-            warn!("Stopping event retention failed: {error}");
-        }
-    }
-}
-
 fn next_pass(report: &retention::PruneReport, interval: Duration) -> Duration {
     // A failure in one store must not stall catch-up in the other.
     if report.more {
@@ -392,10 +380,37 @@ fn next_pass(report: &retention::PruneReport, interval: Duration) -> Duration {
     }
 }
 
-fn start_retention(
+/// Tells the retention actor to run one maintenance pass.
+#[acton_message]
+struct RunRetentionPass;
+
+/// The outcome of a pass, sent by the retention actor to itself.
+///
+/// A pass runs on the blocking pool, so its result comes back as a message.
+/// `maintenance` is `None` when the pass panicked and took its state with it.
+#[acton_message]
+struct RetentionPassFinished {
+    maintenance: Option<retention::Maintenance>,
+    delay: Duration,
+}
+
+/// The actor that prunes the event store on a schedule.
+///
+/// It owns the maintenance state and holds it between passes. A pass takes the
+/// state with it and brings it back, and the next pass is scheduled only then,
+/// so two passes cannot overlap. Stopping the actor cancels the timer and
+/// waits for a pass already in flight, which lets its transaction finish.
+#[derive(Default, Debug)]
+struct Retention {
+    maintenance: retention::Maintenance,
+}
+
+/// Run the startup pass, then start the actor that runs every later one.
+async fn start_retention(
+    runtime: &mut ActorRuntime,
     event_store: &Arc<EventStoreWrapper>,
     config: &EmergentConfig,
-) -> Option<RetentionTask> {
+) -> Option<ActorHandle> {
     let policy = config.event_store.clone();
     let Some(interval) = policy.interval() else {
         info!("Event retention disabled (retention_days = 0): nothing is pruned");
@@ -426,31 +441,49 @@ fn start_retention(
         );
         (maintenance, delay)
     };
+
     // Run one bounded pass before producers start.
-    let (mut maintenance, mut delay) = run(retention::Maintenance::default());
-    let (stop, mut cancelled) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut cancelled => break,
-                _ = tokio::time::sleep(delay) => {}
-            }
+    let (maintenance, delay) = run(retention::Maintenance::default());
+
+    let mut actor = runtime.new_actor_with_name::<Retention>("retention".to_string());
+    actor.model.maintenance = maintenance;
+    actor
+        .mutate_on::<RunRetentionPass>(move |actor, _| {
+            let maintenance = std::mem::take(&mut actor.model.maintenance);
             let pass = run.clone();
-            (maintenance, delay) =
-                match tokio::task::spawn_blocking(move || pass(maintenance)).await {
-                    Ok(next) => next,
+            let me = actor.handle().clone();
+            // Awaited in the handler on purpose: the mailbox is held for the
+            // length of the pass, so a stop waits for it instead of abandoning
+            // a transaction halfway.
+            Reply::pending(async move {
+                let finished = match spawn_blocking(move || pass(maintenance)).await {
+                    Ok((maintenance, delay)) => RetentionPassFinished {
+                        maintenance: Some(maintenance),
+                        delay,
+                    },
                     Err(e) => {
-                        warn!("Retention task failed: {e}");
-                        (
-                            retention::Maintenance::default(),
-                            interval.min(Duration::from_secs(5)),
-                        )
+                        warn!("Retention pass failed: {e}");
+                        RetentionPassFinished {
+                            maintenance: None,
+                            delay: interval.min(Duration::from_secs(5)),
+                        }
                     }
                 };
-        }
-    });
-    Some(RetentionTask { stop, task })
+                me.send(finished).await;
+            })
+        })
+        .mutate_on::<RetentionPassFinished>(|actor, envelope| {
+            let finished = envelope.message();
+            if let Some(maintenance) = &finished.maintenance {
+                actor.model.maintenance = maintenance.clone();
+            }
+            // Fire and forget: the schedule ends with the actor.
+            let _ = actor.handle().send_after(RunRetentionPass, finished.delay);
+            Reply::ready()
+        });
+    let handle = actor.start().await;
+    let _ = handle.send_after(RunRetentionPass, delay);
+    Some(handle)
 }
 
 /// Find the configuration file: the given path, else `./emergent.toml`, else
@@ -535,39 +568,37 @@ async fn check_and_cleanup_stale_socket(socket_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let connect_timeout = std::time::Duration::from_secs(2);
-    let connect_result = tokio::time::timeout(
-        connect_timeout,
-        tokio::net::UnixStream::connect(socket_path),
+    // A live listener answers at once. The timeout covers one that is alive
+    // but not accepting, which reads as stale.
+    let alive = runtime::time::timeout(
+        Duration::from_secs(2),
+        acton_reactive::ipc::socket_is_alive(socket_path),
     )
-    .await;
+    .await
+    .unwrap_or(false);
 
-    match connect_result {
-        Ok(Ok(_stream)) => {
-            // Connection succeeded -- a live listener is responding
-            anyhow::bail!(
-                "Another engine instance is already running (socket: {})\n\n\
-                 If this is unexpected, stop the other instance first, or remove the \
-                 socket manually:\n  rm {}",
-                socket_path.display(),
-                socket_path.display()
-            );
-        }
-        Ok(Err(_)) | Err(_) => {
-            // Connection refused or timed out -- stale socket from a previous crash
-            warn!(
-                "Detected stale socket from a previous unclean shutdown: {}",
-                socket_path.display()
-            );
-            tokio::fs::remove_file(socket_path).await.with_context(|| {
-                format!(
-                    "Failed to remove stale socket file: {}",
-                    socket_path.display()
-                )
-            })?;
-            info!("Removed stale socket, proceeding with startup");
-        }
+    if alive {
+        anyhow::bail!(
+            "Another engine instance is already running (socket: {})\n\n\
+             If this is unexpected, stop the other instance first, or remove the \
+             socket manually:\n  rm {}",
+            socket_path.display(),
+            socket_path.display()
+        );
     }
+
+    // Connection refused or timed out -- stale socket from a previous crash
+    warn!(
+        "Detected stale socket from a previous unclean shutdown: {}",
+        socket_path.display()
+    );
+    std::fs::remove_file(socket_path).with_context(|| {
+        format!(
+            "Failed to remove stale socket file: {}",
+            socket_path.display()
+        )
+    })?;
+    info!("Removed stale socket, proceeding with startup");
 
     Ok(())
 }
@@ -627,15 +658,13 @@ fn run_validate(config: Option<PathBuf>, args: &ValidateArgs) -> Result<i32> {
 // Main
 // ============================================================================
 
-#[acton_main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // Parse command-line arguments
     let args = Args::parse();
 
-    // Handle subcommands first (they don't need full tracing setup)
-    if let Some(command) = args.command {
-        // Subcommands log at info level. validate keeps stdout for its result,
-        // so its log lines go to stderr.
+    // Subcommands log at info level. validate keeps stdout for its result, so
+    // its log lines go to stderr.
+    if let Some(command) = &args.command {
         let subscriber =
             tracing_subscriber::fmt().with_env_filter(EnvFilter::new("info,acton_reactive=off"));
         if matches!(command, Command::Validate(_)) {
@@ -643,31 +672,40 @@ async fn main() -> Result<()> {
         } else {
             subscriber.init();
         }
-
-        match command {
-            Command::Init(init_args) => {
-                emergent_engine::init::execute(init_args).await?;
-                return Ok(());
-            }
-            Command::Scaffold(scaffold_args) => {
-                scaffold::run_scaffold(scaffold_args).await?;
-                return Ok(());
-            }
-            Command::Marketplace(marketplace_args) => {
-                emergent_engine::marketplace::execute(marketplace_args).await?;
-                return Ok(());
-            }
-            Command::Update(update_args) => {
-                emergent_engine::update::execute(update_args).await?;
-                return Ok(());
-            }
-            Command::Validate(validate_args) => {
-                let code = run_validate(args.config, &validate_args)?;
-                std::process::exit(code);
-            }
-        }
     }
 
+    // validate is synchronous and ends in an exit code, so it never needs the
+    // runtime.
+    if let Some(Command::Validate(validate_args)) = &args.command {
+        let code = run_validate(args.config, validate_args)?;
+        std::process::exit(code);
+    }
+
+    // Acton schedules the engine; a Tokio reactor rides along for the HTTP
+    // API, downloads, child processes and signals.
+    let runtime = EngineRuntime::new().context("Failed to start the engine runtime")?;
+    runtime.block_on(run(args))
+}
+
+/// Run a subcommand, or the engine itself when there is none.
+async fn run(args: Args) -> Result<()> {
+    match args.command {
+        Some(Command::Init(init_args)) => Ok(emergent_engine::init::execute(init_args).await?),
+        Some(Command::Scaffold(scaffold_args)) => Ok(scaffold::run_scaffold(scaffold_args).await?),
+        Some(Command::Marketplace(marketplace_args)) => {
+            Ok(emergent_engine::marketplace::execute(marketplace_args).await?)
+        }
+        Some(Command::Update(update_args)) => {
+            Ok(emergent_engine::update::execute(update_args).await?)
+        }
+        // Answered in `main`, before the runtime exists.
+        Some(Command::Validate(_)) => Ok(()),
+        None => run_engine(args).await,
+    }
+}
+
+/// Start the engine, run until a shutdown signal, and tear it down in order.
+async fn run_engine(args: Args) -> Result<()> {
     // Load configuration (before tracing init so we know the engine name)
     let config_path = resolve_config_path(args.config).context("Failed to load configuration")?;
     let mut config = EmergentConfig::read(&config_path)
@@ -788,8 +826,6 @@ async fn main() -> Result<()> {
         .context("Failed to initialize event replay")?;
     let event_store = Arc::new(event_store);
 
-    let retention_task = start_retention(&event_store, &config);
-
     // Initialize process manager.
     //
     // The connection registry has to exist first: the policy that feeds it is
@@ -797,11 +833,16 @@ async fn main() -> Result<()> {
     // tells it a child has died. It gets the listener to revoke through once
     // that listener exists.
     let connections = Arc::new(ConnectionRegistry::new());
-    let process_manager = ProcessManager::new(socket_path.clone(), config.engine.api_port)
-        .observing_child_exits(connections.clone());
 
     // Launch the acton runtime
     let mut runtime = ActonApp::launch_async().await;
+
+    let retention = start_retention(&mut runtime, &event_store, &config).await;
+
+    let process_manager =
+        ProcessManager::start(&mut runtime, socket_path.clone(), config.engine.api_port)
+            .await
+            .observing_child_exits(connections.clone());
 
     // Register IPC message types
     let registry = runtime.ipc_registry();
@@ -858,7 +899,7 @@ async fn main() -> Result<()> {
     // acton's connection task and must not block, and the subscription manager
     // it would need does not exist until the listener below has started, so the
     // policy only hands the report over and returns.
-    let (rejections_tx, mut rejections_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (rejections_tx, mut rejections_rx) = mpsc::unbounded_channel();
 
     // Start the IPC listener first to get the subscription manager.
     //
@@ -901,11 +942,11 @@ async fn main() -> Result<()> {
 
     // Connections can outlive listener shutdown. Close the receiver explicitly
     // so a retained policy cannot keep the reporter alive during the final flush.
-    let (stop_reporting, mut stopping) = tokio::sync::oneshot::channel();
+    let (stop_reporting, mut stopping) = oneshot::channel::<()>();
     let reporter = {
         let store = event_store.clone();
         let subscriptions = subscription_manager.clone();
-        tokio::spawn(async move {
+        runtime::spawn(async move {
             loop {
                 tokio::select! {
                     _ = &mut stopping, if !rejections_rx.is_closed() => rejections_rx.close(),
@@ -935,10 +976,9 @@ async fn main() -> Result<()> {
             let request = envelope.message().clone();
             let reply = envelope.reply_envelope();
             Reply::pending(async move {
-                let response =
-                    tokio::task::spawn_blocking(move || reader.reply(ctx.as_ref(), &request))
-                        .await
-                        .unwrap_or_else(|_| ReplayReply::failed());
+                let response = spawn_blocking(move || reader.reply(ctx.as_ref(), &request))
+                    .await
+                    .unwrap_or_else(|_| ReplayReply::failed());
                 let _ = reply.reply(response);
             })
         });
@@ -959,10 +999,9 @@ async fn main() -> Result<()> {
             let proof = envelope.message().clone();
             let reply = envelope.reply_envelope();
             Reply::pending(async move {
-                let response =
-                    tokio::task::spawn_blocking(move || policy.authenticate(ctx.as_ref(), &proof))
-                        .await
-                        .unwrap_or_else(|_| AgentReply::denied());
+                let response = spawn_blocking(move || policy.authenticate(ctx.as_ref(), &proof))
+                    .await
+                    .unwrap_or_else(|_| AgentReply::denied());
                 let _ = reply.reply(response);
             })
         });
@@ -1011,7 +1050,7 @@ async fn main() -> Result<()> {
                     .unwrap_or("");
 
                 // Look up the primitive's configured subscriptions
-                let subscribes = if let Some(p) = pm.get_info(name).await {
+                let subscribes = if let Some(p) = pm.get_info(name) {
                     p.subscribes
                 } else {
                     Vec::new()
@@ -1054,7 +1093,7 @@ async fn main() -> Result<()> {
             let reply_envelope = envelope.reply_envelope();
 
             return Reply::pending(async move {
-                let payload = build_topology_payload(std::process::id(), pm.list_all().await);
+                let payload = build_topology_payload(std::process::id(), pm.list_all());
 
                 info!(
                     "system.request.topology from '{}': {} primitive(s)",
@@ -1145,14 +1184,9 @@ async fn main() -> Result<()> {
         .ipc_expose("message_broker", broker_handle.clone())
         .map_err(|e| anyhow::anyhow!("Failed to expose the message broker over IPC: {e}"))?;
 
-    // Wait a moment for the listener to be ready
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    if acton_reactive::ipc::socket_exists(&socket_path) {
-        info!("IPC socket ready: {}", socket_path.display());
-    } else {
-        error!("IPC socket not created: {}", socket_path.display());
-    }
+    // The listener binds before `start_ipc_listener_*` returns, so the socket
+    // is there to connect to from this point on.
+    info!("IPC socket ready: {}", socket_path.display());
 
     // Start HTTP API server for direct topology queries
     // This allows handlers to query topology without going through pub/sub
@@ -1161,6 +1195,8 @@ async fn main() -> Result<()> {
         let pm_for_http = process_manager.clone();
         let allowed_hosts = Arc::new(config.allowed_api_hosts());
         let described = Arc::clone(&allowed_hosts);
+        // The one task the engine gives to Tokio: axum's connection tasks are
+        // Tokio's, and the server task lives beside them.
         tokio::spawn(async move {
             let app = Router::new()
                 .route(
@@ -1170,8 +1206,7 @@ async fn main() -> Result<()> {
                         async move {
                             // Same pure mapping the pub/sub answer uses, so the two
                             // transports always report the same topology.
-                            let payload =
-                                build_topology_payload(std::process::id(), pm.list_all().await);
+                            let payload = build_topology_payload(std::process::id(), pm.list_all());
 
                             info!(
                                 "HTTP /api/topology: {} primitive(s)",
@@ -1223,7 +1258,7 @@ async fn main() -> Result<()> {
     info!("Starting {} primitive(s)...", total_primitives);
 
     // Startup waits for each tier to reach the engine before starting the next.
-    let startup_readiness = StartupReadiness {
+    let mut startup_readiness = StartupReadiness {
         timeout: config.engine.startup_ready_timeout(),
         signals: Some(startup_signals),
     };
@@ -1237,7 +1272,7 @@ async fn main() -> Result<()> {
                 &enabled_sinks,
                 &enabled_handlers,
                 &enabled_sources,
-                &startup_readiness,
+                &mut startup_readiness,
             )
             .await
     {
@@ -1292,13 +1327,16 @@ async fn main() -> Result<()> {
         .graceful_shutdown(&broker, ShutdownTimings::from_engine(&config.engine))
         .await;
 
-    if let Some(task) = retention_task {
-        task.stop().await;
+    // Cancels the next pass and waits for one in flight.
+    if let Some(retention) = retention
+        && let Err(e) = retention.stop().await
+    {
+        warn!("Stopping event retention failed: {e}");
     }
 
     // No new IPC work. Finish queued reports before flushing either store.
     listener_handle
-        .shutdown_gracefully_with_timeout(tokio::time::Duration::from_millis(100))
+        .shutdown_gracefully_with_timeout(Duration::from_millis(100))
         .await;
     let _ = stop_reporting.send(());
     reporter.await.context("Rejection reporter failed")?;
@@ -1320,6 +1358,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acton_test::prelude::acton_test;
     use std::os::unix::net::UnixListener as StdUnixListener;
     use tempfile::TempDir;
 
@@ -1453,7 +1492,7 @@ mod tests {
         sequence: usize,
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn ipc_publish_only_source_delivers_after_resolved_idle_deadline() -> Result<()> {
         use acton_reactive::ipc::{IpcClient, IpcEnvelope};
         use std::time::Duration;
@@ -1467,7 +1506,7 @@ mod tests {
         runtime
             .ipc_registry()
             .register::<IdlePublishProbe>("IdlePublishProbe");
-        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
         let mut actor = runtime.new_actor::<()>();
         actor.act_on::<IdlePublishProbe>(move |_, context| {
             let _ = seen_tx.send(context.message().sequence);
@@ -1484,11 +1523,11 @@ mod tests {
                     serde_json::json!({ "sequence": sequence }),
                 ))
                 .await?;
-            let observed = tokio::time::timeout(Duration::from_secs(2), seen_rx.recv()).await?;
+            let observed = runtime::time::timeout(Duration::from_secs(2), seen_rx.recv()).await?;
             assert_eq!(observed, Some(sequence));
             if sequence == 0 {
                 // Deliberately remain idle longer than the loaded read deadline.
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                runtime::time::sleep(Duration::from_millis(100)).await;
             }
         }
         listener.stop();
@@ -1496,7 +1535,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn stale_socket_check_no_file_is_ok() -> Result<()> {
         let dir = TempDir::new()?;
         let socket_path = dir.path().join("nonexistent.sock");
@@ -1505,7 +1544,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn stale_socket_check_removes_stale_file() -> Result<()> {
         let dir = TempDir::new()?;
         let socket_path = dir.path().join("stale.sock");
@@ -1524,7 +1563,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn stale_socket_check_errors_when_listener_active() -> Result<()> {
         let dir = TempDir::new()?;
         let socket_path = dir.path().join("active.sock");
@@ -1543,7 +1582,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[acton_test]
     async fn stale_socket_check_removes_non_socket_file() -> Result<()> {
         let dir = TempDir::new()?;
         let socket_path = dir.path().join("not-a-socket.sock");

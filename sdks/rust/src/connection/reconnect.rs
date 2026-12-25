@@ -2,16 +2,15 @@
 //! Only admission and subscriptions can be retried, never application requests.
 
 use super::{
-    EmergentHandler, EmergentSource, HandshakeFailure, StreamEnd, extract_shutdown_kind,
-    init_tracing, push_to_message_stream, resolve_socket_path, subscribe_topics,
+    EmergentHandler, EmergentSource, HandshakeFailure, PushReceiver, StreamEnd,
+    extract_shutdown_kind, init_tracing, push_to_message_stream, resolve_socket_path,
+    subscribe_topics,
 };
 use crate::helpers::{ShutdownReceiver, resolve_name};
 use crate::publish_watch::PublishWatcher;
 use crate::{ClientError, EmergentMessage, IntoSubscription, Result};
 use acton_reactive::ipc::protocol::Format;
-use acton_reactive::ipc::{
-    IpcClient, IpcClientConfig, IpcError, IpcPushNotification, socket_exists,
-};
+use acton_reactive::ipc::{IpcClient, IpcClientConfig, IpcError, socket_exists};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -84,7 +83,7 @@ struct Driver {
 
 struct Admission {
     client: IpcClient,
-    push: mpsc::Receiver<IpcPushNotification>,
+    push: PushReceiver,
     subscriptions: Vec<String>,
 }
 
@@ -328,10 +327,7 @@ where
     Ok(())
 }
 
-async fn source_end(
-    driver: &mut Driver,
-    mut push: mpsc::Receiver<IpcPushNotification>,
-) -> StreamEnd {
+async fn source_end(driver: &mut Driver, mut push: PushReceiver) -> StreamEnd {
     loop {
         let item = tokio::select! {
             biased;
@@ -444,7 +440,7 @@ where
 async fn messages<F, Fut>(
     driver: &mut Driver,
     kind: &'static str,
-    push: mpsc::Receiver<IpcPushNotification>,
+    push: PushReceiver,
     mut consume: F,
 ) -> Result<StreamEnd>
 where
