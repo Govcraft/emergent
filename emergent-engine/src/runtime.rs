@@ -34,6 +34,41 @@ use acton_tokio::TokioContext;
 /// API's connection tasks, so one is enough at any engine size.
 const IO_WORKERS: usize = 1;
 
+/// The most Acton workers the engine starts.
+///
+/// Every published message crosses one actor, the broker, which stores it and
+/// then forwards it. That is one worker's work whatever the machine. The
+/// second worker runs the connections' readers and writers beside it, so a
+/// publisher is answered while the broker is busy with an insert. A larger
+/// pool has nothing more to run in parallel and costs more per message:
+/// Acton hands a woken task to a sleeping worker, and with a worker per core
+/// most hops between the listener and the broker became a thread wake.
+///
+/// Measured on four cores, one publisher and one subscriber, medians of five
+/// runs against the same client:
+///
+/// | workers | fire msg/s | ack msg/s | CPU per message at 1000 msg/s |
+/// |---------|-----------:|----------:|------------------------------:|
+/// | 1       |       4369 |      3579 |                        234 µs |
+/// | 2       |       7843 |      2977 |                        286 µs |
+/// | 4       |       6859 |      3065 |                        292 µs |
+///
+/// One worker is the cheapest per message, and halves fire-and-forget
+/// throughput: the reply that admits a publish queues behind the broker.
+/// It would also let one slow handler stall every connection.
+const MAX_WORKERS: usize = 2;
+
+/// How many Acton workers an engine on a machine with `cores` cores starts.
+const fn default_workers(cores: usize) -> usize {
+    if cores < MAX_WORKERS {
+        // `available_parallelism` never reports zero, but a count of zero
+        // would start a pool nothing runs on.
+        if cores == 0 { 1 } else { cores }
+    } else {
+        MAX_WORKERS
+    }
+}
+
 /// The Acton scheduler together with the Tokio reactor it borrows.
 ///
 /// Fields drop in declaration order, which is the order shutdown needs: Acton
@@ -45,14 +80,16 @@ pub struct EngineRuntime {
 }
 
 impl EngineRuntime {
-    /// Start both runtimes with one Acton worker per available core.
+    /// Start both runtimes with the engine's worker count: two Acton
+    /// workers, or one on a single-core machine.
     ///
     /// # Errors
     ///
     /// Returns the operating system's error when a worker thread or the Tokio
     /// reactor cannot be created.
     pub fn new() -> io::Result<Self> {
-        Self::build(Builder::new_multi_thread())
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        Self::with_workers(default_workers(cores))
     }
 
     /// Start both runtimes with a fixed number of Acton workers.
@@ -125,6 +162,16 @@ mod tests {
     use acton_reactive::prelude::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_pool_is_two_workers_wherever_there_are_two_cores() {
+        assert_eq!(default_workers(1), 1);
+        assert_eq!(default_workers(2), 2);
+        assert_eq!(default_workers(4), 2);
+        assert_eq!(default_workers(128), 2);
+        // Never a pool that runs nothing.
+        assert_eq!(default_workers(0), 1);
+    }
 
     #[test]
     fn a_zero_worker_pool_is_an_error_not_a_panic() {
