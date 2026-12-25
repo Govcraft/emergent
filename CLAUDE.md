@@ -403,7 +403,7 @@ Workspace-level clippy configuration denies `unwrap_used` and `expect_used`. Use
 
 ## Dependencies
 
-- **acton-reactive**: Published crate (version 12.0.0) with features `ipc` and `ipc-messagepack`; provides the actor framework, its own scheduler, IPC, message routing, and lifecycle management
+- **acton-reactive**: Published crate (version 12.0.1) with features `ipc` and `ipc-messagepack`; provides the actor framework, its own scheduler, IPC, message routing, and lifecycle management
 - **acton-tokio** (engine only): puts Tokio's reactor in scope on Acton's workers. From acton-reactive 11 `#[acton_main]` no longer starts Tokio, so the engine builds both runtimes in `emergent-engine/src/runtime.rs`. Spawn engine work with `acton_reactive::runtime::spawn` or an actor's `tracker()`, wait with `acton_reactive::runtime::{time, sync, mpsc}`, and keep `tokio::spawn` for the axum server alone. Engine tests that need the runtime use `#[acton_test]` or `runtime::testing::engine_test`
 - **Rust SDK scheduling**: a primitive stays a Tokio program and the SDK starts no thread of its own. Each connection gets a current-thread Acton runtime that a task on the caller's Tokio runtime drives through `Runtime::turn` and `Runtime::on_wake` (`sdks/rust/src/ipc_runtime.rs`), so its `IpcClient`, publish watcher and push bridge run on the primitive's own Tokio workers instead of Acton's process-wide pool of one worker per core. Spawn a connection task with `IpcConnection::spawn`, and keep `tokio::time`, `tokio::net` and `tokio::signal` out of it: a caller already inside an Acton runtime keeps that runtime, which has no Tokio reactor
 - Uses Rust 2024 edition

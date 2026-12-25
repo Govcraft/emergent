@@ -53,17 +53,17 @@ axum = "0.8.8"
 which = "8.0.2"
 async-trait = "0.1.92"
 url = "2.5.9"
-acton-reactive = { version = "12.0.0", features = ["ipc", "ipc-messagepack"] }
+acton-reactive = { version = "12.0.1", features = ["ipc", "ipc-messagepack"] }
 # Lets Acton workers use the Tokio reactor that axum, reqwest, child processes
 # and signals need. Acton schedules; Tokio only drives that I/O.
-acton-tokio = "12.0.0"
+acton-tokio = "12.0.1"
 agent-uri = "0.6.0"
 agent-uri-attestation = "0.8.2"
 getrandom = "0.4.4"
 ed25519-dalek = "3.0.0"
 
 [dev-dependencies]
-acton_test = "12.0.0"
+acton_test = "12.0.1"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 semver = "1.0.28"
 tempfile = "3.23.0"

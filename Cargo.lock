@@ -15,9 +15,9 @@ dependencies = [
 
 [[package]]
 name = "acton-executor"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2374f9af3708b99902601c186102663fc494762929d5544e082c8de83e13b373"
+checksum = "20aa6b43b0876bb95367a0bb594914a51d5ccb1eaa940f2ba6a10053175f3d18"
 dependencies = [
  "cocorico",
  "event-listener",
@@ -30,9 +30,9 @@ dependencies = [
 
 [[package]]
 name = "acton-macro"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ac6942d07a0528bc3f378aeac6eed01e6e79d9cc791f69ccaeb2997761a3559"
+checksum = "01f671fbb50b7508425a3df37260c13075cef11b1015d8a843e395cd1b24ac69"
 dependencies = [
  "quote",
  "syn 2.0.117",
@@ -40,9 +40,9 @@ dependencies = [
 
 [[package]]
 name = "acton-reactive"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75c643bbdb22d15261310bda3ddbc80af87dd77969c338c4a71b9f5e50ec0131"
+checksum = "93ab3fb9ac3edd0f85d1a699afaab996871337bfbd7014c78818fbb8c5cb55ae"
 dependencies = [
  "acton-ern",
  "acton-executor",
@@ -73,9 +73,9 @@ dependencies = [
 
 [[package]]
 name = "acton-tokio"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f260eca6fe9c95004299546d3ad0a0f9019f5ee7c8cc0efc0f6b888ed68961c"
+checksum = "4b58a8358f5522ef917013de6090cc5b3cd4e32a39ac11100f3ef985c8b0f178"
 dependencies = [
  "acton-executor",
  "tokio",
@@ -83,9 +83,9 @@ dependencies = [
 
 [[package]]
 name = "acton_test"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f52d5836bb244056d82cc3d2a0c27be1ba0dbb67b2335facd9a650c6177f5750"
+checksum = "77f2bd79e06bcfefda027ac09222fb40f7dd24199a12092ae60682ae50af2da1"
 dependencies = [
  "acton-executor",
  "acton_test_macro",
@@ -95,9 +95,9 @@ dependencies = [
 
 [[package]]
 name = "acton_test_macro"
-version = "12.0.0"
+version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ceeafe54c87d9de420e7a3a1ef74f82c3f2c2289e1f9fcc6782cd6e8d6847a0e"
+checksum = "6c296c949be573f142e391cce38cb36213db315a734a978b92c58531c65aecee"
 dependencies = [
  "quote",
  "syn 2.0.117",
