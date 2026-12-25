@@ -380,6 +380,61 @@ fn next_pass(report: &retention::PruneReport, interval: Duration) -> Duration {
     }
 }
 
+/// Tells the checkpoint actor that the event store's write-ahead log has grown
+/// long enough to be copied into the database.
+#[acton_message]
+struct CheckpointWal;
+
+/// The actor that checkpoints the event store off the broker's path.
+///
+/// The broker is the store's only writer, so a checkpoint run inside a commit
+/// is a published message that waits for two fsyncs before it is forwarded.
+/// The store asks this actor instead, which runs the checkpoint from the
+/// store's second connection on the blocking pool. See
+/// `event_store/sqlite/checkpoint.rs` for when it asks and what bounds the log
+/// when this actor cannot keep up.
+#[derive(Default, Debug)]
+struct WalCheckpointer;
+
+/// Start the checkpoint actor and have the store send it its requests.
+async fn start_wal_checkpointer(
+    runtime: &mut ActorRuntime,
+    event_store: &Arc<EventStoreWrapper>,
+) -> ActorHandle {
+    let mut actor = runtime.new_actor_with_name::<WalCheckpointer>("wal_checkpointer".to_string());
+    let store = event_store.clone();
+    actor.mutate_on::<CheckpointWal>(move |_, _| {
+        let store = store.clone();
+        // Awaited in the handler on purpose: checkpoints run one at a time,
+        // and a stop waits for the one in flight before the shutdown flush.
+        Reply::pending(async move {
+            match spawn_blocking(move || store.sqlite.checkpoint()).await {
+                Ok(Ok(Some(done))) => debug!(
+                    log_pages = done.log_pages,
+                    checkpointed_pages = done.checkpointed_pages,
+                    "Event store checkpoint"
+                ),
+                // The writer got there first.
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => warn!("Event store checkpoint failed: {e}"),
+                Err(e) => warn!("Event store checkpoint did not run: {e}"),
+            }
+        })
+    });
+    let handle = actor.start().await;
+
+    let checkpointer = handle.clone();
+    event_store.sqlite.on_checkpoint_due(move || {
+        // Called inside a commit on the broker's thread, so only schedule the
+        // delivery. A request the stopped actor never takes is harmless: the
+        // writer checkpoints for itself once the log reaches its bound.
+        let _ = checkpointer
+            .create_envelope(Some(checkpointer.reply_address()))
+            .reply(CheckpointWal);
+    });
+    handle
+}
+
 /// Tells the retention actor to run one maintenance pass.
 #[acton_message]
 struct RunRetentionPass;
@@ -837,6 +892,7 @@ async fn run_engine(args: Args) -> Result<()> {
     // Launch the acton runtime
     let mut runtime = ActonApp::launch_async().await;
 
+    let wal_checkpointer = start_wal_checkpointer(&mut runtime, &event_store).await;
     let retention = start_retention(&mut runtime, &event_store, &config).await;
 
     let process_manager =
@@ -1332,6 +1388,11 @@ async fn run_engine(args: Args) -> Result<()> {
         && let Err(e) = retention.stop().await
     {
         warn!("Stopping event retention failed: {e}");
+    }
+
+    // Waits for a checkpoint in flight, so the flush below finds the lock free.
+    if let Err(e) = wal_checkpointer.stop().await {
+        warn!("Stopping the event store checkpointer failed: {e}");
     }
 
     // No new IPC work. Finish queued reports before flushing either store.

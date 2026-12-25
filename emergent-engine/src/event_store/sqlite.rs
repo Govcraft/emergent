@@ -3,6 +3,7 @@
 //! Provides persistent storage with querying capabilities for
 //! replaying events by time range, message type, or source.
 
+pub(crate) mod checkpoint;
 mod maintenance;
 #[cfg(test)]
 mod rejection_tests;
@@ -15,7 +16,7 @@ use crate::messages::{
 };
 use rusqlite::{Connection, params};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// SQLite event store.
 ///
@@ -24,6 +25,11 @@ pub struct SqliteEventStore {
     /// Database connection.
     conn: Mutex<Connection>,
     replay_indexed: bool,
+    /// The connection background checkpoints run on. A transient store has
+    /// no log to checkpoint.
+    checkpointer: Option<Mutex<Connection>>,
+    /// How the writer asks for a background checkpoint, once somebody listens.
+    checkpoint_request: checkpoint::RequestSlot,
 }
 
 impl SqliteEventStore {
@@ -33,17 +39,65 @@ impl SqliteEventStore {
     ///
     /// Returns an error if the database cannot be opened or initialized.
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self, EventStoreError> {
-        let conn = Connection::open(db_path)?;
-        configure_journal(&conn)?;
-        Self::initialize(conn)
+        let db_path = db_path.as_ref();
+        let mut conn = Connection::open(db_path)?;
+        let wal = configure_journal(&conn)?;
+        let request = checkpoint::RequestSlot::default();
+        if wal {
+            checkpoint::install(&mut conn, Arc::clone(&request))?;
+        }
+        let mut store = Self::initialize(conn, request)?;
+        if wal {
+            store.checkpointer = Some(Mutex::new(checkpoint::open(db_path)?));
+        }
+        Ok(store)
     }
 
     /// Create a transient store with the same schema as a file-backed store.
     pub fn in_memory() -> Result<Self, EventStoreError> {
-        Self::initialize(Connection::open_in_memory()?)
+        Self::initialize(
+            Connection::open_in_memory()?,
+            checkpoint::RequestSlot::default(),
+        )
     }
 
-    fn initialize(conn: Connection) -> Result<Self, EventStoreError> {
+    /// Offer to run this store's checkpoints off the writer's path.
+    ///
+    /// `request` is called from inside a commit, on the writer's thread, when
+    /// the write-ahead log has grown long enough to want one. It must return
+    /// at once: its job is to get [`checkpoint`](Self::checkpoint) called
+    /// from somewhere else. Until a listener is registered the writer
+    /// checkpoints for itself, as SQLite does by default. The first listener
+    /// stays; a later one is ignored.
+    pub fn on_checkpoint_due(&self, request: impl Fn() + Send + Sync + 'static) {
+        let _ = self.checkpoint_request.set(Box::new(request));
+    }
+
+    /// Copy the write-ahead log into the database file from the store's
+    /// second connection, without blocking the writer.
+    ///
+    /// Returns `None` when there is nothing to do it with or on: a transient
+    /// store, a database that is not in WAL mode, or a checkpoint already
+    /// running on the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if SQLite fails the checkpoint for a reason other
+    /// than a held lock.
+    pub fn checkpoint(&self) -> Result<Option<checkpoint::WalCheckpoint>, EventStoreError> {
+        let Some(checkpointer) = &self.checkpointer else {
+            return Ok(None);
+        };
+        let conn = checkpointer
+            .lock()
+            .map_err(|e| EventStoreError::LockPoisoned(format!("checkpointer lock: {e}")))?;
+        checkpoint::passive(&conn)
+    }
+
+    fn initialize(
+        conn: Connection,
+        checkpoint_request: checkpoint::RequestSlot,
+    ) -> Result<Self, EventStoreError> {
         conn.execute_batch(
             r"
             -- SQLite fires DELETE triggers on REPLACE only with recursion enabled.
@@ -71,6 +125,8 @@ impl SqliteEventStore {
         Ok(Self {
             replay_indexed: replay::indexed(&conn)?,
             conn: Mutex::new(conn),
+            checkpointer: None,
+            checkpoint_request,
         })
     }
 
@@ -222,19 +278,22 @@ impl SqliteEventStore {
 /// database file and persists; `synchronous` is per connection, which is why it
 /// is set on every open.
 ///
+/// Returns whether the database is in WAL mode.
+///
 /// # Errors
 ///
 /// Returns an error if either pragma cannot be applied.
-fn configure_journal(conn: &Connection) -> Result<(), rusqlite::Error> {
+fn configure_journal(conn: &Connection) -> Result<bool, rusqlite::Error> {
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
+    let wal = mode.eq_ignore_ascii_case("wal");
+    if !wal {
         tracing::warn!(
             journal_mode = %mode,
             "SQLite event store could not switch to WAL mode; readers may block event writes"
         );
     }
     conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
-    Ok(())
+    Ok(wal)
 }
 
 fn row_to_message(row: &rusqlite::Row<'_>) -> Result<EmergentMessage, rusqlite::Error> {
@@ -417,6 +476,14 @@ impl EventStore for SqliteEventStore {
             .conn
             .lock()
             .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
+        // Let a background checkpoint finish first. Two cannot run at once,
+        // and this one must not find the lock held and leave the log behind.
+        let _background = self
+            .checkpointer
+            .as_ref()
+            .map(|checkpointer| checkpointer.lock())
+            .transpose()
+            .map_err(|e| EventStoreError::LockPoisoned(format!("checkpointer lock: {e}")))?;
         let busy: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
         if busy {
             tracing::warn!("Event store checkpoint busy. Keep the WAL alongside the database");
@@ -469,6 +536,132 @@ mod tests {
         // 1 is NORMAL (0 OFF, 2 FULL, 3 EXTRA).
         let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |row| row.get(0))?;
         assert_eq!(synchronous, 1);
+        Ok(())
+    }
+
+    /// Publish until the store has asked for `requests` background
+    /// checkpoints, and return how many events that took.
+    fn publish_until_asked(
+        store: &SqliteEventStore,
+        asked: &std::sync::atomic::AtomicU32,
+        requests: u32,
+    ) -> Result<u32, Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering;
+        let mut published = 0;
+        while asked.load(Ordering::Relaxed) < requests {
+            store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+            published += 1;
+            // Every commit adds at least one page, so the log passes any
+            // threshold long before this many events.
+            assert!(published < 4 * checkpoint::INLINE_PAGES, "never asked");
+        }
+        Ok(published)
+    }
+
+    #[test]
+    fn a_long_log_is_handed_to_the_listener_and_then_starts_over()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let dir = tempfile::tempdir()?;
+        let store = SqliteEventStore::new(dir.path().join("events.db"))?;
+        let asked = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&asked);
+        store.on_checkpoint_due(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+
+        publish_until_asked(&store, &asked, 1)?;
+
+        // The writer left the log alone: all of it is still there to copy.
+        let copied = store
+            .checkpoint()?
+            .ok_or("a file store has a checkpointer")?;
+        assert!(copied.log_pages >= checkpoint::BACKGROUND_PAGES);
+        assert!(copied.complete());
+
+        // With the whole log copied, the next commit starts it over.
+        store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+        let after = store
+            .checkpoint()?
+            .ok_or("a file store has a checkpointer")?;
+        assert!(
+            after.log_pages < checkpoint::BACKGROUND_PAGES / 10,
+            "the log was not restarted: {after:?}"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_listener_that_never_checkpoints_still_leaves_a_bounded_log()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let dir = tempfile::tempdir()?;
+        let store = SqliteEventStore::new(dir.path().join("events.db"))?;
+        let asked = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&asked);
+        store.on_checkpoint_due(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+
+        // Asked once per step of growth, and nobody answers.
+        let steps = checkpoint::INLINE_PAGES / checkpoint::BACKGROUND_PAGES;
+        let published = publish_until_asked(&store, &asked, steps - 1)?;
+        // Enough further commits to pass the bound whatever each one adds.
+        for _ in 0..published {
+            store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+        }
+
+        let log = store
+            .checkpoint()?
+            .ok_or("a file store has a checkpointer")?;
+        assert!(
+            log.log_pages < checkpoint::INLINE_PAGES + checkpoint::BACKGROUND_PAGES,
+            "the writer never checkpointed for itself: {log:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_nobody_listens_to_checkpoints_in_the_writer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteEventStore::new(dir.path().join("events.db"))?;
+        for _ in 0..checkpoint::BACKGROUND_PAGES {
+            store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+        }
+        let log = store
+            .checkpoint()?
+            .ok_or("a file store has a checkpointer")?;
+        assert!(
+            log.log_pages < 2 * checkpoint::BACKGROUND_PAGES,
+            "the log grew past SQLite's default threshold: {log:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_transient_store_has_no_log_to_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
+        let store = SqliteEventStore::in_memory()?;
+        store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+        assert_eq!(store.checkpoint()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_flush_empties_the_log_after_background_checkpoints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events.db");
+        let store = SqliteEventStore::new(&path)?;
+        store.on_checkpoint_due(|| {});
+        for _ in 0..50 {
+            store.store(&EmergentMessage::new("timer.tick").with_source("timer"))?;
+        }
+        store.checkpoint()?;
+        store.flush()?;
+        let wal = std::fs::metadata(dir.path().join("events.db-wal"))?;
+        assert_eq!(wal.len(), 0, "the shutdown checkpoint left a log behind");
         Ok(())
     }
 
