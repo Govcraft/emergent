@@ -11,6 +11,7 @@ pub mod reconnect;
 pub use agent::VerifiedAgent;
 
 use crate::error::ClientError;
+use crate::ipc_runtime::IpcConnection;
 use crate::message::EmergentMessage;
 use crate::publish_watch::{PublishStats, PublishWatcher};
 use crate::stream::MessageStream;
@@ -122,7 +123,7 @@ fn init_tracing(name: &str) {
 async fn connect_to_engine(
     name: &str,
     socket_override: Option<&std::path::Path>,
-) -> Result<IpcClient> {
+) -> Result<IpcConnection> {
     init_tracing(name);
     let socket_path = match socket_override {
         Some(path) => path.to_path_buf(),
@@ -151,7 +152,7 @@ async fn connect_to_engine(
         ..IpcClientConfig::default()
     };
 
-    IpcClient::connect_with_config(&socket_path, config)
+    crate::ipc_runtime::connect(&socket_path, config)
         .await
         .map_err(|e| {
             error!(error = %e, "failed to connect to engine");
@@ -380,7 +381,7 @@ fn ensure_first_subscribe(has_stream: bool) -> Result<()> {
 /// receives one copy of each message. A topic that could never match, such as
 /// `system.*.error`, fails here before either request is sent.
 async fn subscribe_and_stream(
-    client: &IpcClient,
+    client: &IpcConnection,
     topics: Vec<String>,
     name: &str,
     shutdown_kind: &str,
@@ -397,7 +398,7 @@ async fn subscribe_and_stream(
     let bridge_name = name.to_string();
     let bridge_kind = shutdown_kind.to_string();
 
-    tokio::spawn(async move {
+    client.spawn(async move {
         push_to_message_stream(push_rx, tx, bridge_name, &bridge_kind).await;
     });
 
@@ -665,7 +666,7 @@ pub struct EmergentSource {
     /// Name of this source.
     name: String,
     /// Channel-based IPC client (no mutex, no drain task).
-    client: Arc<IpcClient>,
+    client: Arc<IpcConnection>,
     /// Claims the engine's reply to every fire-and-forget publish.
     pub(crate) watcher: PublishWatcher,
 }
@@ -702,7 +703,7 @@ impl EmergentSource {
     }
 
     /// Assemble a connected Source and start watching its publishes.
-    fn with_client(name: &str, client: IpcClient) -> Self {
+    fn with_client(name: &str, client: IpcConnection) -> Self {
         let client = Arc::new(client);
         let watcher = PublishWatcher::spawn(Arc::clone(&client), name.to_string());
 
@@ -986,7 +987,7 @@ pub struct EmergentHandler {
     /// Name of this handler.
     name: String,
     /// Channel-based IPC client (no mutex, no drain task).
-    client: Arc<IpcClient>,
+    client: Arc<IpcConnection>,
     /// Currently subscribed message types.
     subscribed_types: Vec<String>,
     /// Whether `subscribe` has handed out this client's one message stream.
@@ -1025,7 +1026,7 @@ impl EmergentHandler {
     }
 
     /// Assemble a connected Handler and start watching its publishes.
-    fn with_client(name: &str, client: IpcClient) -> Self {
+    fn with_client(name: &str, client: IpcConnection) -> Self {
         let client = Arc::new(client);
         let watcher = PublishWatcher::spawn(Arc::clone(&client), name.to_string());
 
@@ -1526,7 +1527,7 @@ pub struct EmergentSink {
     /// Name of this sink.
     name: String,
     /// Channel-based IPC client (no mutex, no drain task).
-    client: Arc<IpcClient>,
+    client: Arc<IpcConnection>,
     /// Currently subscribed message types.
     subscribed_types: Vec<String>,
     /// Whether `subscribe` has handed out this client's one message stream.

@@ -74,6 +74,7 @@ mod chunked;
 mod connection;
 mod error;
 pub mod helpers;
+mod ipc_runtime;
 mod message;
 pub mod prelude;
 mod publish_watch;
@@ -123,7 +124,10 @@ async fn within_ipc_budget<T>(
     budget: std::time::Duration,
     operation: impl Future<Output = std::result::Result<T, IpcError>>,
 ) -> std::result::Result<T, IpcError> {
-    tokio::time::timeout(budget, operation)
+    // Acton's timer, because the publish watcher calls this from the
+    // connection's Acton runtime, which a caller inside Acton supplies and
+    // which then has no Tokio reactor to keep a `tokio::time` deadline.
+    acton_reactive::runtime::time::timeout(budget, operation)
         .await
         .unwrap_or(Err(IpcError::Timeout))
 }

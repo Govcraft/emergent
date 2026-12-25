@@ -28,13 +28,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use acton_reactive::ipc::{IpcClient, IpcEnvelope, IpcError, IpcResponse};
+use acton_reactive::runtime::task::JoinHandle;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::chunked::{OpenStreams, OutgoingFrame};
 use crate::connection::{build_publish_envelope, build_publish_request_envelope};
 use crate::error::ClientError;
+use crate::ipc_runtime::IpcConnection;
 use crate::{Result, types::MessageType};
 
 /// How many publishes may be waiting on the engine before `publish` blocks.
@@ -230,7 +231,7 @@ impl RejectionLog {
 /// task, one queue and one set of counters.
 #[derive(Clone)]
 pub(crate) struct PublishWatcher {
-    client: Arc<IpcClient>,
+    client: Arc<IpcConnection>,
     disconnected: Arc<AtomicBool>,
     tx: mpsc::Sender<WatchCommand>,
     counts: Arc<PublishCounts>,
@@ -239,11 +240,11 @@ pub(crate) struct PublishWatcher {
 
 impl PublishWatcher {
     /// Start watching `client`'s publishes on behalf of the primitive `name`.
-    pub(crate) fn spawn(client: Arc<IpcClient>, name: String) -> Self {
+    pub(crate) fn spawn(client: Arc<IpcConnection>, name: String) -> Self {
         let (tx, rx) = mpsc::channel(WATCH_QUEUE_CAPACITY);
         let counts = Arc::new(PublishCounts::default());
         let disconnected = Arc::new(AtomicBool::new(false));
-        let task = tokio::spawn(run(
+        let task = client.spawn(run(
             Arc::clone(&client),
             name,
             rx,
@@ -410,7 +411,7 @@ async fn acknowledge_end(client: &IpcClient, message: crate::EmergentMessage) ->
 
 /// The watcher task: one publish at a time, in the order they were published.
 async fn run(
-    client: Arc<IpcClient>,
+    client: Arc<IpcConnection>,
     name: String,
     mut rx: mpsc::Receiver<WatchCommand>,
     counts: Arc<PublishCounts>,

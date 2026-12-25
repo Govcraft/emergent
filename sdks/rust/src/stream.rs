@@ -1,7 +1,7 @@
 //! Message stream for receiving pushed messages.
 
+use crate::ipc_runtime::IpcConnection;
 use crate::message::EmergentMessage;
-use acton_reactive::ipc::IpcClient;
 use futures::Stream;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -40,7 +40,7 @@ pub struct MessageStream {
     /// `EmergentSink::messages`, park the client here. Without it the client
     /// would drop when the constructor returns, closing the connection and
     /// with it the stream, before the caller ever read a message.
-    _connection: Option<Arc<IpcClient>>,
+    _connection: Option<Arc<IpcConnection>>,
 }
 
 impl MessageStream {
@@ -57,7 +57,7 @@ impl MessageStream {
     /// Used by constructors that do not return the primitive itself, so the
     /// connection outlives the call that created it.
     #[must_use]
-    pub(crate) fn owning(mut self, client: Arc<IpcClient>) -> Self {
+    pub(crate) fn owning(mut self, client: Arc<IpcConnection>) -> Self {
         self._connection = Some(client);
         self
     }

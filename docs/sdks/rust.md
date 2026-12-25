@@ -17,6 +17,12 @@ cargo add emergent-client tokio serde_json --features tokio/full
 - **crates.io**: [emergent-client](https://crates.io/crates/emergent-client)
 - **docs.rs**: [emergent-client](https://docs.rs/emergent-client)
 
+Your code runs on Tokio, under `#[tokio::main]` or a runtime you build. The
+SDK schedules its engine connection on that same runtime and starts no worker
+threads of its own. A connection belongs to the runtime it was made on and
+ends with it. Two helper threads appear beside Tokio's: `async-io` waits on
+the socket and `acton-timer` keeps deadlines.
+
 ## Core Types
 
 ### EmergentMessage
