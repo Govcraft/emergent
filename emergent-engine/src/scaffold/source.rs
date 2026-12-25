@@ -4,6 +4,7 @@
 //! then emits a `ScaffoldRequest` message.
 
 use acton_reactive::prelude::*;
+use acton_reactive::runtime::task::spawn_blocking;
 
 use crate::scaffold::cli::{
     ScaffoldArgs, ScaffoldError, build_from_args, build_template_context, has_required_args,
@@ -58,11 +59,18 @@ pub async fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         let broker = actor.broker().clone();
 
         Reply::pending(async move {
-            // Collect user input (either from args or wizard)
+            // Collect user input (either from args or wizard). The wizard
+            // waits on a person at a terminal, so it runs on the blocking
+            // pool and leaves this worker to the other actors.
             let request_result = if has_required_args(&args) {
                 build_from_args(&args)
             } else {
-                run_wizard(&args)
+                match spawn_blocking(move || run_wizard(&args)).await {
+                    Ok(result) => result,
+                    Err(e) => Err(ScaffoldError::IoError(std::io::Error::other(format!(
+                        "the scaffold wizard did not finish: {e}"
+                    )))),
+                }
             };
 
             match request_result {
