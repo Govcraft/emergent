@@ -4,6 +4,7 @@
 //! then emits a `ScaffoldRequest` message.
 
 use acton_reactive::prelude::*;
+use acton_reactive::runtime::task::spawn_blocking;
 
 use crate::scaffold::cli::{
     ScaffoldArgs, ScaffoldError, build_from_args, build_template_context, has_required_args,
@@ -50,7 +51,7 @@ pub struct CliSourceState;
 /// 1. Receives a `StartScaffold` message with CLI args
 /// 2. Either uses args directly or runs interactive wizard
 /// 3. Emits a `ScaffoldRequestMessage` for the handler
-pub fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
+pub async fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
     let mut actor = runtime.new_actor_with_name::<CliSourceState>("scaffold_source".to_string());
 
     actor.act_on::<StartScaffold>(|actor, envelope| {
@@ -58,11 +59,18 @@ pub fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         let broker = actor.broker().clone();
 
         Reply::pending(async move {
-            // Collect user input (either from args or wizard)
+            // Collect user input (either from args or wizard). The wizard
+            // waits on a person at a terminal, so it runs on the blocking
+            // pool and leaves this worker to the other actors.
             let request_result = if has_required_args(&args) {
                 build_from_args(&args)
             } else {
-                run_wizard(&args)
+                match spawn_blocking(move || run_wizard(&args)).await {
+                    Ok(result) => result,
+                    Err(e) => Err(ScaffoldError::IoError(std::io::Error::other(format!(
+                        "the scaffold wizard did not finish: {e}"
+                    )))),
+                }
             };
 
             match request_result {
@@ -94,7 +102,5 @@ pub fn build_cli_source_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         })
     });
 
-    // Start actor and return handle
-    // We use block_on here because we need the handle synchronously
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(actor.start()))
+    actor.start().await
 }

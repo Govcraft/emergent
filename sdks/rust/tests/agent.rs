@@ -1,5 +1,6 @@
 //! Exercise the challenge exchange over a private socket using real Acton frames.
 
+use acton_reactive::ipc::transport::{UnixListener, UnixStream};
 use acton_reactive::ipc::{
     IpcEnvelope, IpcResponse,
     protocol::{MSG_TYPE_REQUEST, read_frame, write_response},
@@ -7,7 +8,6 @@ use acton_reactive::ipc::{
 use emergent_client::{ClientError, EmergentMessage, EmergentSink, EmergentSource, VerifiedAgent};
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::net::{UnixListener, UnixStream};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "v4.public.test-attestation";

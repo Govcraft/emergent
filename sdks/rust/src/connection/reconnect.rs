@@ -2,16 +2,16 @@
 //! Only admission and subscriptions can be retried, never application requests.
 
 use super::{
-    EmergentHandler, EmergentSource, HandshakeFailure, StreamEnd, extract_shutdown_kind,
-    init_tracing, push_to_message_stream, resolve_socket_path, subscribe_topics,
+    EmergentHandler, EmergentSource, HandshakeFailure, PushReceiver, StreamEnd,
+    extract_shutdown_kind, init_tracing, push_to_message_stream, resolve_socket_path,
+    subscribe_topics,
 };
 use crate::helpers::{ShutdownReceiver, resolve_name};
+use crate::ipc_runtime::IpcConnection;
 use crate::publish_watch::PublishWatcher;
 use crate::{ClientError, EmergentMessage, IntoSubscription, Result};
 use acton_reactive::ipc::protocol::Format;
-use acton_reactive::ipc::{
-    IpcClient, IpcClientConfig, IpcError, IpcPushNotification, socket_exists,
-};
+use acton_reactive::ipc::{IpcClient, IpcClientConfig, IpcError, socket_exists};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,8 +83,8 @@ struct Driver {
 }
 
 struct Admission {
-    client: IpcClient,
-    push: mpsc::Receiver<IpcPushNotification>,
+    client: IpcConnection,
+    push: PushReceiver,
     subscriptions: Vec<String>,
 }
 
@@ -168,7 +168,7 @@ async fn admit(path: &Path, topics: Option<&[String]>) -> Result<Option<Admissio
     if !socket_exists(path) {
         return Err(ClientError::SocketNotFound(path.display().to_string()));
     }
-    let client = IpcClient::connect_with_config(
+    let client = crate::ipc_runtime::connect(
         path,
         IpcClientConfig {
             format: Format::MessagePack,
@@ -232,7 +232,7 @@ struct PublishingSession {
 }
 
 impl PublishingSession {
-    fn new(client: &Arc<IpcClient>, watcher: &PublishWatcher) -> Self {
+    fn new(client: &Arc<IpcConnection>, watcher: &PublishWatcher) -> Self {
         let (finish, stopped) = oneshot::channel();
         let client = Arc::clone(client);
         let publisher = watcher.clone();
@@ -328,10 +328,7 @@ where
     Ok(())
 }
 
-async fn source_end(
-    driver: &mut Driver,
-    mut push: mpsc::Receiver<IpcPushNotification>,
-) -> StreamEnd {
+async fn source_end(driver: &mut Driver, mut push: PushReceiver) -> StreamEnd {
     loop {
         let item = tokio::select! {
             biased;
@@ -386,9 +383,13 @@ where
         handler.subscribed_types = admission.subscriptions;
         handler.has_stream = true;
         let session = PublishingSession::new(&handler.client, &handler.watcher);
-        let end = messages(&mut driver, "handler", admission.push, |msg| {
-            process(msg, handler.clone())
-        })
+        let end = messages(
+            &mut driver,
+            "handler",
+            &handler.client,
+            admission.push,
+            |msg| process(msg, handler.clone()),
+        )
         .await;
         let closed = session.close().await;
         let end = end?;
@@ -432,7 +433,14 @@ where
     let mut driver = Driver::new(name, "sink", policy)?;
     let topics = topics.into_topics();
     while let Some(admission) = driver.open(Some(&topics)).await? {
-        let end = messages(&mut driver, "sink", admission.push, &mut consume).await;
+        let end = messages(
+            &mut driver,
+            "sink",
+            &admission.client,
+            admission.push,
+            &mut consume,
+        )
+        .await;
         drop(admission.client);
         if !driver.resume(end?).await? {
             break;
@@ -444,7 +452,8 @@ where
 async fn messages<F, Fut>(
     driver: &mut Driver,
     kind: &'static str,
-    push: mpsc::Receiver<IpcPushNotification>,
+    client: &IpcConnection,
+    push: PushReceiver,
     mut consume: F,
 ) -> Result<StreamEnd>
 where
@@ -452,7 +461,7 @@ where
     Fut: Future<Output = Result<()>>,
 {
     let (tx, mut rx) = mpsc::channel(256);
-    let bridge = tokio::spawn(push_to_message_stream(push, tx, driver.name.clone(), kind));
+    let bridge = client.spawn(push_to_message_stream(push, tx, driver.name.clone(), kind));
     loop {
         tokio::select! {
             biased;

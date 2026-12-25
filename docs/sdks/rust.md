@@ -17,6 +17,12 @@ cargo add emergent-client tokio serde_json --features tokio/full
 - **crates.io**: [emergent-client](https://crates.io/crates/emergent-client)
 - **docs.rs**: [emergent-client](https://docs.rs/emergent-client)
 
+Your code runs on Tokio, under `#[tokio::main]` or a runtime you build. The
+SDK schedules its engine connection on that same runtime and starts no worker
+threads of its own. A connection belongs to the runtime it was made on and
+ends with it. Two helper threads appear beside Tokio's: `async-io` waits on
+the socket and `acton-timer` keeps deadlines.
+
 ## Core Types
 
 ### EmergentMessage
@@ -394,6 +400,14 @@ it cheap. The engine can still refuse it. Each IPC connection defaults to
 **100 requests per second with a burst of 50**, and the broker also refuses a
 message when its mailbox is full or when the engine is shutting down. A refused
 message is never delivered to anyone.
+
+The broker also discards a message that is still waiting in its mailbox when
+the connection that published it closes, and counts it as accepted all the
+same. A primitive that calls `publish` and disconnects straight away can lose
+its last messages without a warning. In a test, eight sources that each
+published 50 messages and disconnected at once lost between 20 and 200 of the
+400. Send what must arrive with `publish_ack`, which returns after the broker
+has processed the message.
 
 From 0.14.0 the SDK claims the engine's answer to every `publish` and
 makes a refusal visible. On 0.13.1 and earlier the answer was dropped at `trace`

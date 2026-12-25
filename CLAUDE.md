@@ -17,6 +17,13 @@ cargo nextest run
 # Run clippy lints
 cargo clippy --all-targets
 
+# Micro-benchmarks for the broker's per-message steps (criterion)
+cargo bench -p emergent-engine --bench hot_path
+
+# End-to-end load against a running engine: throughput, latency percentiles,
+# engine CPU per message. The file's header has the config it needs
+cargo run --release -p emergent-engine --example loadgen -- --socket /tmp/bench.sock --messages 20000
+
 # Run the engine with example config
 ./target/release/emergent --config ./config/emergent.toml
 
@@ -112,7 +119,8 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - `config.rs` — TOML config loading, path expansion, validation (each rule reports a located `ConfigIssue`)
 - `preflight.rs` — the one call startup and `emergent validate` both make before anything is spawned: config issues, connection capacity, warnings, and the `validate --json` report
 - `logging.rs` — pure decision for where engine logs go (file, `--verbose`, `--log-stdout` / `EMERGENT_LOG_STDOUT`)
-- `process_manager.rs` — Actor-based lifecycle for primitives
+- `runtime.rs`: `EngineRuntime`, the Acton scheduler (two workers) plus the one-thread Tokio reactor it borrows for axum, reqwest, child processes and signals
+- `process_manager.rs`: registers each primitive actor with the topology actor, whose `TopologyView` is published on a watch channel so startup tiers, admission and the HTTP API read it without a round trip
 - `primitive_actor.rs` — Per-primitive actor (spawns child process, monitors, broadcasts system events, owns the primitive's live state)
 - `lifecycle.rs`: pure state machine mapping a lifecycle event to a primitive's next state, pid and error
 - `supervision.rs`: pure decisions for the per-primitive restart policy (`restart`, backoff, retry window)
@@ -126,7 +134,7 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - `replay.rs`: private, opt-in event history for the managed readers named in `[engine].replay_readers`
 - `retention.rs`, `retention/`: bounded SQLite and JSONL maintenance by age and size
 - `topology.rs`: topology response types and the pure mapping from process-manager state
-- `event_store/` — JSON append-only logs + SQLite structured storage
+- `event_store/` — JSON append-only logs + SQLite structured storage. `event_store/sqlite/checkpoint.rs` holds the pure decision for when the write-ahead log is checkpointed and by whom
 - `scaffold/` generates Rust, Python, TypeScript and C# primitives from `emergent-engine/templates/`.
 - `update.rs`: the `emergent update` self-update command
 - `marketplace/` — Registry client for discovering and installing community primitives
@@ -208,7 +216,7 @@ HTTP API host guard: the API has no authentication and binding `127.0.0.1` does 
 Connection lifetime: `preflight::ipc_config` loads acton's config, then
 `apply_engine_ipc_overrides` forces `timeouts.read = 0` because publish-only
 sources may remain quiet indefinitely.
-Keep acton-reactive 10's independent `timeouts.admission` and
+Keep acton-reactive's independent `timeouts.admission` and
 `timeouts.subscription_read` unchanged; never disable admission to fix idle
 source disconnects. Operators configure those in `$XDG_CONFIG_HOME/acton/ipc.toml`
 using `[timeouts] admission_timeout_ms` (default 60000) and
@@ -220,7 +228,7 @@ Pre-flight: startup and `emergent validate` run the same checks through `emergen
 
 Logging: the engine logs to `~/.local/share/emergent/<name>/emergent.log` by default, to the terminal with `--verbose`, and to stdout without ANSI codes (unless stdout is a TTY) with `--log-stdout` or `EMERGENT_LOG_STDOUT=1`, for containers. The decision is `emergent_engine::logging::log_destination`.
 
-Event store: the SQLite database opens in WAL mode with `synchronous = NORMAL`, so an external reader never blocks an insert. `NORMAL` can lose the last commits on power loss, not on an engine crash; the JSON log is not fsynced per event either.
+Event store: the SQLite database opens in WAL mode with `synchronous = NORMAL`, so an external reader never blocks an insert. `NORMAL` can lose the last commits on power loss, not on an engine crash; the JSON log is not fsynced per event either. The store checkpoints the log itself instead of leaving it to SQLite's automatic checkpoint, which ran inside the broker's commit and made about one publish in 170 wait for two fsyncs. At 1000 log pages the store asks the `wal_checkpointer` actor for a passive checkpoint from a second connection on the blocking pool; the writer checkpoints for itself only at 4000 pages, which keeps the `-wal` file to about 20 MiB when publishes never pause long enough for a background pass to copy the whole log. The file keeps its longest length until the shutdown flush; `journal_size_limit` was measured and rejected because its truncate runs inside the commit. A store with no listener registered (`SqliteEventStore::on_checkpoint_due`) keeps SQLite's behaviour.
 
 Marketplace: from 0.14.0 the registry is two files fetched over HTTPS,
 `index.toml` and `manifests.toml`, published as assets of the emergent-primitives
@@ -395,6 +403,8 @@ Workspace-level clippy configuration denies `unwrap_used` and `expect_used`. Use
 
 ## Dependencies
 
-- **acton-reactive**: Published crate (version 10.0.0) with features `ipc` and `ipc-messagepack`; provides the actor framework, IPC, message routing, and lifecycle management
+- **acton-reactive**: Published crate (version 12.0.1) with features `ipc` and `ipc-messagepack`; provides the actor framework, its own scheduler, IPC, message routing, and lifecycle management
+- **acton-tokio** (engine only): puts Tokio's reactor in scope on Acton's workers. From acton-reactive 11 `#[acton_main]` no longer starts Tokio, so the engine builds both runtimes in `emergent-engine/src/runtime.rs`. Spawn engine work with `acton_reactive::runtime::spawn` or an actor's `tracker()`, wait with `acton_reactive::runtime::{time, sync, mpsc}`, and keep `tokio::spawn` for the axum server alone. Engine tests that need the runtime use `#[acton_test]` or `runtime::testing::engine_test`
+- **Rust SDK scheduling**: a primitive stays a Tokio program and the SDK starts no thread of its own. Each connection gets a current-thread Acton runtime that a task on the caller's Tokio runtime drives through `Runtime::turn` and `Runtime::on_wake` (`sdks/rust/src/ipc_runtime.rs`), so its `IpcClient`, publish watcher and push bridge run on the primitive's own Tokio workers instead of Acton's process-wide pool of one worker per core. Spawn a connection task with `IpcConnection::spawn`, and keep `tokio::time`, `tokio::net` and `tokio::signal` out of it: a caller already inside an Acton runtime keeps that runtime, which has no Tokio reactor
 - Uses Rust 2024 edition
 - Release profile optimized for binary size: `opt-level = "z"`, LTO, single codegen unit, panic = abort, stripped

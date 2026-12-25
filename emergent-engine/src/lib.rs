@@ -40,6 +40,7 @@ pub mod publish_reply;
 pub mod readiness;
 pub mod replay;
 pub mod retention;
+pub mod runtime;
 pub mod scaffold;
 pub mod supervision;
 pub mod topology;

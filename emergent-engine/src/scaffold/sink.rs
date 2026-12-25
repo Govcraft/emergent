@@ -4,7 +4,6 @@
 //! In dry-run mode, only previews the output.
 
 use std::fs;
-use std::sync::{Arc, Mutex};
 
 use acton_reactive::prelude::*;
 use serde_json::json;
@@ -18,9 +17,9 @@ use crate::scaffold::templates::CSHARP_FILE;
 #[derive(Default, Clone, Debug)]
 pub struct FileWriterState {
     /// Files that have been written.
-    files_written: Arc<Mutex<Vec<String>>>,
+    files_written: Vec<String>,
     /// Files this actor was handed and could not write.
-    write_failures: Arc<Mutex<Vec<TemplateFailure>>>,
+    write_failures: Vec<TemplateFailure>,
 }
 
 /// Message to signal scaffold completion.
@@ -37,7 +36,7 @@ pub struct ScaffoldCompleteMessage {
 /// 1. Receives `TemplateRenderedMessage` from the handler
 /// 2. Writes files to disk (or previews in dry-run mode)
 /// 3. Emits `ScaffoldCompleteMessage` when all files are written
-pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
+pub async fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
     let mut actor = runtime.new_actor_with_name::<FileWriterState>("scaffold_sink".to_string());
 
     // Handle individual rendered templates.
@@ -48,75 +47,24 @@ pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
     // reads what the writes above it recorded, so it has to run after them.
     actor.mutate_on::<TemplateRenderedMessage>(|actor, envelope| {
         let msg = envelope.message();
-        let rendered = &msg.rendered;
-        let output_dir = msg.output_dir.clone();
-        let dry_run = msg.dry_run;
-        let json_output = msg.json_output;
-        let files_written = actor.model.files_written.clone();
-        let write_failures = actor.model.write_failures.clone();
-
-        let file_path = rendered.file_path.clone();
-        let content = rendered.content.clone();
-
-        Reply::pending(async move {
-            let full_path = output_dir.join(&file_path);
-
-            if dry_run {
-                // Preview mode - just show what would be written
-                if json_output {
-                    let output = json!({
-                        "action": "preview",
-                        "file": full_path.display().to_string(),
-                        "size": content.len(),
-                    });
-                    println!("{output}");
-                } else {
-                    println!("Would create: {}", full_path.display());
-                    println!("--- {} ---", file_path);
-                    println!("{content}");
-                    println!("---");
-                }
-            } else {
-                // Create parent directories if needed
-                if let Some(parent) = full_path.parent()
-                    && let Err(e) = fs::create_dir_all(parent)
-                {
-                    let reason = format!("failed to create directory {}: {e}", parent.display());
-                    record_failure(&write_failures, &file_path, reason);
-                    return;
-                }
-
-                // Write the file
-                if let Err(e) = fs::write(&full_path, &content) {
-                    let reason = format!("failed to write {}: {e}", full_path.display());
-                    record_failure(&write_failures, &file_path, reason);
-                    return;
-                }
-
-                if json_output {
-                    let output = json!({
-                        "action": "created",
-                        "file": full_path.display().to_string(),
-                        "size": content.len(),
-                    });
-                    println!("{output}");
-                } else {
-                    println!("Created: {}", full_path.display());
-                }
-            }
-
-            // Track written file
-            if let Ok(mut files) = files_written.lock() {
-                files.push(file_path);
-            }
-        })
+        let file_path = &msg.rendered.file_path;
+        // A handful of small files, written where the actor's own state is in
+        // reach, so the outcome is recorded without sharing it with a task.
+        match write_or_preview(msg) {
+            Ok(()) => actor.model.files_written.push(file_path.clone()),
+            Err(reason) => actor
+                .model
+                .write_failures
+                .push(TemplateFailure::new(file_path, reason)),
+        }
+        Reply::ready()
     });
 
     // Handle completion
     actor.mutate_on::<AllTemplatesRendered>(|actor, envelope| {
         let msg = envelope.message();
         let broker = actor.broker().clone();
-        let write_failures = actor.model.write_failures.clone();
+        let write_failures = std::mem::take(&mut actor.model.write_failures);
         let expected_files = msg.total_files;
         let render_failures = msg.failures.clone();
         let output_dir = msg.output_dir.clone();
@@ -131,7 +79,7 @@ pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
 
         Reply::pending(async move {
             let mut failures = render_failures;
-            failures.extend(taken_failures(&write_failures));
+            failures.extend(write_failures);
 
             let error = scaffold_error(expected_files, &files, &failures);
             let success = error.is_none();
@@ -222,37 +170,59 @@ pub fn build_file_writer_actor(runtime: &mut ActorRuntime) -> ActorHandle {
         })
     });
 
-    // Subscribe to messages
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(async {
-            let handle = actor.start().await;
-            handle.subscribe::<TemplateRenderedMessage>().await;
-            handle.subscribe::<AllTemplatesRendered>().await;
-            handle
-        })
-    })
+    // Subscribed before it starts, so no rendered file can be broadcast in
+    // between.
+    actor.handle().subscribe::<TemplateRenderedMessage>().await;
+    actor.handle().subscribe::<AllTemplatesRendered>().await;
+    actor.start().await
 }
 
-/// Records a file this actor could not write.
+/// Write one rendered file, or print it in dry-run mode.
 ///
-/// A poisoned lock is reported rather than unwrapped. The run still fails,
-/// because the completion check also catches a file that never arrived.
-fn record_failure(failures: &Arc<Mutex<Vec<TemplateFailure>>>, file: &str, reason: String) {
-    match failures.lock() {
-        Ok(mut failures) => failures.push(TemplateFailure::new(file, reason)),
-        Err(e) => eprintln!("could not record the failure for {file}: {e}"),
-    }
-}
+/// Returns the reason the file could not be written.
+fn write_or_preview(msg: &TemplateRenderedMessage) -> Result<(), String> {
+    let file_path = &msg.rendered.file_path;
+    let content = &msg.rendered.content;
+    let full_path = msg.output_dir.join(file_path);
 
-/// Takes the failures recorded so far, leaving the list empty.
-fn taken_failures(failures: &Arc<Mutex<Vec<TemplateFailure>>>) -> Vec<TemplateFailure> {
-    match failures.lock() {
-        Ok(mut failures) => std::mem::take(&mut *failures),
-        Err(e) => {
-            eprintln!("could not read the recorded scaffold failures: {e}");
-            Vec::new()
+    if msg.dry_run {
+        // Preview mode - just show what would be written
+        if msg.json_output {
+            let output = json!({
+                "action": "preview",
+                "file": full_path.display().to_string(),
+                "size": content.len(),
+            });
+            println!("{output}");
+        } else {
+            println!("Would create: {}", full_path.display());
+            println!("--- {file_path} ---");
+            println!("{content}");
+            println!("---");
         }
+        return Ok(());
     }
+
+    // Create parent directories if needed
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
+    }
+
+    fs::write(&full_path, content)
+        .map_err(|e| format!("failed to write {}: {e}", full_path.display()))?;
+
+    if msg.json_output {
+        let output = json!({
+            "action": "created",
+            "file": full_path.display().to_string(),
+            "size": content.len(),
+        });
+        println!("{output}");
+    } else {
+        println!("Created: {}", full_path.display());
+    }
+    Ok(())
 }
 
 /// Resolve an interpreter command to its absolute path via PATH lookup.

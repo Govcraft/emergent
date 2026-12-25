@@ -1,10 +1,11 @@
 //! Drive real IPC frames without relying on a running engine or global env.
+use acton_reactive::ipc::transport::{UnixListener, UnixStream};
 use acton_reactive::ipc::{
     IpcPushNotification, IpcResponse,
     protocol::{
         Format, MSG_TYPE_DISCOVER, MSG_TYPE_ERROR, MSG_TYPE_PUSH, MSG_TYPE_REQUEST,
-        MSG_TYPE_RESPONSE, MSG_TYPE_SUBSCRIBE, MSG_TYPE_SUBSCRIBE_PATTERNS, read_frame,
-        write_frame, write_response,
+        MSG_TYPE_RESPONSE, MSG_TYPE_SUBSCRIBE, MSG_TYPE_SUBSCRIBE_PATTERNS, MSG_TYPE_UNSUBSCRIBE,
+        read_frame, write_frame, write_response,
     },
 };
 use emergent_client::{
@@ -13,7 +14,6 @@ use emergent_client::{
 };
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::time::{Instant, timeout};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -435,11 +435,12 @@ async fn callback_failure_or_explicit_close_is_terminal() -> TestResult {
 }
 
 async fn expect_closed(socket: &mut UnixStream) -> TestResult {
-    // Acton's graceful disconnect may send one best-effort unsubscribe.
+    // Acton's graceful disconnect sends one best-effort unsubscribe-all frame
+    // after its queued writes. Acton 10 sent it as a request envelope instead.
     if let Ok((kind, format, body)) = timeout(LIMIT, read_frame(socket, 1_048_576)).await? {
-        assert_eq!(kind, MSG_TYPE_REQUEST);
+        assert_eq!(kind, MSG_TYPE_UNSUBSCRIBE);
         let request: Value = format.deserialize(&body)?;
-        assert_eq!(request["target"], "__unsubscribe__");
+        assert_eq!(request["message_types"], json!([]));
         assert!(
             timeout(LIMIT, read_frame(socket, 1_048_576))
                 .await?

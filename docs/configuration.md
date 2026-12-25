@@ -612,7 +612,7 @@ If `:start_ms` is at or before `evicted_through_ms`, treat the requested history
 
 ### Back up a running store
 
-SQLite uses WAL mode with `synchronous = NORMAL`. Readers can query a committed snapshot during ingestion. A power failure or OS crash can lose recent commits. Use the online backup API, for example `sqlite3 events.db ".backup events-backup.db"`, or `sqlite3 events.db "VACUUM INTO 'events-backup.db'"`. Copying database and WAL files at different moments can [corrupt the backup](https://sqlite.org/howtocorrupt.html#backup_or_restore_while_a_transaction_is_active). For a file copy, first stop the engine and include any remaining `-wal` file alongside the database.
+SQLite uses WAL mode with `synchronous = NORMAL`. Readers can query a committed snapshot during ingestion. A power failure or OS crash can lose recent commits. The engine checkpoints the log in the background once it passes 1000 pages, so a publish does not wait for the checkpoint's fsyncs. The `-wal` file stays near 4 MiB at ordinary rates. Under publishing that never pauses it can reach about 20 MiB before the engine checkpoints it in line, and it keeps that size until the engine stops. Use the online backup API, for example `sqlite3 events.db ".backup events-backup.db"`, or `sqlite3 events.db "VACUUM INTO 'events-backup.db'"`. Copying database and WAL files at different moments can [corrupt the backup](https://sqlite.org/howtocorrupt.html#backup_or_restore_while_a_transaction_is_active). For a file copy, first stop the engine and include any remaining `-wal` file alongside the database.
 
 ## Sources
 

@@ -1,16 +1,16 @@
 //! Real socket regressions for publish after transport failure.
 use super::*;
 use acton_reactive::ipc::protocol::read_frame;
-use tokio::net::{UnixListener, UnixStream};
+use acton_reactive::ipc::transport::{UnixListener, UnixStream};
 use tokio::time::{Duration, timeout};
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 async fn connected_pair(
     path: &std::path::Path,
-) -> std::result::Result<(IpcClient, UnixStream), Box<dyn std::error::Error>> {
+) -> std::result::Result<(IpcConnection, UnixStream), Box<dyn std::error::Error>> {
     let listener = UnixListener::bind(path)?;
-    let client = IpcClient::connect(path).await?;
+    let client = crate::ipc_runtime::connect(path, IpcClientConfig::default()).await?;
     let (server, _) = listener.accept().await?;
     Ok((client, server))
 }
@@ -96,7 +96,7 @@ async fn ack_deadline_includes_waiting_for_earlier_publishes() -> TestResult {
     assert_ack_times_out(&source.watcher).await?;
     // Timing out must not let the second frame overtake the first.
     assert!(matches!(
-        server.try_read(&mut [0u8]),
+        std::io::Read::read(&mut server.get_ref(), &mut [0u8]),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
     ));
     drop(server);
@@ -114,7 +114,7 @@ async fn ack_deadline_includes_admission_to_a_full_writer_queue() -> TestResult 
         writer_channel_capacity: 1,
         ..IpcClientConfig::default()
     };
-    let client = IpcClient::connect_with_config(&path, config).await?;
+    let client = crate::ipc_runtime::connect(&path, config).await?;
     let (server, _) = listener.accept().await?;
     // A large frame stalls the writer while the unread peer remains alive.
     // The next send fills the only queue slot.

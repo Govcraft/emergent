@@ -461,11 +461,17 @@ matters as soon as a primitive emits more than a trickle.
 | `publish_ack` | The broker processed the message. Storage and subscriber delivery can still fail | An error to the caller, carrying the engine's error text |
 
 Each IPC connection defaults to **100 requests per second with a burst
-of 50** (acton-reactive 10.0.0 defaults). Each enabled primitive holds exactly
+of 50** (acton-reactive defaults). Each enabled primitive holds exactly
 one connection, so those are per-primitive budgets. Over the budget the engine
 refuses the message and it is never delivered. A full broker mailbox
 (`TARGET_BUSY`) and a shutting-down engine (`SHUTTING_DOWN`) refuse it the same
 way.
+
+The broker also discards a message still waiting in its mailbox when the
+connection that published it closes, and that message was already counted as
+accepted. A primitive that publishes fire-and-forget and exits straight away
+can lose its last messages silently. Use `publish_ack` for a message that must
+arrive before the primitive disconnects.
 
 Read the per-connection counters on a source or handler with
 `publish_stats()` in Rust or Python, `PublishStats()` in Go, or
