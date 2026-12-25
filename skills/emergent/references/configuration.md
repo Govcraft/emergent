@@ -245,7 +245,7 @@ publish-only sources connected during quiet periods. It overrides
 `[timeouts] read_timeout_ms` from the selected `ipc.toml` while
 preserving `admission_timeout_ms` (default `60000`, `0` disables admission's
 deadline) and `subscription_read_timeout_ms`. Admission and established
-connection lifetimes are independent in acton-reactive 10.
+connection lifetimes are independent from acton-reactive 10 on.
 
 Every enabled primitive holds one IPC connection for the life of its process,
 so the connection ceiling is a hard cap on topology size. On engine 0.10.10 and
