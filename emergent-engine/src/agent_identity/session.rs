@@ -235,10 +235,13 @@ impl AgentConnection {
             | IpcOperation::UnsubscribePatterns(_) => return Ok(None),
             _ => {}
         }
-        // Replay is a private request, never a publish. Preserve the
-        // connection's proof requirement before checking the reader grant.
-        if matches!(op, IpcOperation::Request(frame) if frame.message_type == crate::replay::EventReplay::NAME)
-        {
+        // Replay and durable deliveries are private requests, never a publish.
+        // Preserve the connection's proof requirement before checking the
+        // reader's grant or the subscription.
+        if matches!(op, IpcOperation::Request(frame) if matches!(
+            frame.message_type.as_str(),
+            crate::replay::EventReplay::NAME | crate::durable::DeliveryRequest::NAME
+        )) {
             return self.replay_peer().map(Some).ok_or_else(denied);
         }
         let verified = self.access()?;

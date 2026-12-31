@@ -5,7 +5,9 @@ to test all three handlers from a browser.
 
 Use the three durable handlers in emergent-primitives 0.13.0 when a decision
 depends on earlier messages. Each instance owns its state and publishes
-ordinary Emergent events.
+ordinary Emergent events. Their own subscriptions are live. To have a worker's
+event delivered again after a crash, use a
+[durable subscription](../durable-subscriptions.md).
 
 | Question | Handler | What to configure |
 |---|---|---|

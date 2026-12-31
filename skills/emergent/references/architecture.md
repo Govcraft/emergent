@@ -73,6 +73,7 @@ Set by the engine when spawning primitives:
 | `EMERGENT_SUBSCRIBES` | Comma-separated subscribe types |
 | `EMERGENT_API_PORT` | `[engine].api_port` (`0` when the HTTP API is disabled) |
 | `EMERGENT_UNWRAP_STDOUT` | `true`, set only when the primitive has `unwrap_stdout = true` |
+| `EMERGENT_DURABLE` | `true`, set only when the primitive has `durable = true` (from 0.19.0) |
 
 `EMERGENT_PUBLISHES` and `EMERGENT_SUBSCRIBES` are set to an empty string when
 the list is empty. The child otherwise inherits the engine's own environment.
@@ -192,8 +193,9 @@ The type is concrete, one per primitive, so naming each one is always correct: `
 | `system.error.<name>` | `{name, kind, pid, publishes, subscribes, error}` | Any other exit (`error` is `"Exited with status: N"`), or the spawn itself failed (`error` is the OS error text and there is no `pid`). From 0.14.0 also `"Restarts exhausted: N attempts within W ms"` when a restart policy gives up |
 | `system.error.<name>` (refusal, from 0.18.0) | `{kind: "rejection", primitive, operation, message_type, reason, mode, rejected_message_id, rejected_correlation_id, rejected_causation_id}` | A strict declaration refusal. It has no `name`, `pid` or `error`, and the three `rejected_*` IDs are null when the submitted message had none. For a refused publish the envelope carries the submitted `correlation_id` and its `causation_id` points at the `system.attempt.<name>` row in the event store, which is never delivered to subscribers |
 | `system.restarted.<name>` | `{name, kind, pid, publishes, subscribes, restart_attempt}` | From 0.14.0 only. The restart policy respawned the primitive. `restart_attempt` is 1-based inside the current window. It follows the `system.error.<name>` or `system.stopped.<name>` that reported the exit |
+| `system.dead.<name>` | `{primitive, message_id, message_type, deliveries, reason, message}` | From 0.19.0 only. The durable primitive `<name>` used up its deliveries of one event. `message` is the whole original event, or null above 8 MiB. The envelope inherits its `correlation_id`, and `causation_id` is its ID |
 
-**Payload fields:**
+**Payload fields** (lifecycle events)**:**
 - `name: String`: primitive name
 - `kind: String`: `"source"`, `"handler"` or `"sink"` on a lifecycle event; `"rejection"` on a declaration refusal, which has the different shape in the table. Branch on it before reading `error`
 - `pid: u32`: process ID. Omitted when the spawn failed
@@ -236,6 +238,17 @@ that connection only. Neither the request nor the reply enters pub/sub, the
 event store or the HTTP API, and `system.*` topics cannot be replayed. A
 refused query returns `{"error": "replay unavailable"}`. No SDK wraps the
 request yet. The marketplace `mcp-server` is the reader most topologies use.
+
+### Durable deliveries (from 0.19.0)
+
+An ordinary subscription is live: an event reaches whoever is connected and is
+not delivered again. A handler or sink with `durable = true` pulls its events
+instead. The engine commits each event and its place in the primitive's queue in
+one SQLite transaction, hands it out, and keeps it until it is acknowledged.
+Unfinished events survive a crash of the worker or the engine. Each delivery
+carries an attempt number, and an acknowledgement from an attempt that has been
+superseded is refused. See [configuration](configuration.md#durable-delivery-handlers-and-sinks-from-0190)
+and [the Rust API](sdk-api.md#durable-subscriptions-from-0190).
 
 ## HTTP API
 

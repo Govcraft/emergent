@@ -33,6 +33,7 @@
 //! falls back to catching mistakes rather than lies. [`UnmanagedNames`] is that
 //! choice and [`effective_name`] is where it is applied.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use acton_reactive::ipc::{
@@ -45,8 +46,9 @@ use tracing::{debug, warn};
 use crate::agent_identity::{AgentConnection, AgentPolicy};
 use crate::declarations::{
     ATTEMPT_PREFIX, Checked, DeclarationTable, Enforcement, EnforcementMode, Operation,
-    RejectionReport,
+    RejectionReport, is_protocol_topic,
 };
+use crate::durable::{DeliveryRequest, doorbell};
 use crate::ipc_identity::{ConnectionIdentity, IdentityResolver};
 
 /// What the policy saw.
@@ -200,6 +202,8 @@ pub struct EnginePolicy {
     rejections: Option<acton_reactive::runtime::mpsc::UnboundedSender<RejectionReport>>,
     /// Whether an unmanaged connection may be held to the name it claims.
     unmanaged_names: UnmanagedNames,
+    /// Primitives whose events are delivered durably.
+    durable: HashSet<String>,
 }
 
 // A policy's own state is fixed once it is built: the declaration table, the
@@ -223,7 +227,15 @@ impl EnginePolicy {
             observer: observer.unwrap_or_else(|| Arc::new(NoObserver)),
             rejections: None,
             unmanaged_names: UnmanagedNames::default(),
+            durable: HashSet::new(),
         }
+    }
+
+    /// Serve these primitives through durable deliveries, and nobody else.
+    #[must_use]
+    pub fn with_durable(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.durable = names.into_iter().collect();
+        self
     }
 
     /// Require a fresh proof for each configured agent. A self-reported
@@ -359,6 +371,9 @@ impl EnginePolicy {
             }
             return Err(IpcAccessDenied::new("replay refused"));
         }
+        if envelope.message_type == DeliveryRequest::NAME {
+            return self.authorize_deliveries(identity, envelope);
+        }
         // Anything that is not an Emergent publish is not a declaration
         // question: acton's own traffic passes straight through.
         let Some(message_type) = Self::published_type(envelope) else {
@@ -417,6 +432,57 @@ impl EnginePolicy {
         Ok(())
     }
 
+    /// Check a request for durable deliveries. The refusals say what to do,
+    /// because whoever wrote the primitive is the one who reads them.
+    fn authorize_deliveries(
+        &self,
+        identity: &ConnectionIdentity,
+        envelope: &IpcEnvelope,
+    ) -> Result<(), IpcAccessDenied> {
+        let Some(name) = identity.primitive_name() else {
+            return Err(IpcAccessDenied::new(
+                "durable deliveries go only to a primitive this engine started",
+            ));
+        };
+        if !self.durable.contains(name) {
+            return Err(IpcAccessDenied::new(format!(
+                "primitive '{name}' is not durable: set durable = true on it in the engine config"
+            )));
+        }
+        if envelope.target != "message_broker"
+            || envelope.correlation_id.len() > 256
+            || !envelope.expects_reply
+            || envelope.expects_stream
+        {
+            return Err(IpcAccessDenied::new("malformed delivery request"));
+        }
+        Ok(())
+    }
+
+    /// Keep a durable primitive off the live feed for the topics it holds.
+    ///
+    /// A program that subscribes live would never acknowledge anything, so its
+    /// events would pile up unseen while it looked healthy. That is what one
+    /// built with an SDK that predates durable subscriptions does.
+    fn authorize_durable_subscribe(name: &str, topics: &[String]) -> Result<(), IpcAccessDenied> {
+        let bell = doorbell(name);
+        match topics
+            .iter()
+            .find(|t| **t != bell && !is_protocol_topic(Operation::Subscribe, t))
+        {
+            None => Ok(()),
+            Some(topic) => {
+                let reason = format!(
+                    "primitive '{name}' is durable, so it cannot subscribe to '{topic}' live: \
+                     receive it through run_handler, run_sink or subscribe_durable, from an SDK \
+                     that supports durable subscriptions"
+                );
+                warn!(primitive = %name, "Subscribe refused: {reason}");
+                Err(IpcAccessDenied::new(reason))
+            }
+        }
+    }
+
     /// Check one batch of subscription topics.
     ///
     /// acton applies a batch atomically, so the batch is judged as a whole: the
@@ -433,6 +499,14 @@ impl EnginePolicy {
         // protocol topics and nothing else, which is exactly what a CLI query
         // needs and all an impostor gets.
         let effective = effective_name(identity, None, self.unmanaged_names);
+        if let Some(name) = identity
+            .primitive_name()
+            .filter(|name| self.durable.contains(*name))
+        {
+            Self::authorize_durable_subscribe(name, topics)?;
+            self.observer.on_subscribed(identity, topics);
+            return Ok(());
+        }
         for topic in topics {
             let checked = self
                 .declarations
@@ -1111,5 +1185,52 @@ mod tests {
             rx.try_recv().is_err(),
             "a refusal that names nobody stays in the log"
         );
+    }
+
+    // ========================================================================
+    // Durable deliveries
+    // ========================================================================
+
+    #[test]
+    fn only_a_durable_primitive_may_ask_for_deliveries() {
+        let (policy, _) = policy(EnforcementMode::Off);
+        let policy = policy.with_durable(["console".to_owned()]);
+        let ask = |envelope: &IpcEnvelope, who: &ConnectionIdentity| {
+            policy.authorize_request(who, envelope, None)
+        };
+        let request =
+            IpcEnvelope::new_request("message_broker", "DeliveryRequest", serde_json::json!({}));
+        assert!(ask(&request, &managed("console")).is_ok());
+        assert!(
+            denial(ask(&request, &managed("timer")), "not durable").contains("set durable = true")
+        );
+        assert!(denial(ask(&request, &unmanaged()), "nobody").contains("this engine started"));
+
+        let mut unanswerable = request.clone();
+        unanswerable.expects_reply = false;
+        assert!(ask(&unanswerable, &managed("console")).is_err());
+        let elsewhere = IpcEnvelope::new_request("other", "DeliveryRequest", serde_json::json!({}));
+        assert!(ask(&elsewhere, &managed("console")).is_err());
+    }
+
+    #[test]
+    fn a_durable_primitive_cannot_take_its_topics_live_in_any_mode() {
+        for mode in [
+            EnforcementMode::Off,
+            EnforcementMode::Warn,
+            EnforcementMode::Strict,
+        ] {
+            let (policy, _) = policy(mode);
+            let policy = policy.with_durable(["console".to_owned()]);
+            let subscribe = |topics: &[&str]| {
+                let topics: Vec<String> = topics.iter().map(|t| (*t).to_owned()).collect();
+                policy.authorize_subscribe(&managed("console"), &topics)
+            };
+            assert!(subscribe(&["system.shutdown", "DeliveriesReady.console"]).is_ok());
+            assert!(
+                denial(subscribe(&["system.shutdown", "timer.*"]), "live").contains("'timer.*'")
+            );
+            assert!(subscribe(&["DeliveriesReady.other"]).is_err());
+        }
     }
 }

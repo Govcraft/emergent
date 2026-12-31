@@ -50,6 +50,10 @@ pub enum ClientError {
     #[error("Engine error: {0}")]
     EngineError(String),
 
+    /// A durable delivery was settled after the engine had taken it back.
+    #[error("Stale delivery: its ack timeout passed and the event is being delivered again")]
+    StaleDelivery,
+
     /// Protocol error.
     #[error("Protocol error: {0}")]
     ProtocolError(String),

@@ -182,13 +182,13 @@ When the engine receives SIGTERM or Ctrl+C:
 2. **Drain Handlers**: Broadcast `system.shutdown`. Handlers finish pending work, then disconnect.
 3. **Drain Sinks**: Sinks consume remaining messages, flush buffers, then disconnect.
 
-This ensures zero message loss. The SDK handles `system.shutdown` automatically -- streams close gracefully.
+The SDK handles `system.shutdown` automatically -- streams close gracefully.
 
 ### Process Isolation
 
 Each primitive runs as a separate child process. This means:
 
-- A crashed handler does not take down the pipeline
+- A crashed handler does not take down the pipeline. Its live events are gone, so give work that has to finish a [durable subscription](durable-subscriptions.md)
 - A slow model call does not block other handlers
 - Different primitives can use different languages and runtimes
 - Memory and CPU are isolated per primitive
@@ -206,6 +206,7 @@ The engine publishes lifecycle events that primitives can subscribe to:
 | `system.error.<name>` | `{name, kind, error, …}` | Primitive failed. Its `kind` is `source`, `handler` or `sink`. |
 | `system.error.<name>` | `{kind: "rejection", primitive, operation, message_type, reason, mode, rejected_message_id, rejected_correlation_id, rejected_causation_id}` | Strict enforcement refused a named publish or subscribe. |
 | `system.restarted.<name>` | `{name, kind, pid, restart_attempt}` | Primitive respawned by its restart policy |
+| `system.dead.<name>` | `{primitive, message_id, message_type, deliveries, reason, message}` | A [durable subscription](durable-subscriptions.md) gave up on an event (from 0.19.0) |
 | `system.shutdown.requested` | | Shutdown requested -- cleanup window |
 | `system.shutdown` | `{kind}` | Graceful shutdown in progress |
 
