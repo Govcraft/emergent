@@ -23,7 +23,7 @@ Download the three C# files and the workflow definition into a fresh
 directory. You can inspect each file before running it.
 
 ```sh
-example=https://raw.githubusercontent.com/Govcraft/emergent/sdks/csharp/v0.19.0/config/examples/csharp
+example=https://raw.githubusercontent.com/Govcraft/emergent/sdks/csharp/v0.18.1/config/examples/csharp
 \cd "$(mktemp -d)"
 for file in orders.cs calculate-tax.cs receipt.cs emergent.toml; do
   curl -fsSLO "$example/$file"

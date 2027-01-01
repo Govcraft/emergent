@@ -15,7 +15,7 @@ use crate::scaffold::messages::Language;
 pub const SDK_VERSION: &str = emergent_client::VERSION;
 
 /// NuGet version declared by `sdks/csharp/Govcraft.Emergent/Govcraft.Emergent.csproj`.
-pub const CSHARP_SDK_VERSION: &str = "0.19.0";
+pub const CSHARP_SDK_VERSION: &str = "0.18.1";
 
 /// Select the SDK release before formatting the dependency for its template.
 pub(super) fn scaffold_requirement(language: Language) -> String {

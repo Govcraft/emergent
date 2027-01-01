@@ -74,7 +74,7 @@ and waits for the broker. For a continuous feed, honor the stop token when
 waiting for the next input.
 
 ```csharp
-#:package Govcraft.Emergent@0.19.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 using System.Text.Json.Nodes;
@@ -97,7 +97,7 @@ into new publications and uses the input's ID as their `causation_id`.
 The example keeps the payload unchanged.
 
 ```csharp
-#:package Govcraft.Emergent@0.19.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -113,7 +113,7 @@ when publishing native binaries.
 
 ```csharp
 #:property PublishAot=false
-#:package Govcraft.Emergent@0.19.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -133,7 +133,7 @@ consumes the matching `system.shutdown` and ends the subscription. A
 `system.shutdown.requested` event can still reach the callback.
 
 ```csharp
-#:package Govcraft.Emergent@0.19.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
@@ -147,7 +147,7 @@ await Sink.RunAsync((message, stop) =>
 ## Use a connection directly
 
 ```csharp
-#:package Govcraft.Emergent@0.19.0
+#:package Govcraft.Emergent@0.18.1
 
 using Govcraft.Emergent;
 
