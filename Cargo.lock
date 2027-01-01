@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1089,7 +1089,7 @@ checksum = "6ba39bdf557eef05f2c1c2e986cbab6b85329b922e7606e5b63ee4c5037ba77a"
 
 [[package]]
 name = "emergent-client"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "acton-reactive",
  "directories 6.0.0",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "emergent-engine"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "acton-reactive",
  "acton-tokio",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "exec-handler"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "emergent-client",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "filter"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "emergent-client",
@@ -1995,7 +1995,7 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 
 [[package]]
 name = "log"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "clap",
@@ -3258,7 +3258,7 @@ dependencies = [
 
 [[package]]
 name = "timer"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "clap",
  "emergent-client",
