@@ -43,6 +43,11 @@ fn note(line: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn journal() -> Result<String, String> {
+    let path = std::env::var("JOURNAL").map_err(|e| e.to_string())?;
+    Ok(fs::read_to_string(path).unwrap_or_default())
+}
+
 fn task_of(message: &EmergentMessage) -> String {
     message.payload["task"].as_str().unwrap_or("?").to_string()
 }
@@ -112,11 +117,16 @@ async fn worker() -> anyhow::Result<()> {
                 tokio::spawn(async move {
                     let attempt = delivery.attempt();
                     if attempt == 1 {
-                        sleep(delivery.ack_timeout() * 3).await;
+                        // Silent until the engine has given the event away.
+                        while !journal()?.contains("attempt 2 started") {
+                            sleep(Duration::from_millis(10)).await;
+                        }
                     } else {
-                        // Longer than the ack timeout, but it says so.
-                        for _ in 0..4 {
-                            sleep(delivery.ack_timeout() / 2).await;
+                        note(&format!("attempt {attempt} started"))?;
+                        // Longer than the ack timeout, but it says so, and
+                        // often enough that a stalled machine is no excuse.
+                        for _ in 0..30 {
+                            sleep(delivery.ack_timeout() / 20).await;
                             delivery.extend().await.map_err(|e| e.to_string())?;
                         }
                     }
@@ -479,13 +489,15 @@ async fn an_orderly_restart_does_not_use_up_an_attempt() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn a_late_acknowledgement_is_refused_and_extending_prevents_it() -> anyhow::Result<()> {
-    let extra = format!("{WORKER}\ndurable_ack_timeout_ms = 400");
+    let extra = format!("{WORKER}\ndurable_ack_timeout_ms = 1500");
     let lab = Lab::start("slow-once", &extra).await?;
     lab.publish(&["a"]).await?;
-    lab.journal_until(|j| j.len() == 2).await?;
     lab.until_nothing_is_held().await?;
-    assert_eq!(lab.count("attempt 1 stale"), 1);
-    assert_eq!(lab.count("attempt 2 accepted"), 1);
+    lab.journal_until(|j| j.len() == 3).await?;
+    assert_eq!(
+        lab.journal(),
+        ["attempt 2 started", "attempt 1 stale", "attempt 2 accepted"]
+    );
     Ok(())
 }
 
