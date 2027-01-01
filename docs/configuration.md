@@ -767,7 +767,7 @@ The payload carries the same fields as `system.started.<name>` plus
 From 0.19.0 these keys work on any `[[handlers]]` or `[[sinks]]` table. The
 engine then keeps each event the primitive subscribes to until the primitive
 acknowledges it, and delivers it again after a crash, an error or a timeout. The
-primitive must use the Rust SDK 0.19.0 or later. See
+primitive must be `exec-handler` or use the Rust SDK, 0.19.0 or later. See
 [Durable subscriptions](durable-subscriptions.md) for how to write a worker.
 
 ```toml

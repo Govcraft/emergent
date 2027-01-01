@@ -390,7 +390,7 @@ Each respawn emits `system.restarted.<name>`. Do not put `restart = "always"` on
 
 ### Durable delivery (handlers and sinks, from 0.19.0)
 
-`durable = true` makes the engine hold each subscribed event until the primitive acknowledges it, and deliver it again after a crash, an error or a timeout. **Only a primitive written with the Rust SDK 0.19.0 or later can use it.** The marketplace primitives, `exec-handler` included, and the Python, TypeScript, Go and C# SDKs cannot: the engine refuses their subscription with an error that says so. The `run_reconnecting_*` runners are refused too.
+`durable = true` makes the engine hold each subscribed event until the primitive acknowledges it, and deliver it again after a crash, an error or a timeout. **Only `exec-handler` and primitives written with the Rust SDK can use it, both from 0.19.0.** The other marketplace primitives and the Python, TypeScript, Go and C# SDKs cannot: the engine refuses their subscription with an error that says so. The `run_reconnecting_*` runners are refused too.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

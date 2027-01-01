@@ -10,9 +10,9 @@ it. That suits dashboards, logs and anything where the next event replaces the
 last. Use a durable subscription for work that has to happen, such as charging
 an order or running an agent task.
 
-Durable subscriptions need the Rust SDK 0.19.0 or later. The Python, TypeScript,
-Go and C# SDKs and the marketplace primitives, `exec-handler` included, do not
-support them yet. The engine refuses the subscription of such a program and says
+You can use them with the marketplace `exec-handler` or with a program written
+with the Rust SDK, both from 0.19.0. The other marketplace primitives and the
+Python, TypeScript, Go and C# SDKs do not support them yet. The engine refuses the subscription of such a program and says
 why, so it can't look healthy while its events pile up.
 
 ## Make a worker durable
@@ -72,12 +72,34 @@ The helper settles each event by what your function does with it:
 Without `durable`, a function that returns `Err` ends the primitive. With it,
 one bad event cannot take the worker down.
 
+## Run a command for each event
+
+`exec-handler` needs no code at all:
+
+```toml
+[[handlers]]
+name = "worker"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "task.requested", "--timeout", "600000", "--", "./run-task.sh"]
+subscribes = ["task.requested"]
+publishes = ["task.finished", "task.failed"]
+restart = "on-failure"
+durable = true
+```
+
+The event is done when the command succeeds or filters it out. A failed command
+runs again, and `task.failed` is published only when the last attempt fails. The
+handler keeps its event for as long as the command runs, up to `--timeout`.
+Killing the handler with SIGKILL leaves its command running, so the old and the
+new run can overlap.
+
 ## Make the work safe to repeat
 
 Delivery is **at least once**. A worker that finishes the work and dies before
 the engine hears about it gets the event again. The event keeps its message ID
 across deliveries, so use that ID to recognize work you have already done, for
-example as the idempotency key of a payment.
+example as the idempotency key of a payment. A command run by `exec-handler` finds
+it in `EMERGENT_MESSAGE_ID`.
 
 Results can repeat for the same reason. Where a consumer must act once per task,
 put a [`once-handler`](primitives/durable-handlers.md) in front of it.

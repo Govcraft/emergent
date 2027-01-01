@@ -220,6 +220,15 @@ blob, not one event per object. `jq -c '.[] | ...'` and
 collection into per-item events, see "Turning a collection into events" in
 `patterns.md`.
 
+**Durable (from 0.19.0).** With `durable = true` in its config table, the handler
+acknowledges an event only when the command has finished and the engine accepted
+its output. A failed command runs again, as does one whose handler was killed, so
+the command must be safe to repeat: `EMERGENT_MESSAGE_ID` is the same each time.
+The error topic is published once, when the last attempt fails, followed by
+`system.dead.<name>`. Watch the latter to catch a handler killed on its last
+attempt too. Only `--timeout` limits the command, not `durable_ack_timeout_ms`.
+`-s` must equal `subscribes`, and `--max-concurrent` can be at most 64.
+
 **Topic collision to avoid:** `--error-as` defaults to `exec.error`, which is
 also the topic `exec-source` uses for stderr. Left at the default, two unrelated
 failure meanings land on one topic and neither is declared in `publishes`. Give
