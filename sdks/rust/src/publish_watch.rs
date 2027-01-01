@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use acton_reactive::ipc::{IpcClient, IpcEnvelope, IpcError, IpcResponse};
-use acton_reactive::runtime::task::JoinHandle;
+use acton_reactive::runtime::{task::JoinHandle, time};
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
@@ -50,6 +50,9 @@ const WATCH_QUEUE_CAPACITY: usize = 1024;
 /// accepts it, so a wait this long means the connection is in trouble, not that
 /// the engine is busy.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Wait before repeating a frame the engine was too busy to take.
+pub(crate) const BUSY_RETRY: Duration = Duration::from_millis(50);
 
 /// Shortest gap between two rejection log lines on one connection.
 ///
@@ -225,6 +228,29 @@ impl RejectionLog {
     }
 }
 
+/// Whether the engine turned a frame away without looking at it, so that
+/// sending it again cannot publish it twice (pure function).
+pub(crate) fn is_busy(error_code: Option<&str>) -> bool {
+    matches!(error_code, Some("RATE_LIMITED" | "TARGET_BUSY"))
+}
+
+/// Send one frame. With `patient` set, keep offering it while the engine is
+/// too busy to take it. The caller's budget bounds the wait.
+async fn request(
+    client: &IpcClient,
+    envelope: IpcEnvelope,
+    patient: &AtomicBool,
+) -> std::result::Result<IpcResponse, IpcError> {
+    while patient.load(Ordering::Relaxed) {
+        let reply = client.request(envelope.clone()).await?;
+        if reply.success || !is_busy(reply.error_code.as_deref()) {
+            return Ok(reply);
+        }
+        time::sleep(BUSY_RETRY).await;
+    }
+    client.request(envelope).await
+}
+
 /// Claims the engine's replies to a connection's fire-and-forget publishes.
 ///
 /// Cloneable, because `EmergentHandler` is: every clone shares one watcher
@@ -233,6 +259,7 @@ impl RejectionLog {
 pub(crate) struct PublishWatcher {
     client: Arc<IpcConnection>,
     disconnected: Arc<AtomicBool>,
+    patient: Arc<AtomicBool>,
     tx: mpsc::Sender<WatchCommand>,
     counts: Arc<PublishCounts>,
     task: Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
@@ -244,21 +271,33 @@ impl PublishWatcher {
         let (tx, rx) = mpsc::channel(WATCH_QUEUE_CAPACITY);
         let counts = Arc::new(PublishCounts::default());
         let disconnected = Arc::new(AtomicBool::new(false));
+        let patient = Arc::new(AtomicBool::new(false));
         let task = client.spawn(run(
             Arc::clone(&client),
             name,
             rx,
             Arc::clone(&counts),
             Arc::clone(&disconnected),
+            Arc::clone(&patient),
         ));
 
         Self {
             client,
             disconnected,
+            patient,
             tx,
             counts,
             task: Arc::new(std::sync::Mutex::new(Some(task))),
         }
+    }
+
+    /// Wait out a busy engine from now on instead of losing the message.
+    ///
+    /// A durable worker needs this. Its publishes share the connection's rate
+    /// limit with its delivery requests, and a refused output would cost the
+    /// event an attempt it did nothing to deserve.
+    pub(crate) fn wait_when_busy(&self) {
+        self.patient.store(true, Ordering::Relaxed);
     }
 
     /// Queue one publish frame for writing, waiting only if the queue is full.
@@ -331,7 +370,7 @@ impl PublishWatcher {
     ) -> std::result::Result<IpcResponse, IpcError> {
         crate::within_ipc_budget(budget, async {
             self.flush().await;
-            self.client.request(envelope).await
+            request(&self.client, envelope, &self.patient).await
         })
         .await
     }
@@ -397,9 +436,13 @@ async fn next_command(
 /// A fire-and-forget reply only confirms entry into the broker's mailbox.
 /// Request a processing acknowledgement for each end before disconnecting.
 /// The watcher already owns the queue, so flushing here would deadlock.
-async fn acknowledge_end(client: &IpcClient, message: crate::EmergentMessage) -> Result<()> {
+async fn acknowledge_end(
+    client: &IpcClient,
+    message: crate::EmergentMessage,
+    patient: &AtomicBool,
+) -> Result<()> {
     let envelope = build_publish_request_envelope(message)?;
-    let reply = crate::within_ipc_budget(REPLY_TIMEOUT, client.request(envelope)).await?;
+    let reply = crate::within_ipc_budget(REPLY_TIMEOUT, request(client, envelope, patient)).await?;
     if !reply.success {
         return Err(ClientError::PublishFailed(rejection_reason(
             reply.error_code.as_deref(),
@@ -416,6 +459,7 @@ async fn run(
     mut rx: mpsc::Receiver<WatchCommand>,
     counts: Arc<PublishCounts>,
     disconnected: Arc<AtomicBool>,
+    patient: Arc<AtomicBool>,
 ) {
     let mut rejection_log = RejectionLog::new();
 
@@ -436,7 +480,7 @@ async fn run(
                 continue;
             }
             WatchCommand::End(frame, reply) => {
-                let result = acknowledge_end(&client, streams.observe(frame)).await;
+                let result = acknowledge_end(&client, streams.observe(frame), &patient).await;
                 if let Err(error) = &result {
                     warn!(%error, "stream end was not acknowledged");
                 }
@@ -462,7 +506,7 @@ async fn run(
         let result = if disconnected.load(Ordering::Acquire) {
             Err(IpcError::ConnectionClosed)
         } else {
-            crate::within_ipc_budget(REPLY_TIMEOUT, client.request(envelope)).await
+            crate::within_ipc_budget(REPLY_TIMEOUT, request(&client, envelope, &patient)).await
         };
         let outcome = match result {
             Ok(response) => classify_reply(

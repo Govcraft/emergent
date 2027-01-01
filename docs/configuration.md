@@ -545,7 +545,7 @@ the request format, cursor rules and retention behavior.
 
 ## Event Store Section
 
-SQLite holds queryable event history. By default the engine also writes a human-readable JSON Lines copy. Each engine should have its own database and log directory. Event retention leaves durable handler state alone.
+SQLite holds queryable event history. By default the engine also writes a human-readable JSON Lines copy. Each engine should have its own database and log directory. Event retention leaves durable handler state alone, and never removes an event that a [durable subscription](#durable-delivery) still owes.
 
 For a high-rate feed, the following configuration targets the most recent 15 minutes and 1 GiB of SQLite event data, checks every minute and disables the second copy. These options require engine 0.17.0 or later.
 
@@ -663,6 +663,7 @@ publishes = ["timer.filtered"]
 | `publishes` | Yes | Message types this handler will emit |
 | `unwrap_stdout` | No | When `true`, the SDK automatically extracts and parses the `.stdout` field from exec-source's `{command, stdout, exit_code}` envelope before delivering messages. Eliminates the need for a dedicated unwrap handler. |
 | `env` | No | Extra environment variables (key-value map) |
+| `durable` | No | From 0.19.0. `true` holds each subscribed event until the primitive acknowledges it. See [Durable delivery](#durable-delivery). |
 | `restart` | No | Supervision policy. See [Restart Policy](#restart-policy). |
 
 ## Sinks
@@ -687,6 +688,7 @@ subscribes = ["timer.filtered", "system.started.*"]
 | `subscribes` | Yes | Message types to receive |
 | `unwrap_stdout` | No | When `true`, the SDK automatically extracts and parses the `.stdout` field from exec-source's envelope before delivering messages. |
 | `env` | No | Extra environment variables (key-value map) |
+| `durable` | No | From 0.19.0. `true` holds each subscribed event until the primitive acknowledges it. See [Durable delivery](#durable-delivery). |
 | `restart` | No | Supervision policy. See [Restart Policy](#restart-policy). |
 
 ## Restart Policy
@@ -759,6 +761,38 @@ The payload carries the same fields as `system.started.<name>` plus
   "restart_attempt": 2
 }
 ```
+
+## Durable delivery
+
+From 0.19.0 these keys work on any `[[handlers]]` or `[[sinks]]` table. The
+engine then keeps each event the primitive subscribes to until the primitive
+acknowledges it, and delivers it again after a crash, an error or a timeout. The
+primitive must be `exec-handler` or use the Rust SDK, 0.19.0 or later. See
+[Durable subscriptions](durable-subscriptions.md) for how to write a worker.
+
+```toml
+[[handlers]]
+name = "worker"
+path = "./worker"
+subscribes = ["task.requested"]
+publishes = ["task.finished"]
+restart = "on-failure"
+durable = true
+durable_ack_timeout_ms = 900000  # Above the slowest job
+durable_max_deliveries = 3
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `durable` | `false` | Hold each subscribed event until it is acknowledged |
+| `durable_ack_timeout_ms` | `300000` | How long one delivery may go unacknowledged. At least 1 |
+| `durable_max_deliveries` | `5` | Deliveries of one event before it becomes `system.dead.<name>`. At least 1 |
+| `durable_retry_backoff_ms` | `1000` | Wait before the first redelivery. Doubles each time, up to one minute, or up to this value if it is larger |
+
+A durable primitive must subscribe to at least one topic, and only to application
+topics or `system.dead.*`. `emergent validate` warns when a tuning key is set
+without `durable = true`, and when a durable primitive has `restart = "never"`,
+because its events would then wait for the next engine start after a crash.
 
 ## Subscription Patterns
 
@@ -859,6 +893,7 @@ The engine sets these environment variables for each primitive:
 | `EMERGENT_API_PORT` | HTTP API port for topology queries |
 | `EMERGENT_PUBLISHES` | Comma-separated list of publish types from config |
 | `EMERGENT_SUBSCRIBES` | Comma-separated list of subscribe types from config |
+| `EMERGENT_DURABLE` | `true`, set only when the primitive has `durable = true` |
 
 Additionally, the engine forwards the parent process's full environment to all child primitives. This is how secrets and configuration reach your tools.
 
@@ -888,6 +923,7 @@ The engine publishes lifecycle events:
 | `system.stopped.<name>` | Primitive disconnected |
 | `system.error.<name>` | A primitive failed or the engine refused a named publish or subscribe. Check `payload.kind`. |
 | `system.restarted.<name>` | Primitive respawned by its restart policy |
+| `system.dead.<name>` | A durable primitive used up its deliveries of an event (from 0.19.0) |
 | `system.shutdown.requested` | Shutdown requested -- cleanup window before teardown |
 | `system.shutdown` | Graceful shutdown in progress (intercepted by SDK) |
 
@@ -1001,6 +1037,7 @@ The engine validates configuration at startup:
 
 - `[engine].requests_per_second` and `[engine].burst_size`, when present, must be integers from 1 through 4,294,967,295
 - Every `[engine].replay_readers` entry must identify a distinct, enabled handler or sink with at least one exact application subscription and no wildcard or system subscriptions
+- A durable primitive must subscribe to at least one topic, all of them application topics or `system.dead.*`, with a non-zero acknowledgement timeout and delivery limit (from 0.19.0)
 - The IPC connection limit (`[engine].max_connections`, else acton's `ipc.toml`, else its default) must cover every enabled primitive plus 4 reserved connections (from 0.14.0)
 
 Outside the replay reader requirement, `subscribes` and `publishes` may be empty or omitted. An empty `subscribes` on a handler or sink loads and receives nothing.
@@ -1032,7 +1069,7 @@ emergent validate --config ./emergent.toml --json --skip-path-check
 }
 ```
 
-`path` locates the problem in the file (`sinks[0]` is the first `[[sinks]]` table) and is omitted when there is nothing to point at. `code` is one of `config_not_found`, `read_error`, `parse_error`, `unknown_field`, `invalid_name`, `duplicate_name`, `invalid_restart_policy`, `invalid_subscription_topic`, `invalid_api_allowed_host`, `invalid_agent_identity`, `invalid_replay_reader`, `path_not_found` and `connection_capacity` for errors, and `wire_format_ignored` for warnings. TOML parsing stops at the first unknown key or syntax error, so a file with several gets one of them reported per run; everything checked after parsing is reported in full.
+`path` locates the problem in the file (`sinks[0]` is the first `[[sinks]]` table) and is omitted when there is nothing to point at. `code` is one of `config_not_found`, `read_error`, `parse_error`, `unknown_field`, `invalid_name`, `duplicate_name`, `invalid_restart_policy`, `invalid_subscription_topic`, `invalid_api_allowed_host`, `invalid_agent_identity`, `invalid_replay_reader`, `invalid_durable_subscription`, `path_not_found` and `connection_capacity` for errors, and `wire_format_ignored` and `durable_subscription_ineffective` for warnings. TOML parsing stops at the first unknown key or syntax error, so a file with several gets one of them reported per run; everything checked after parsing is reported in full.
 
 When `[engine].max_connections` is absent, `validate` resolves the connection limit using the Acton IPC configuration on the host that runs it.
 

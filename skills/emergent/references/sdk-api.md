@@ -210,6 +210,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+#### Durable subscriptions (from 0.19.0)
+
+With `durable = true` on the primitive in the engine config, `run_handler` and
+`run_sink` acknowledge an event when the closure returns `Ok` and the engine took
+everything it published. On `Err` the event is delivered again and the primitive
+keeps running, where a live primitive would exit. No code changes are needed.
+
+To work on several events at once, or to decide when an event is done:
+
+```rust
+let mut handler = EmergentHandler::connect("worker").await?;
+let mut deliveries = handler.subscribe_durable(["task.requested"], 4).await?; // 1..=64 at a time
+while let Some(delivery) = deliveries.next().await {
+    let handler = handler.clone();
+    tokio::spawn(async move {
+        match work(&delivery.message).await {
+            // Publish first: a crash in between repeats the work, not loses it.
+            Ok(result) => { handler.publish_ack(result).await?; delivery.ack().await }
+            Err(reason) => delivery.nack(reason).await,
+        }
+    });
+}
+```
+
+`EmergentSink` has the same method. `Delivery` also has `release()` (give it back
+without counting an attempt), `extend()` (restart the timeout during a long job),
+`attempt()` and `is_last_attempt()`. Dropping one unsettled counts as a failed
+attempt. `ClientError::StaleDelivery` means another attempt owns the event now,
+so stop working on it. The topics must equal the config's `subscribes`, or be an
+empty list. Rust only: the other SDKs and `run_reconnecting_*` are refused.
+
 ### Client Types (Low-Level)
 
 For more control than the helper functions provide.
@@ -561,6 +592,7 @@ run a primitive by hand or wonder where its logs went.
 | `EMERGENT_NAME` | the `run_*` helpers and C# clients | The primitive's name when the helper is given none (`None`, `undefined`, `""`). C# `ConnectAsync` also reads it when `ClientOptions.Name` is unset |
 | `EMERGENT_LOG` | Rust, Python, TypeScript and Go | `stderr` sends SDK logs to stderr. Otherwise they go to `~/.local/share/emergent/<name>/primitive.log`, which is why a managed primitive looks silent. Any other value is a log level (Rust takes a full tracing filter such as `emergent_client=trace`). TypeScript and Go also accept `off` |
 | `EMERGENT_SUBSCRIBES`, `EMERGENT_PUBLISHES` | C# | Default subscription list and declared output topics. Automatic publication requires exactly one output. |
+| `EMERGENT_DURABLE` | Rust | `true` makes `run_handler` and `run_sink` take durable deliveries. The engine sets it when the config has `durable = true` |
 | `EMERGENT_UNWRAP_STDOUT` | all SDKs | `true` replaces an exec-source `{command, stdout, exit_code}` payload with its parsed `stdout` before your code sees it. The engine sets it to `true` only when the config has `unwrap_stdout = true`. By hand: all SDKs trim the value, ignore letter case, take `true` or `1`, and treat anything else, including `false`, as off. On SDK release 0.13.1 and earlier the SDKs disagreed: Rust and Go needed exactly `true` or `1` (so `TRUE` was off), TypeScript needed exactly `true`, and Python treated any non-empty value (including `false`) as on (Govcraft/emergent#75) |
 
 **Signals differ by SDK.** The Rust `run_source`, `run_handler` and `run_sink`

@@ -11,6 +11,7 @@ programs react to the same event. To start with a command you already use,
 | --- | --- |
 | Decide what to publish and who should listen | [How events move between processes](concepts.md) and [subscription patterns](configuration.md#subscription-patterns) |
 | Bring data in, process it or send it somewhere | [Sources](primitives/sources.md), [handlers](primitives/handlers.md) and [sinks](primitives/sinks.md) |
+| Finish every task, even when a worker crashes | [Durable subscriptions](durable-subscriptions.md) |
 | Handle duplicates, timeouts or missing results | [Durable handlers](primitives/durable-handlers.md) |
 | Show partial results as they arrive | [Streaming](streaming.md) |
 | Adapt a working configuration | [Example workflows](examples.md) |

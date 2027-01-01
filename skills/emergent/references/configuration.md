@@ -388,6 +388,29 @@ Engine 0.10.10 and earlier never restart a primitive and do not know these keys.
 
 Each respawn emits `system.restarted.<name>`. Do not put `restart = "always"` on a one-shot source: exiting is how it finishes, and the policy would turn it into a loop. Reach for `on-failure` on long-running primitives that hold no state worth keeping, and leave the default everywhere else.
 
+### Durable delivery (handlers and sinks, from 0.19.0)
+
+`durable = true` makes the engine hold each subscribed event until the primitive acknowledges it, and deliver it again after a crash, an error or a timeout. **Only `exec-handler` and primitives written with the Rust SDK can use it, both from 0.19.0.** The other marketplace primitives and the Python, TypeScript, Go and C# SDKs cannot: the engine refuses their subscription with an error that says so. The `run_reconnecting_*` runners are refused too.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `durable` | Boolean | `false` | Hold each subscribed event until it is acknowledged |
+| `durable_ack_timeout_ms` | Integer | `300000` | How long one delivery may go unacknowledged. Set it above the slowest job, or the event is delivered again while the first attempt still runs |
+| `durable_max_deliveries` | Integer | `5` | Deliveries of one event before the engine publishes `system.dead.<name>` and moves on |
+| `durable_retry_backoff_ms` | Integer | `1000` | Wait before the first redelivery. Doubles each time, up to one minute, or up to this value if it is larger |
+
+```toml
+[[handlers]]
+name = "worker"
+path = "./worker"
+subscribes = ["task.requested"]
+publishes = ["task.finished"]
+restart = "on-failure"
+durable = true
+```
+
+Pair it with `restart = "on-failure"`: with `"never"` a crashed worker's events wait for the next engine start, and `validate` warns. `subscribes` must not be empty and may hold only application topics and `system.dead.*`. Delivery is at least once, so the work must be safe to repeat. Two durable primitives on one topic each get every event; they do not share the work.
+
 ## Subscriptions are literal names or terminal-wildcard prefixes
 
 A subscription either matches one message type character for character, or ends
@@ -454,6 +477,7 @@ When spawning primitives, the engine sets:
 | `EMERGENT_SUBSCRIBES` | Comma-separated subscribe types |
 | `EMERGENT_API_PORT` | `[engine].api_port` (`0` when the HTTP API is disabled) |
 | `EMERGENT_UNWRAP_STDOUT` | `true` when `unwrap_stdout = true` |
+| `EMERGENT_DURABLE` | `true` when `durable = true` (from 0.19.0) |
 
 Engine-set variables win over same-named keys in a primitive's `env`.
 

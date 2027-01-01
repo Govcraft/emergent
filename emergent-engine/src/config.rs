@@ -6,6 +6,7 @@
 //! - Sources, Handlers, and Sinks to manage
 
 use crate::declarations::{DeclarationTable, Declarations, EnforcementMode};
+use crate::durable::DeliveryLimits;
 use crate::ipc_identity::AuthenticationMode;
 use crate::primitives::PrimitiveKind;
 use crate::supervision::{
@@ -329,6 +330,76 @@ impl RestartConfig {
     }
 }
 
+/// Default time a worker has to settle a delivery before it is redelivered.
+///
+/// A crashed worker is noticed when its connection closes, not by this
+/// deadline, so it only has to be shorter than an operator's patience with a
+/// hung one. Five minutes leaves room for a slow model call.
+const DEFAULT_ACK_TIMEOUT_MS: u64 = 300_000;
+const DEFAULT_MAX_DELIVERIES: u32 = 5;
+const DEFAULT_RETRY_BACKOFF_MS: u64 = 1_000;
+
+/// Durable delivery settings, flattened into `[[handlers]]` and `[[sinks]]`.
+///
+/// The tuning keys are optional so that one written without `durable = true`
+/// can be reported instead of silently doing nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DurableConfig {
+    /// Hold each event this primitive subscribes to until it acknowledges it.
+    #[serde(default)]
+    pub durable: bool,
+
+    /// How long one delivery may go unsettled before it is redelivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable_ack_timeout_ms: Option<u64>,
+
+    /// Deliveries of one event before it becomes a dead letter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable_max_deliveries: Option<u32>,
+
+    /// Wait before the first redelivery. It doubles on each further one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable_retry_backoff_ms: Option<u64>,
+}
+
+impl DurableConfig {
+    /// The delivery limits, with defaults filled in (pure function).
+    #[must_use]
+    pub fn limits(&self) -> DeliveryLimits {
+        DeliveryLimits {
+            ack_timeout_ms: self
+                .durable_ack_timeout_ms
+                .unwrap_or(DEFAULT_ACK_TIMEOUT_MS),
+            max_deliveries: self
+                .durable_max_deliveries
+                .unwrap_or(DEFAULT_MAX_DELIVERIES),
+            retry_backoff_ms: self
+                .durable_retry_backoff_ms
+                .unwrap_or(DEFAULT_RETRY_BACKOFF_MS),
+        }
+    }
+
+    /// The first tuning key that is set (pure function).
+    fn tuning_key(&self) -> Option<&'static str> {
+        [
+            (
+                self.durable_ack_timeout_ms.is_some(),
+                "durable_ack_timeout_ms",
+            ),
+            (
+                self.durable_max_deliveries.is_some(),
+                "durable_max_deliveries",
+            ),
+            (
+                self.durable_retry_backoff_ms.is_some(),
+                "durable_retry_backoff_ms",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(set, key)| set.then_some(key))
+    }
+}
+
 /// Configuration for a Source primitive.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -401,6 +472,10 @@ pub struct HandlerConfig {
     /// Supervision settings (`restart`, `restart_backoff_ms`, ...).
     #[serde(flatten, default)]
     pub restart: RestartConfig,
+
+    /// Durable delivery settings (`durable`, `durable_ack_timeout_ms`, ...).
+    #[serde(flatten, default)]
+    pub durable: DurableConfig,
 }
 
 /// Configuration for a Sink primitive.
@@ -440,6 +515,10 @@ pub struct SinkConfig {
     /// Supervision settings (`restart`, `restart_backoff_ms`, ...).
     #[serde(flatten, default)]
     pub restart: RestartConfig,
+
+    /// Durable delivery settings (`durable`, `durable_ack_timeout_ms`, ...).
+    #[serde(flatten, default)]
+    pub durable: DurableConfig,
 }
 
 const fn default_enabled() -> bool {
@@ -620,6 +699,10 @@ pub enum IssueCode {
     InvalidAgentIdentity,
     /// A replay reader is not an enabled, exact-topic subscriber.
     InvalidReplayReader,
+    /// A durable subscription has no topics it can hold, or an unusable limit.
+    InvalidDurableSubscription,
+    /// A durable subscription is configured in a way that defeats its purpose.
+    DurableSubscriptionIneffective,
     /// An enabled primitive's executable does not exist.
     PathNotFound,
     /// The IPC connection limit cannot host every enabled primitive.
@@ -644,6 +727,8 @@ impl IssueCode {
             Self::InvalidApiAllowedHost => "invalid_api_allowed_host",
             Self::InvalidAgentIdentity => "invalid_agent_identity",
             Self::InvalidReplayReader => "invalid_replay_reader",
+            Self::InvalidDurableSubscription => "invalid_durable_subscription",
+            Self::DurableSubscriptionIneffective => "durable_subscription_ineffective",
             Self::PathNotFound => "path_not_found",
             Self::ConnectionCapacity => "connection_capacity",
             Self::WireFormatIgnored => "wire_format_ignored",
@@ -1133,6 +1218,130 @@ impl EmergentConfig {
         handlers.chain(sinks).collect()
     }
 
+    /// Every handler and sink as (location, name, subscribes, durable, restart).
+    fn consumers(
+        &self,
+    ) -> impl Iterator<Item = (String, &str, &[String], &DurableConfig, &RestartConfig)> {
+        let handlers = self.handlers.iter().enumerate().map(|(i, h)| {
+            (
+                format!("handlers[{i}]"),
+                h.name.as_str(),
+                h.subscribes.as_slice(),
+                &h.durable,
+                &h.restart,
+            )
+        });
+        let sinks = self.sinks.iter().enumerate().map(|(i, s)| {
+            (
+                format!("sinks[{i}]"),
+                s.name.as_str(),
+                s.subscribes.as_slice(),
+                &s.durable,
+                &s.restart,
+            )
+        });
+        handlers.chain(sinks)
+    }
+
+    /// Every durable subscription the engine could not honour (pure function).
+    fn durable_issues(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        for (at, name, subscribes, durable, _) in self.consumers() {
+            if !durable.durable {
+                continue;
+            }
+            let mut report = |key: &str, reason: String| {
+                issues.push(
+                    ConfigIssue::new(
+                        IssueCode::InvalidDurableSubscription,
+                        format!("Durable primitive '{name}' {reason}"),
+                    )
+                    .at(format!("{at}.{key}")),
+                );
+            };
+            if subscribes.is_empty() {
+                report("subscribes", "must subscribe to at least one topic".into());
+            }
+            for (i, topic) in subscribes.iter().enumerate() {
+                if !crate::durable::can_be_durable(topic) {
+                    report(
+                        &format!("subscribes[{i}]"),
+                        format!(
+                            "cannot hold '{topic}': only application topics and \
+                             system.dead.* can be durable. Subscribe to it from another primitive"
+                        ),
+                    );
+                }
+            }
+            let limits = durable.limits();
+            if limits.ack_timeout_ms == 0 {
+                report(
+                    "durable_ack_timeout_ms",
+                    "needs durable_ack_timeout_ms of at least 1".into(),
+                );
+            }
+            if limits.max_deliveries == 0 {
+                report(
+                    "durable_max_deliveries",
+                    "needs durable_max_deliveries of at least 1".into(),
+                );
+            }
+        }
+        issues
+    }
+
+    /// Durable settings that load but do not do what they look like (pure
+    /// function). Startup logs these and carries on.
+    #[must_use]
+    pub fn durable_warnings(&self) -> Vec<ConfigIssue> {
+        self.consumers()
+            .filter_map(|(at, name, _, durable, restart)| {
+                let (key, message) = if !durable.durable {
+                    let key = durable.tuning_key()?;
+                    (
+                        key,
+                        format!("'{name}' sets {key} without durable = true, so it has no effect"),
+                    )
+                } else if restart.policy() == Some(RestartPolicy::Never) {
+                    (
+                        "restart",
+                        format!(
+                            "Durable primitive '{name}' has restart = \"never\": if it crashes, \
+                             its events wait until the engine is next started. Set \
+                             restart = \"on-failure\" to have them redelivered"
+                        ),
+                    )
+                } else {
+                    return None;
+                };
+                Some(
+                    ConfigIssue::new(IssueCode::DurableSubscriptionIneffective, message)
+                        .at(format!("{at}.{key}")),
+                )
+            })
+            .collect()
+    }
+
+    /// The durable subscriptions of the enabled handlers and sinks.
+    #[must_use]
+    pub fn durable_subscriptions(&self) -> Vec<crate::durable::Subscription> {
+        let handlers = self
+            .enabled_handlers()
+            .map(|h| (&h.name, &h.subscribes, &h.durable));
+        let sinks = self
+            .enabled_sinks()
+            .map(|s| (&s.name, &s.subscribes, &s.durable));
+        handlers
+            .chain(sinks)
+            .filter(|(_, _, durable)| durable.durable)
+            .map(|(name, topics, durable)| crate::durable::Subscription {
+                name: name.clone(),
+                topics: topics.clone(),
+                limits: durable.limits(),
+            })
+            .collect()
+    }
+
     /// Every `[engine].api_allowed_hosts` problem, one per bad entry, in list
     /// order (pure function).
     fn allowed_host_issues(&self) -> Vec<ConfigIssue> {
@@ -1167,6 +1376,7 @@ impl EmergentConfig {
         issues.extend(duplicate_name_issues(&primitives));
         issues.extend(restart_policy_issues(&primitives));
         issues.extend(self.subscription_topic_issues());
+        issues.extend(self.durable_issues());
         issues.extend(self.allowed_host_issues());
         if let Err(issue) = self.replay_policy() {
             issues.push(issue);
@@ -1952,6 +2162,7 @@ name = "test"
                 env: std::collections::HashMap::new(),
                 unwrap_stdout: false,
                 restart: RestartConfig::default(),
+                durable: DurableConfig::default(),
             }],
             sinks: vec![SinkConfig {
                 name: "sink1".to_string(),
@@ -1962,6 +2173,7 @@ name = "test"
                 env: std::collections::HashMap::new(),
                 unwrap_stdout: false,
                 restart: RestartConfig::default(),
+                durable: DurableConfig::default(),
             }],
             ..Default::default()
         };
@@ -2023,6 +2235,7 @@ name = "test"
                 env: std::collections::HashMap::new(),
                 unwrap_stdout: false,
                 restart: RestartConfig::default(),
+                durable: DurableConfig::default(),
             }],
             ..Default::default()
         };
@@ -2174,6 +2387,7 @@ name = "test"
                 env: std::collections::HashMap::new(),
                 unwrap_stdout: false,
                 restart: RestartConfig::default(),
+                durable: DurableConfig::default(),
             }],
             sinks: vec![SinkConfig {
                 name: "sink1".to_string(),
@@ -2184,6 +2398,7 @@ name = "test"
                 env: std::collections::HashMap::new(),
                 unwrap_stdout: false,
                 restart: RestartConfig::default(),
+                durable: DurableConfig::default(),
             }],
             ..Default::default()
         };
@@ -2300,6 +2515,7 @@ api_port = 0
             env: std::collections::HashMap::new(),
             unwrap_stdout: false,
             restart: RestartConfig::default(),
+            durable: DurableConfig::default(),
         }
     }
 
@@ -2561,5 +2777,114 @@ restart_max_retries = 9
         };
         let message = err.to_string();
         assert!(message.contains("startup_ready_timeout"), "{message}");
+    }
+
+    // -- durable subscriptions ----------------------------------------------
+
+    fn durable_sink(keys: &str) -> String {
+        format!(
+            "[[sinks]]\nname = \"w\"\npath = \"/bin/sh\"\nrestart = \"on-failure\"\n\
+             durable = true\n{keys}\n"
+        )
+    }
+
+    #[test]
+    fn durable_limits_default_and_are_configurable() -> Result<(), ConfigError> {
+        let config = EmergentConfig::parse_unchecked(&durable_sink("subscribes = [\"a.*\"]"))?;
+        let subscriptions = config.durable_subscriptions();
+        assert_eq!(subscriptions.len(), 1);
+        assert_eq!(subscriptions[0].name, "w");
+        assert_eq!(subscriptions[0].limits.ack_timeout_ms, 300_000);
+        assert_eq!(subscriptions[0].limits.max_deliveries, 5);
+        assert_eq!(subscriptions[0].limits.retry_backoff_ms, 1_000);
+
+        let config = EmergentConfig::parse_unchecked(&durable_sink(
+            "subscribes = [\"a\"]\ndurable_ack_timeout_ms = 7\n\
+             durable_max_deliveries = 2\ndurable_retry_backoff_ms = 0",
+        ))?;
+        let limits = config.durable_subscriptions()[0].limits;
+        assert_eq!(limits.ack_timeout_ms, 7);
+        assert_eq!(limits.max_deliveries, 2);
+        assert_eq!(limits.retry_backoff_ms, 0);
+        assert!(config.issues(PathCheck::Skip).is_empty());
+        assert!(config.durable_warnings().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_disabled_durable_primitive_holds_nothing() -> Result<(), ConfigError> {
+        let config = EmergentConfig::parse_unchecked(&durable_sink(
+            "subscribes = [\"a\"]\nenabled = false",
+        ))?;
+        assert!(config.durable_subscriptions().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unusable_durable_settings_are_errors_at_their_key() -> Result<(), ConfigError> {
+        for (keys, path) in [
+            ("subscribes = []", "sinks[0].subscribes"),
+            (
+                "subscribes = [\"a\", \"system.error.*\"]",
+                "sinks[0].subscribes[1]",
+            ),
+            (
+                "subscribes = [\"a\"]\ndurable_ack_timeout_ms = 0",
+                "sinks[0].durable_ack_timeout_ms",
+            ),
+            (
+                "subscribes = [\"a\"]\ndurable_max_deliveries = 0",
+                "sinks[0].durable_max_deliveries",
+            ),
+        ] {
+            let issues =
+                EmergentConfig::parse_unchecked(&durable_sink(keys))?.issues(PathCheck::Skip);
+            assert_eq!(issues.len(), 1, "{keys}: {issues:?}");
+            assert_eq!(issues[0].code, IssueCode::InvalidDurableSubscription);
+            assert_eq!(issues[0].path.as_deref(), Some(path));
+        }
+        for topic in ["*", "a.*", "system.dead.*", "system.dead.other"] {
+            let keys = format!("subscribes = [\"{topic}\"]");
+            let issues =
+                EmergentConfig::parse_unchecked(&durable_sink(&keys))?.issues(PathCheck::Skip);
+            assert!(issues.is_empty(), "{topic}: {issues:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn durable_settings_that_do_nothing_are_warned_about() -> Result<(), ConfigError> {
+        for (keys, path) in [
+            ("durable = true", "handlers[0].restart"),
+            (
+                "durable_max_deliveries = 3",
+                "handlers[0].durable_max_deliveries",
+            ),
+        ] {
+            let config = EmergentConfig::parse_unchecked(&format!(
+                "[[handlers]]\nname = \"w\"\npath = \"/bin/sh\"\nsubscribes = [\"a\"]\n{keys}\n"
+            ))?;
+            assert!(config.issues(PathCheck::Skip).is_empty());
+            let warnings = config.durable_warnings();
+            assert_eq!(warnings.len(), 1, "{keys}");
+            assert_eq!(warnings[0].code, IssueCode::DurableSubscriptionIneffective);
+            assert_eq!(warnings[0].path.as_deref(), Some(path));
+        }
+        Ok(())
+    }
+
+    /// The durable keys are flattened into the table, which must not weaken
+    /// its refusal of unknown keys. A source has no events to hold.
+    #[test]
+    fn misplaced_or_misspelled_durable_keys_are_load_errors() {
+        for content in [
+            durable_sink("subscribes = [\"a\"]\ndurable_max_delivery = 3"),
+            "[[sources]]\nname = \"s\"\npath = \"/bin/sh\"\ndurable = true\n".to_string(),
+        ] {
+            assert!(
+                EmergentConfig::parse_unchecked(&content).is_err(),
+                "loaded: {content}"
+            );
+        }
     }
 }

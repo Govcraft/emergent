@@ -10,6 +10,7 @@ pub mod sqlite;
 pub use json_log::JsonEventLog;
 pub use sqlite::SqliteEventStore;
 pub use sqlite::checkpoint::WalCheckpoint;
+pub use sqlite::durable::Backlog;
 
 use crate::messages::EmergentMessage;
 use thiserror::Error;

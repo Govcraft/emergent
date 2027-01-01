@@ -138,10 +138,11 @@ pub use crate::connection::reconnect::{
     ReconnectPolicy, run_reconnecting_handler, run_reconnecting_sink, run_reconnecting_source,
 };
 use crate::connection::{EmergentHandler, EmergentSink, EmergentSource, PushReceiver};
+use crate::durable::{DeliveryStream, is_durable};
 use crate::message::EmergentMessage;
 use std::future::Future;
 use thiserror::Error;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use tracing::{debug, warn};
 
@@ -372,6 +373,31 @@ where
     result.map_err(HelperError::UserFunction)
 }
 
+/// Process deliveries one at a time until the engine or SIGTERM says stop.
+///
+/// Unlike the live loop, an error does not end the primitive. The engine
+/// retries the event and gives up on it after `durable_max_deliveries`, so one
+/// bad event cannot take the worker down with it.
+async fn run_deliveries<F, Fut>(
+    deliveries: &mut DeliveryStream,
+    sigterm: &mut Signal,
+    mut process: F,
+) where
+    F: FnMut(EmergentMessage) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    loop {
+        let delivery = tokio::select! {
+            _ = sigterm.recv() => return,
+            delivery = deliveries.next() => delivery,
+        };
+        let Some(delivery) = delivery else { return };
+        let before = deliveries.publish_stats();
+        let result = process(delivery.message.clone()).await;
+        deliveries.conclude(delivery, before, result).await;
+    }
+}
+
 /// Run a Handler with message processing.
 ///
 /// This function handles all the boilerplate for running a Handler:
@@ -381,6 +407,11 @@ where
 /// - Sets up SIGTERM signal handling for graceful shutdown
 /// - Runs the message loop, calling your function for each message
 /// - Gracefully disconnects on shutdown
+///
+/// With `durable = true` in the engine config, the event is acknowledged when
+/// your function returns `Ok` and everything it published was accepted. When
+/// it returns `Err`, the event is retried and the primitive keeps running. See
+/// [`durable`](crate::durable).
 ///
 /// # Arguments
 ///
@@ -435,13 +466,26 @@ where
             error: e.to_string(),
         })?;
 
+    let mut sigterm = signal(SignalKind::terminate())
+        .map_err(|e| HelperError::SignalHandlerFailed(e.to_string()))?;
+
+    if is_durable() {
+        let mut deliveries = handler
+            .subscribe_durable(subscriptions, 1)
+            .await
+            .map_err(|e| HelperError::SubscribeFailed(e.to_string()))?;
+        run_deliveries(&mut deliveries, &mut sigterm, |msg| {
+            process_fn(msg, handler.clone())
+        })
+        .await;
+        let _ = handler.disconnect().await;
+        return Ok(());
+    }
+
     let mut stream = handler
         .subscribe(subscriptions)
         .await
         .map_err(|e| HelperError::SubscribeFailed(e.to_string()))?;
-
-    let mut sigterm = signal(SignalKind::terminate())
-        .map_err(|e| HelperError::SignalHandlerFailed(e.to_string()))?;
 
     let result = loop {
         tokio::select! {
@@ -467,6 +511,11 @@ where
 /// - Sets up SIGTERM signal handling for graceful shutdown
 /// - Runs the message loop, calling your function for each message
 /// - Gracefully disconnects on shutdown
+///
+/// With `durable = true` in the engine config, the event is acknowledged when
+/// your function returns `Ok` and everything it published was accepted. When
+/// it returns `Err`, the event is retried and the primitive keeps running. See
+/// [`durable`](crate::durable).
 ///
 /// # Arguments
 ///
@@ -515,13 +564,23 @@ where
                 error: e.to_string(),
             })?;
 
+    let mut sigterm = signal(SignalKind::terminate())
+        .map_err(|e| HelperError::SignalHandlerFailed(e.to_string()))?;
+
+    if is_durable() {
+        let mut deliveries = sink
+            .subscribe_durable(subscriptions, 1)
+            .await
+            .map_err(|e| HelperError::SubscribeFailed(e.to_string()))?;
+        run_deliveries(&mut deliveries, &mut sigterm, consume_fn).await;
+        let _ = sink.disconnect().await;
+        return Ok(());
+    }
+
     let mut stream = sink
         .subscribe(subscriptions)
         .await
         .map_err(|e| HelperError::SubscribeFailed(e.to_string()))?;
-
-    let mut sigterm = signal(SignalKind::terminate())
-        .map_err(|e| HelperError::SignalHandlerFailed(e.to_string()))?;
 
     loop {
         tokio::select! {

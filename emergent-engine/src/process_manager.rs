@@ -447,6 +447,9 @@ impl ProcessManager {
         if config.unwrap_stdout {
             env.insert("EMERGENT_UNWRAP_STDOUT".into(), "true".into());
         }
+        if config.durable.durable {
+            env.insert("EMERGENT_DURABLE".into(), "true".into());
+        }
         self.register_primitive(
             runtime,
             info,
@@ -468,6 +471,9 @@ impl ProcessManager {
         let mut env = config.env.clone();
         if config.unwrap_stdout {
             env.insert("EMERGENT_UNWRAP_STDOUT".into(), "true".into());
+        }
+        if config.durable.durable {
+            env.insert("EMERGENT_DURABLE".into(), "true".into());
         }
         self.register_primitive(
             runtime,
@@ -1148,6 +1154,7 @@ mod tests {
             env: HashMap::new(),
             unwrap_stdout: false,
             restart: RestartConfig::default(),
+            durable: crate::config::DurableConfig::default(),
         }
     }
 

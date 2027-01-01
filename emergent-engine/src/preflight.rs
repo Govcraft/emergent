@@ -71,6 +71,7 @@ pub fn preflight(config: &EmergentConfig, max_connections: usize, paths: PathChe
             ConfigIssue::new(IssueCode::WireFormatIgnored, message).at("engine.wire_format")
         })
         .into_iter()
+        .chain(config.durable_warnings())
         .collect();
 
     Findings { errors, warnings }

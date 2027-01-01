@@ -162,7 +162,9 @@ pub struct ReplayService {
     reader: Reader,
 }
 
-fn peer(context: &IpcConnectionContext) -> Option<&ConnectionIdentity> {
+/// The managed primitive behind a live connection, once it has given any
+/// identity proof the topology requires of it.
+pub(crate) fn peer(context: &IpcConnectionContext) -> Option<&ConnectionIdentity> {
     if context.is_revoked() {
         return None;
     }

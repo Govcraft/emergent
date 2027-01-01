@@ -171,6 +171,11 @@ fn parse_unwrap_flag(value: Option<&str>) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
 }
 
+/// Whether the engine asked this process to unwrap stdout payloads.
+pub(crate) fn unwraps_stdout_by_env() -> bool {
+    parse_unwrap_flag(std::env::var("EMERGENT_UNWRAP_STDOUT").ok().as_deref())
+}
+
 /// Extract the primitive kind a `system.shutdown` broadcast targets.
 ///
 /// The engine forwards system events with the whole serialized
@@ -179,7 +184,7 @@ fn parse_unwrap_flag(value: Option<&str>) -> bool {
 /// accepted too, which keeps a hand-written broadcast working. Returns `None`
 /// when no string kind is present. The result is lowercased so callers can
 /// compare it against a primitive kind directly.
-fn extract_shutdown_kind(notification_payload: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_shutdown_kind(notification_payload: &serde_json::Value) -> Option<String> {
     fn kind_of(value: &serde_json::Value) -> Option<String> {
         value
             .get("kind")
@@ -276,7 +281,7 @@ async fn push_to_message_stream(
 ) -> StreamEnd {
     debug!(primitive.name = %name, "push bridge started");
 
-    let auto_unwrap = parse_unwrap_flag(std::env::var("EMERGENT_UNWRAP_STDOUT").ok().as_deref());
+    let auto_unwrap = unwraps_stdout_by_env();
 
     while let Some(notification) = push_rx.recv().await {
         // Check for shutdown signal
@@ -408,7 +413,7 @@ async fn subscribe_and_stream(
 // Keep transport failures typed until the reconnect driver has had a chance
 // to read a refusal racing the first write. The one-shot API still reports
 // the original subscription error and operation name.
-enum HandshakeFailure {
+pub(crate) enum HandshakeFailure {
     Client(ClientError),
     Subscribe(&'static str, IpcError),
     Discover(IpcError),
@@ -428,7 +433,7 @@ impl From<HandshakeFailure> for ClientError {
 
 /// Register exact and wildcard subscriptions on this socket before handing
 /// its push channel to a reader.
-async fn subscribe_topics(
+pub(crate) async fn subscribe_topics(
     client: &IpcClient,
     topics: Vec<String>,
 ) -> std::result::Result<Vec<String>, HandshakeFailure> {
@@ -1093,6 +1098,43 @@ impl EmergentHandler {
         Ok(stream)
     }
 
+    /// Take events from a durable subscription, up to `concurrency` at a time.
+    ///
+    /// Needs `durable = true` on this handler in the engine config. The engine
+    /// holds each event until its [`Delivery`](crate::Delivery) is
+    /// acknowledged, and delivers it again if that does not happen. See
+    /// [`durable`](crate::durable) for an example.
+    ///
+    /// `types` must match the configured `subscribes` list. Pass an empty list
+    /// to use that list as it is. With a concurrency of 1, events arrive in
+    /// order except for one being retried, which others may overtake.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the handler is not durable, if the topics differ from
+    /// the config, if `concurrency` is not between 1 and 64, or if this client
+    /// already has a stream.
+    pub async fn subscribe_durable(
+        &mut self,
+        types: impl IntoSubscription,
+        concurrency: usize,
+    ) -> Result<crate::DeliveryStream> {
+        ensure_first_subscribe(self.has_stream)?;
+        let topics = types.into_topics();
+        let stream = crate::durable::subscribe(
+            &self.client,
+            Some(self.watcher.clone()),
+            &self.name,
+            "handler",
+            topics.clone(),
+            concurrency,
+        )
+        .await?;
+        self.subscribed_types = topics;
+        self.has_stream = true;
+        Ok(stream)
+    }
+
     /// Convenience method that connects, subscribes, and returns
     /// (handler, stream) for the common one-liner pattern.
     ///
@@ -1675,6 +1717,43 @@ impl EmergentSink {
         let (stream, user_subs) =
             subscribe_and_stream(&self.client, topics, &self.name, "sink").await?;
         self.subscribed_types = user_subs;
+        self.has_stream = true;
+        Ok(stream)
+    }
+
+    /// Take events from a durable subscription, up to `concurrency` at a time.
+    ///
+    /// Needs `durable = true` on this sink in the engine config. The engine
+    /// holds each event until its [`Delivery`](crate::Delivery) is
+    /// acknowledged, and delivers it again if that does not happen. See
+    /// [`durable`](crate::durable) for an example.
+    ///
+    /// `types` must match the configured `subscribes` list. Pass an empty list
+    /// to use that list as it is. With a concurrency of 1, events arrive in
+    /// order except for one being retried, which others may overtake.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sink is not durable, if the topics differ from
+    /// the config, if `concurrency` is not between 1 and 64, or if this client
+    /// already has a stream.
+    pub async fn subscribe_durable(
+        &mut self,
+        types: impl IntoSubscription,
+        concurrency: usize,
+    ) -> Result<crate::DeliveryStream> {
+        ensure_first_subscribe(self.has_stream)?;
+        let topics = types.into_topics();
+        let stream = crate::durable::subscribe(
+            &self.client,
+            None,
+            &self.name,
+            "sink",
+            topics.clone(),
+            concurrency,
+        )
+        .await?;
+        self.subscribed_types = topics;
         self.has_stream = true;
         Ok(stream)
     }

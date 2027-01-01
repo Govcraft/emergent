@@ -132,6 +132,7 @@ so a slow-starting subscriber missed the first events (Govcraft/emergent#66).
 - `ipc_identity.rs`: `ConnectionIdentity`, the process-ancestry resolver admission asks who a peer is, and the registry that revokes a dead primitive's connections
 - `agent_identity.rs`, `agent_identity/`: Agent URI verification bound to the admitted IPC connection (`[agent_identity]`)
 - `replay.rs`: private, opt-in event history for the managed readers named in `[engine].replay_readers`
+- `durable.rs`: durable subscriptions: pure decisions for retry, dead letters and which topics can be held, plus the broker's delivery state. The SQL is in `event_store/sqlite/durable.rs`
 - `retention.rs`, `retention/`: bounded SQLite and JSONL maintenance by age and size
 - `topology.rs`: topology response types and the pure mapping from process-manager state
 - `event_store/` — JSON append-only logs + SQLite structured storage. `event_store/sqlite/checkpoint.rs` holds the pure decision for when the write-ahead log is checkpointed and by whom
@@ -163,6 +164,7 @@ Types are in `sdks/rust/src/types/` — `MessageId`, `MessageType`, `PrimitiveNa
 - `system.error.<name>` - primitive failed, with `kind` `source`, `handler` or `sink`. From 0.18.0 the same topic carries strict declaration refusals with `kind: "rejection"` and a different payload (`primitive`, `operation`, `message_type`, `reason`, `mode` and three `rejected_*` IDs), so a subscriber must branch on `kind`
 - `system.restarted.<name>` - the restart policy respawned the primitive (from 0.14.0)
 - `system.attempt.<name>` - redacted record of a refused publish, stored but never delivered to subscribers (from 0.18.0). The `system.attempt.*` prefix is reserved: a publish to it is refused in every enforcement mode
+- `system.dead.<name>` - a durable primitive used up its deliveries of an event (from 0.19.0)
 - `system.shutdown.requested` - engine received a shutdown signal; reaches user code before the drain starts
 - `system.shutdown` - signals primitives to gracefully stop; the SDKs consume it
 - `system.request.subscriptions` / `system.response.subscriptions` - SDK subscription discovery
@@ -183,7 +185,7 @@ and by the SDKs. Overlapping topics deliver one copy per message. Engine
 - Wire format: MessagePack, always. `[engine].wire_format` is accepted so older configs keep loading but selects nothing; from 0.14.0 setting it warns at startup
 - Transport: Unix domain sockets
 - Messages registered with `#[acton_message(ipc)]` macro from acton-reactive
-- Environment variables set by engine: `EMERGENT_SOCKET`, `EMERGENT_NAME`, `EMERGENT_API_PORT`, `EMERGENT_PUBLISHES` (comma-separated), `EMERGENT_SUBSCRIBES` (comma-separated), and `EMERGENT_UNWRAP_STDOUT=true` when the primitive sets `unwrap_stdout`. The engine never sets `EMERGENT_LOG`
+- Environment variables set by engine: `EMERGENT_SOCKET`, `EMERGENT_NAME`, `EMERGENT_API_PORT`, `EMERGENT_PUBLISHES` (comma-separated), `EMERGENT_SUBSCRIBES` (comma-separated), `EMERGENT_UNWRAP_STDOUT=true` when the primitive sets `unwrap_stdout`, and `EMERGENT_DURABLE=true` when it sets `durable`. The engine never sets `EMERGENT_LOG`
 - A Deno primitive needs `--allow-env --allow-read --allow-write --allow-net=unix`: Deno gates a Unix socket connect on read and write access to its path, so without both it fails at connect with `NotCapable`
 
 ### HTTP API
@@ -203,6 +205,7 @@ TOML-based configuration in `config/emergent.toml`:
 - `[[sources]]` — `name`, `path`, `args`, `enabled`, `publishes`, `env`
 - `[[handlers]]` — `name`, `path`, `args`, `enabled`, `subscribes`, `publishes`, `env`, `unwrap_stdout`
 - `[[sinks]]` — `name`, `path`, `args`, `enabled`, `subscribes`, `env`, `unwrap_stdout` (a sink has no `publishes`)
+- `[[handlers]]` and `[[sinks]]` also take `durable`, `durable_ack_timeout_ms`, `durable_max_deliveries`, `durable_retry_backoff_ms`
 - Every primitive table also takes the restart keys: `restart` (`"never"` default, `"on-failure"`, `"always"`), `restart_backoff_ms`, `restart_max_backoff_ms`, `restart_max_retries`, `restart_window_ms`
 
 Path resolution: tilde expansion (`~/bin/app`), bare command lookup via PATH (`path = "uv"`), and "auto" XDG paths.
@@ -248,6 +251,8 @@ construction, checksum parsing and cache freshness live in
 Retention: from 0.14.0 `retention_days` is enforced by a prune at startup and once a day, over both the SQLite store and the rotated `events-YYYY-MM-DD.jsonl` logs. `0` disables pruning. From 0.17.0 `[event_store]` also takes `retention` (a duration such as `"15m"`, instead of `retention_days`), `max_size` (a target for live SQLite event bytes), `prune_interval`, `json_log = false` to skip the JSONL copy, and `json_log_max_size`; the `event_retention` table records `evicted_through_ms`, and a query starting at or before that marker has incomplete history. The decisions live in `emergent-engine/src/retention.rs` and `retention/` as pure functions.
 
 Event replay: from 0.17.0 a handler or sink named in `[engine].replay_readers` can read retained history with an Acton IPC request of type `EventReplay` addressed to `message_broker`. A grant covers the reader's exact application subscriptions; a wildcard or `system.*` subscription invalidates it at load. The reply goes to that connection only and never enters pub/sub, the event store or the HTTP API. `emergent-engine/src/replay.rs` authorizes the whole query before reading. No SDK wraps the request; the marketplace `mcp-server` is the usual reader. Guide: `docs/event-replay.md`.
+
+Durable subscriptions: from 0.19.0 `durable = true` on a handler or sink makes the engine hold each subscribed event until it is acknowledged. The event and one `durable_deliveries` row per durable subscriber are committed in one transaction, and the row holds its own copy of the envelope so retention cannot remove an owed event. The primitive pulls: an IPC request of type `DeliveryRequest` to `message_broker` carries settlements and asks for more, and the engine pushes `DeliveriesReady.<name>` when something is due (not a valid Emergent message type on purpose, so a `*` subscriber never sees it). A delivery ID is `<sequence>.<attempt>`, which fences a late worker. A crash is noticed by the closed or revoked connection, a hang by `durable_ack_timeout_ms`. An orderly engine stop releases what is out without counting an attempt. The policy refuses a live subscribe by a durable primitive in every mode, so an SDK without support fails at startup instead of leaving events to pile up. Only the Rust SDK (`sdks/rust/src/durable.rs`) and, among the marketplace primitives, `exec-handler` support it. Its publishes wait out a rate limit rather than cost the event an attempt. End-to-end tests with killed workers and engines: `emergent-engine/tests/durable.rs`. Guide: `docs/durable-subscriptions.md`.
 
 Agent identity: from 0.17.0 `[agent_identity]` binds a verified Agent URI to a managed primitive or an external client, which proves key possession on each socket through the SDKs' `authenticate_agent`. `metadata.verified_agent` is reserved: the engine strips any client-supplied value and writes it only for a verified connection. Guide: `docs/agent-identity.md`.
 

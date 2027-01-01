@@ -151,6 +151,7 @@ use emergent_engine::agent_identity::{
 use emergent_engine::api_host::{describe_allowed_hosts, guard_host};
 use emergent_engine::config::{ConfigError, ConfigIssue, EmergentConfig, IssueCode, PathCheck};
 use emergent_engine::declarations::{RejectionEvents, RejectionReport};
+use emergent_engine::durable::{Deliveries, DeliveryReply, DeliveryRequest, FollowUp, ring};
 use emergent_engine::event_store::{EventStore, EventStoreError, JsonEventLog, SqliteEventStore};
 use emergent_engine::ipc_identity::{
     AncestryResolver, ConnectionRegistry, SpawnedChildren, ancestry_available,
@@ -159,7 +160,7 @@ use emergent_engine::ipc_policy::{
     EnginePolicy, Observers, PolicyObserver, UnmanagedNames, policy_is_needed,
 };
 use emergent_engine::logging::{LOG_STDOUT_ENV, LogDestination, log_destination};
-use emergent_engine::messages::EmergentMessage;
+use emergent_engine::messages::{EmergentMessage, Timestamp};
 use emergent_engine::preflight::{self, Findings, ValidationReport};
 use emergent_engine::primitive_actor::IpcSystemEvent;
 use emergent_engine::process_manager::{ProcessManager, ShutdownTimings, StartupReadiness};
@@ -230,10 +231,59 @@ struct SubscriptionsResponsePayload {
 // ============================================================================
 
 /// Internal state for the message broker actor.
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Debug)]
 struct MessageBrokerState {
     /// Count of messages processed.
     message_count: u64,
+    /// Who holds which durable delivery, and who is waiting for one.
+    deliveries: Deliveries,
+    /// The next look at delivery deadlines, and when it is due in Unix ms.
+    sweep: Option<(u64, ScheduledSend)>,
+}
+
+/// Tells the broker that a delivery deadline or a retry has come due.
+#[acton_message]
+struct SweepDeliveries;
+
+/// The clock delivery deadlines are kept in. They outlive the process, so
+/// they cannot be monotonic instants.
+fn now_ms() -> u64 {
+    Timestamp::now().as_millis()
+}
+
+/// Forward dead letters, ring subscribers and arm the next deadline.
+fn follow_up_deliveries(
+    broker: &mut MessageBrokerState,
+    handle: &ActorHandle,
+    store: &EventStoreWrapper,
+    subscribers: &SubscriptionManager,
+    follow_up: FollowUp,
+) {
+    for message in follow_up.dead {
+        warn!(
+            message_id = %message.payload["message_id"],
+            "'{}' did not process an event after {} deliveries: {}",
+            message.payload["primitive"], message.payload["deliveries"], message.payload["reason"]
+        );
+        store.append_log(&message);
+        subscribers.forward_to_subscribers(&IpcPushNotification::new(
+            message.message_type.to_string(),
+            Some(message.source.to_string()),
+            serde_json::to_value(&message).unwrap_or_default(),
+        ));
+    }
+    for name in follow_up.ring {
+        subscribers.forward_to_subscribers(&ring(&name));
+    }
+    if let Some(at) = follow_up.wake_at
+        && broker.sweep.as_ref().is_none_or(|(due, _)| at < *due)
+    {
+        if let Some((_, earlier)) = broker.sweep.take() {
+            earlier.cancel();
+        }
+        let delay = Duration::from_millis(at.saturating_sub(now_ms()));
+        broker.sweep = Some((at, handle.send_after(SweepDeliveries, delay)));
+    }
 }
 
 /// Event store wrapper for async operations.
@@ -291,6 +341,11 @@ impl EventStoreWrapper {
             error!("Failed to append JSON event log: {e}");
         }
         primary
+    }
+
+    /// Mirror an event the SQLite store has already committed.
+    fn append_log(&self, message: &EmergentMessage) {
+        let _ = self.mirror(Ok(()), |log| log.store(message));
     }
 
     fn flush(&self) -> Result<(), EventStoreError> {
@@ -879,6 +934,26 @@ async fn run_engine(args: Args) -> Result<()> {
         .map(|policy| policy.open(&mut event_store.sqlite))
         .transpose()
         .context("Failed to initialize event replay")?;
+    let durable = config.durable_subscriptions();
+    let backlogs = event_store
+        .sqlite
+        .enable_durable(durable.clone())
+        .context("Failed to initialize durable subscriptions")?;
+    for backlog in backlogs {
+        if backlog.waiting > 0 {
+            info!(
+                "{} event(s) waiting for durable primitive '{}'",
+                backlog.waiting, backlog.name
+            );
+        }
+        if backlog.parked > 0 {
+            warn!(
+                "{} undelivered event(s) are held for '{}', which no longer has a durable \
+                 subscription to them. They are kept and delivered if it does again",
+                backlog.parked, backlog.name
+            );
+        }
+    }
     let event_store = Arc::new(event_store);
 
     // Initialize process manager.
@@ -907,6 +982,10 @@ async fn run_engine(args: Args) -> Result<()> {
     if replay.is_some() {
         registry.register::<EventReplay>(EventReplay::NAME);
         registry.register::<ReplayReply>("ReplayReply");
+    }
+    if !durable.is_empty() {
+        registry.register::<DeliveryRequest>(DeliveryRequest::NAME);
+        registry.register::<DeliveryReply>("DeliveryReply");
     }
     if agent_policy.is_some() {
         registry.register::<AgentChallenge>("AgentChallenge");
@@ -981,6 +1060,7 @@ async fn run_engine(args: Args) -> Result<()> {
             EnginePolicy::new(declarations.clone(), resolver, Some(observers))
                 .with_agents(agent_policy.clone())
                 .naming_unmanaged(unmanaged_names)
+                .with_durable(durable.iter().map(|s| s.name.clone()))
                 .reporting_to(rejections_tx),
         );
         runtime
@@ -1040,6 +1120,52 @@ async fn run_engine(args: Args) -> Result<()> {
         });
     }
 
+    // Settlements share the broker's mailbox with publishes, so one is applied
+    // only after everything its primitive published before it is stored.
+    if !durable.is_empty() {
+        broker_actor.model.deliveries = Deliveries::new(durable);
+        let store = event_store.clone();
+        let subscribers = subscription_manager.clone();
+        broker_actor.mutate_on::<DeliveryRequest>(move |actor, envelope| {
+            let (reply, follow_up) = actor.model.deliveries.exchange(
+                &store.sqlite,
+                envelope.ipc_context(),
+                envelope.message(),
+                now_ms(),
+            );
+            let _ = envelope.reply_envelope().reply(reply);
+            let broker = actor.handle().clone();
+            follow_up_deliveries(&mut actor.model, &broker, &store, &subscribers, follow_up);
+            Reply::ready()
+        });
+
+        let store = event_store.clone();
+        let subscribers = subscription_manager.clone();
+        broker_actor.mutate_on::<SweepDeliveries>(move |actor, _| {
+            actor.model.sweep = None;
+            let now = now_ms();
+            let follow_up = actor
+                .model
+                .deliveries
+                .sweep(&store.sqlite, now)
+                .unwrap_or_else(|e| {
+                    error!("Failed to check delivery deadlines, retrying: {e}");
+                    FollowUp {
+                        wake_at: Some(now + 1000),
+                        ..FollowUp::default()
+                    }
+                });
+            let broker = actor.handle().clone();
+            follow_up_deliveries(&mut actor.model, &broker, &store, &subscribers, follow_up);
+            Reply::ready()
+        });
+        // Arms the timer for retries an earlier run left waiting.
+        broker_actor.after_start(|actor| {
+            let broker = actor.handle().clone();
+            Reply::pending(async move { broker.send(SweepDeliveries).await })
+        });
+    }
+
     // These are private, addressed IPC exchanges. Neither credentials nor
     // challenges may pass through the event store or wildcard subscriptions.
     if let Some(agents) = agent_policy {
@@ -1079,7 +1205,8 @@ async fn run_engine(args: Args) -> Result<()> {
         // envelopes never enter the broker.
 
         // Log to event store
-        if let Err(e) = event_store_for_emergent.store_ingress(&msg, envelope.ipc_context()) {
+        let stored = event_store_for_emergent.store_ingress(&msg, envelope.ipc_context());
+        if let Err(e) = &stored {
             error!("Failed to store event: {}", e);
         }
 
@@ -1193,6 +1320,15 @@ async fn run_engine(args: Args) -> Result<()> {
         );
 
         sub_mgr.forward_to_subscribers(&notification);
+
+        // A durable subscriber was owed this event and will not get it. Saying
+        // nothing makes acton answer a waiting publisher with an error.
+        if stored.is_err() && actor.model.deliveries.covers(msg.message_type.as_str()) {
+            return Reply::ready();
+        }
+        for name in actor.model.deliveries.stored(msg.message_type.as_str()) {
+            sub_mgr.forward_to_subscribers(&ring(&name));
+        }
 
         // Acknowledge the publish for a client that is waiting on one. A
         // fire-and-forget publish is not: acton addressed its reply back at the
@@ -1388,6 +1524,13 @@ async fn run_engine(args: Args) -> Result<()> {
         && let Err(e) = retention.stop().await
     {
         warn!("Stopping event retention failed: {e}");
+    }
+
+    // Every worker has stopped. What they had not finished is not their fault.
+    match event_store.sqlite.release_deliveries() {
+        Ok(0) => {}
+        Ok(count) => info!("{count} unfinished event(s) will be redelivered at the next start"),
+        Err(e) => warn!("Failed to release unfinished deliveries: {e}"),
     }
 
     // Waits for a checkpoint in flight, so the flush below finds the lock free.

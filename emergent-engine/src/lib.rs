@@ -24,6 +24,7 @@ pub mod agent_identity;
 pub mod api_host;
 pub mod config;
 pub mod declarations;
+pub mod durable;
 pub mod event_store;
 pub mod init;
 pub mod ipc_identity;

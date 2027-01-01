@@ -72,6 +72,7 @@ use acton_reactive::ipc::IpcError;
 
 mod chunked;
 mod connection;
+pub mod durable;
 mod error;
 pub mod helpers;
 mod ipc_runtime;
@@ -89,6 +90,7 @@ pub use connection::reconnect::{
 pub use connection::{
     EmergentHandler, EmergentSink, EmergentSource, TopologyPrimitive, TopologyState, VerifiedAgent,
 };
+pub use durable::{Delivery, DeliveryStream};
 pub use error::ClientError;
 pub use message::{EmergentMessage, create_message};
 pub use publish_watch::PublishStats;

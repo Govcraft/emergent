@@ -4,6 +4,7 @@
 //! replaying events by time range, message type, or source.
 
 pub(crate) mod checkpoint;
+pub(crate) mod durable;
 mod maintenance;
 #[cfg(test)]
 mod rejection_tests;
@@ -11,6 +12,7 @@ pub(crate) mod replay;
 
 use super::{EventStore, EventStoreError};
 use crate::declarations::RejectionEvents;
+use crate::durable::Subscription;
 use crate::messages::{
     CausationId, CorrelationId, EmergentMessage, MessageId, MessageType, PrimitiveName, Timestamp,
 };
@@ -25,6 +27,8 @@ pub struct SqliteEventStore {
     /// Database connection.
     conn: Mutex<Connection>,
     replay_indexed: bool,
+    /// Who each stored event is also held for, until they acknowledge it.
+    durable: Vec<Subscription>,
     /// The connection background checkpoints run on. A transient store has
     /// no log to checkpoint.
     checkpointer: Option<Mutex<Connection>>,
@@ -124,6 +128,7 @@ impl SqliteEventStore {
         maintenance::initialize(&conn)?;
         Ok(Self {
             replay_indexed: replay::indexed(&conn)?,
+            durable: Vec::new(),
             conn: Mutex::new(conn),
             checkpointer: None,
             checkpoint_request,
@@ -439,11 +444,17 @@ impl SqliteEventStore {
             .map_err(|e| EventStoreError::LockPoisoned(format!("conn lock: {e}")))?;
         // Keep provenance in the same transaction as its event. A legacy
         // writer or an unbound sender leaves the index unverified.
-        let attribution = if self.replay_indexed
-            && let Some(proof) =
-                crate::agent_identity::VerifiedSource::at_ingress(context, &message.source)
-        {
-            Some((conn.unchecked_transaction()?, proof))
+        let proof = self
+            .replay_indexed
+            .then(|| crate::agent_identity::VerifiedSource::at_ingress(context, &message.source))
+            .flatten();
+        // An event a durable subscriber is owed commits with its deliveries.
+        let durable = self
+            .durable
+            .iter()
+            .any(|s| s.covers(message.message_type.as_str()));
+        let tx = if proof.is_some() || durable {
+            Some(conn.unchecked_transaction()?)
         } else {
             None
         };
@@ -457,8 +468,13 @@ impl SqliteEventStore {
         {
             return Err(EventStoreError::ProtectedId);
         }
-        if let Some((tx, proof)) = attribution {
-            replay::record_origin(&tx, &id_str, proof)?;
+        if let Some(tx) = tx {
+            if let Some(proof) = proof {
+                replay::record_origin(&tx, &id_str, proof)?;
+            }
+            if durable {
+                durable::enqueue(&tx, &self.durable, message)?;
+            }
             tx.commit()?;
         }
         Ok(())

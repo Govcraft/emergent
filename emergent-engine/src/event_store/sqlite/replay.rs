@@ -16,8 +16,8 @@ use std::{io, sync::Mutex};
 // Limit ordinary batches rather than constructing 64 full-size publishes in
 // memory. A larger event gets its own frame, reserving room for the private
 // reply envelope and the page's fixed-size fields.
-const PAGE_BYTES: usize = 2 * 1024 * 1024;
-const SINGLE_EVENT_BYTES: usize = acton_reactive::ipc::protocol::MAX_FRAME_SIZE - 4096;
+pub(super) const PAGE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const SINGLE_EVENT_BYTES: usize = acton_reactive::ipc::protocol::MAX_FRAME_SIZE - 4096;
 
 // Persistent encoding. Zero is deliberately the fail-closed default for
 // pre-migration rows and any write without a matching admitted identity.

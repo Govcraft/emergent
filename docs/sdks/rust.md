@@ -116,6 +116,15 @@ run_sink(Some("name"), &["topic"], |msg| async move {
 }).await?;
 ```
 
+## Durable subscriptions
+
+From 0.19.0, `durable = true` in the engine config makes `run_handler` and
+`run_sink` acknowledge an event only after your function returns `Ok`. An event
+whose function returns `Err`, or whose process dies, is delivered again. Use
+`subscribe_durable` on `EmergentHandler` or `EmergentSink` to work on several
+events at once or to acknowledge them yourself. The `run_reconnecting_*` runners
+do not support it. See [Durable subscriptions](../durable-subscriptions.md).
+
 ## Recovering a connection
 
 Use a [reconnecting runner](reconnect.md) to keep state across a dropped
@@ -482,6 +491,7 @@ match source.publish(message).await {
 | `PublishFailed` | The broker rejected an acknowledged publish |
 | `DiscoveryFailed` | Discovery request failed |
 | `InvalidSubscriptionTopic` | A topic that could never match, such as `system.*.error` |
+| `StaleDelivery` | A durable delivery was settled after it expired. Another attempt owns the event |
 | `SerializationError` | A message could not be serialized or deserialized |
 
 `ClientError` also has `IoError`, `IpcError`, `ProtocolError` and
