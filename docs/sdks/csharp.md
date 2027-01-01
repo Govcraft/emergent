@@ -22,11 +22,10 @@ Linux process tree. A Windows editor can work against that checkout.
 
 ## Generate a primitive
 
-The released 0.18.0 engine can run C# apps. Its CLI predates the C#
-templates. Build the CLI from this checkout to generate a file, or
-[copy the example](../../config/examples/csharp/) to use the existing
-engine. Run the following command from the directory where the engine
-will start.
+The CLI can generate a C# file from engine 0.19.0. The 0.18.0 engine
+runs C# apps but has no C# templates, so there
+[copy the example](../../config/examples/csharp/). Run the following
+command from the directory where the engine will start.
 
 ```sh
 emergent scaffold -l csharp -t handler -n normalize_orders -S order.placed -p order.normalized
@@ -75,7 +74,7 @@ and waits for the broker. For a continuous feed, honor the stop token when
 waiting for the next input.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 using System.Text.Json.Nodes;
@@ -98,7 +97,7 @@ into new publications and uses the input's ID as their `causation_id`.
 The example keeps the payload unchanged.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 
@@ -114,7 +113,7 @@ when publishing native binaries.
 
 ```csharp
 #:property PublishAot=false
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 
@@ -134,7 +133,7 @@ consumes the matching `system.shutdown` and ends the subscription. A
 `system.shutdown.requested` event can still reach the callback.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 
@@ -148,7 +147,7 @@ await Sink.RunAsync((message, stop) =>
 ## Use a connection directly
 
 ```csharp
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 

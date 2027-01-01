@@ -26,7 +26,7 @@ ID. The handler takes its subscriptions and its single output from the
 topology and carries the triggering message's trace into the result.
 
 ```csharp
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 using System.Text.Json.Serialization;
@@ -52,8 +52,8 @@ on the target platform. The generated JSON contracts work with Native AOT.
 
 To test local changes, start at the root of an Emergent checkout.
 The example's NuGet.Config maps `Govcraft.Emergent` to a local package
-feed. Build the files from that example directory. The released 0.18.0
-engine can also run them.
+feed. Build the files from that example directory. Engine 0.18.0 or later
+can run them.
 
 ```sh
 cargo build --locked -p emergent-engine

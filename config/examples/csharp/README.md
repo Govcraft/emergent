@@ -17,13 +17,13 @@ uses one input per result, with no feedback loop, fan-out or join.
 [Install Emergent](../../../docs/getting-started.md#1-install-the-engine)
 and the .NET 10 SDK. On Windows, install both inside the same WSL 2
 distribution. Check `emergent --version` and `dotnet --list-sdks`.
-The 0.18.0 engine can run this example.
+Use engine 0.18.0 or later.
 
 Download the three C# files and the workflow definition into a fresh
 directory. You can inspect each file before running it.
 
 ```sh
-example=https://raw.githubusercontent.com/Govcraft/emergent/sdks/csharp/v0.18.1/config/examples/csharp
+example=https://raw.githubusercontent.com/Govcraft/emergent/sdks/csharp/v0.19.0/config/examples/csharp
 \cd "$(mktemp -d)"
 for file in orders.cs calculate-tax.cs receipt.cs emergent.toml; do
   curl -fsSLO "$example/$file"

@@ -7,7 +7,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AnalysisLevel>10.0-recommended</AnalysisLevel>
-    <Version>0.18.1</Version>
+    <Version>0.19.0</Version>
     <Authors>Govcraft</Authors>
     <Description>Emergent is a local workflow engine that starts programs and routes events between them. Use this .NET 10 SDK to connect a single C# file to Python scripts, command-line tools or AI agents. https://github.com/Govcraft/emergent</Description>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>

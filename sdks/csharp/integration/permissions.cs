@@ -1,4 +1,4 @@
-#:package Govcraft.Emergent@0.18.1
+#:package Govcraft.Emergent@0.19.0
 
 using Govcraft.Emergent;
 using System.Text.Json.Nodes;
